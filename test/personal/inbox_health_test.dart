@@ -512,8 +512,11 @@ void main() {
     expect(retries, 1);
     statuses.add(const SyncStatusUpdate(SyncStatus.processing));
     await settle();
+    expect(find.text('Updating…'), findsNothing);
+    expect(find.byType(NotionDelayedSpinner), findsNothing);
+    connection.resumed(catchingUp: true);
+    await settle();
     expect(find.text('Updating…'), findsOneWidget);
-    expect(find.byType(NotionDelayedSpinner), findsOneWidget);
     // Updating is no problem to retry.
     await tester.tap(find.text('Updating…'), warnIfMissed: false);
     expect(retries, 1);

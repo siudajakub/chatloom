@@ -10,6 +10,28 @@ import 'conversation_test_support.dart';
 /// Chat-list publication timing (2026-10-21): a change to a quiet inbox shows
 /// in the next event-loop turn; changes right after it are still coalesced.
 void main() {
+  test('a processed cached room moves before the final sync', () {
+    fakeAsync((async) {
+      final client = ConversationClient();
+      final older = ConversationRoom(client, '!old:example.invalid');
+      final newer = ConversationRoom(client, '!new:example.invalid');
+      older.lastEvent = older.message(r'$first', 'First', minute: 1);
+      newer.lastEvent = newer.message(r'$second', 'Second', minute: 2);
+      final personal = PersonalClient.of(client);
+      final inbox = InboxController(client, personal);
+      expect(inbox.projection.select(inbox.index).first, newer);
+      older.lastEvent = older.message(r'$third', 'Third', minute: 3);
+      client.onSyncStatus.add(
+        SyncStatusUpdate(SyncStatus.processing, processedRoomId: older.id),
+      );
+      async.elapse(Duration.zero);
+      expect(inbox.projection.select(inbox.index).first, older);
+      inbox.dispose();
+      personal.dispose();
+      async.flushTimers();
+    });
+  });
+
   test(
     'space updates keep ordinary child chats visible without rebuilding',
     () {

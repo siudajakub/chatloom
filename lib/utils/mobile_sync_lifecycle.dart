@@ -127,8 +127,7 @@ class MobileSyncLifecycle {
             catchUp.catchError((Object _) {}).whenComplete(() {
               // Read here, not from the monitor: the status stream delivers
               // the catch-up's last report after its future completes. A
-              // failed catch-up stays "Updating…" until the SDK's retry
-              // decides (one failure is no evidence either way).
+              // failed catch-up still needs fresh data from the SDK retry.
               final after = client.onSyncStatus.value;
               final failed =
                   !identical(after, before) &&

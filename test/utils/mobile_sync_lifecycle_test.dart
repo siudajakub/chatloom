@@ -237,6 +237,11 @@ void main() {
       clock.flushMicrotasks();
       expect(phone.seen, [ConnectionPhase.updating, ConnectionPhase.online]);
       expect(phone.client.timeouts, [30000, 0, 30000]);
+      phone.client.onSyncStatus.add(
+        const SyncStatusUpdate(SyncStatus.processing),
+      );
+      clock.elapse(const Duration(seconds: 4));
+      expect(phone.monitor.value, ConnectionPhase.online);
       phone.close(clock);
     });
   });
@@ -288,7 +293,7 @@ void main() {
       clock.flushMicrotasks();
       expect(phone.client.timeouts, [30000, 0, 0, 30000]);
       clock.elapse(const Duration(seconds: 20));
-      expect(phone.seen, [ConnectionPhase.updating, ConnectionPhase.online]);
+      expect(phone.seen, isEmpty);
       expect(phone.seen.where((phase) => phase.offline), isEmpty);
       expect(phone.monitor.lasting, isFalse);
       phone.close(clock);
@@ -337,7 +342,7 @@ void main() {
       phone.client.drop(1);
       clock.elapse(const Duration(seconds: 3));
       phone.client.drop(2);
-      clock.flushMicrotasks();
+      clock.elapse(phone.monitor.offlineGrace);
       expect(phone.monitor.value, ConnectionPhase.waitingForNetwork);
       expect(phone.monitor.lasting, isFalse);
       // Retries keep failing at once; after 30 s it is worth a notice.

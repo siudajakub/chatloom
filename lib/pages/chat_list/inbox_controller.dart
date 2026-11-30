@@ -338,6 +338,10 @@ class InboxController extends ChangeNotifier {
   }
 
   void _onStatus(SyncStatusUpdate status) {
+    final processed = status.processedRoomId;
+    if (processed != null && !_hydrating && !_localLoadFailed) {
+      _mark(rooms: [processed]);
+    }
     final failed = status.status == SyncStatus.error;
     final loading = client.prevBatch == null;
     if (failed == _failed && loading == _loading) return;

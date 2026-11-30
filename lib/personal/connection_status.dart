@@ -29,7 +29,7 @@ extension ConnectionPhaseLabel on ConnectionPhase {
 
 /// Raw phase from the latest sync status. The SDK spends a healthy long poll
 /// in `waitingForResponse`, so only [failing] (evidence of a lasting
-/// problem), response processing, a catch-up after the app came back and
+/// problem), a catch-up after the app came back and
 /// the very first sync of a new login count as not online.
 ConnectionPhase rawConnectionPhase({
   required SyncStatus? status,
@@ -39,7 +39,11 @@ ConnectionPhase rawConnectionPhase({
   bool catchingUp = false,
 }) {
   // An answer is being processed: the connection works.
-  if (status == SyncStatus.processing) return ConnectionPhase.updating;
+  if (status == SyncStatus.processing) {
+    return catchingUp || firstSync
+        ? ConnectionPhase.updating
+        : ConnectionPhase.online;
+  }
   // The answer is stored and the rows show it; what follows (device key
   // queries, to-device queue) is crypto housekeeping that can take seconds
   // on a big account. Not "Updating…" (J, 2026-11-24).
@@ -48,6 +52,9 @@ ConnectionPhase rawConnectionPhase({
     return noNetwork
         ? ConnectionPhase.waitingForNetwork
         : ConnectionPhase.connecting;
+  }
+  if (status == SyncStatus.error || status == SyncStatus.finished) {
+    return ConnectionPhase.online;
   }
   if (catchingUp) return ConnectionPhase.updating;
   if (firstSync && status != null) return ConnectionPhase.updating;
@@ -91,6 +98,7 @@ class ConnectionStatusMonitor extends ChangeNotifier
     required bool Function() firstSync,
     Future<bool> Function()? hasNetwork,
     bool Function()? quickRequest,
+    this.hasStoredSync,
     this.offlineGrace = const Duration(seconds: 1),
     this.updatingGrace = const Duration(milliseconds: 1500),
     this.stallAfter = const Duration(seconds: 8),
@@ -106,34 +114,34 @@ class ConnectionStatusMonitor extends ChangeNotifier
     final monitor = ConnectionStatusMonitor(
       statuses: () => client.onSyncStatus.stream,
       current: () => client.onSyncStatus.value,
-      firstSync: () => client.prevBatch == null,
+      firstSync: () => client.prevBatch == null && client.syncPending,
       quickRequest: () => client.syncRequestTimeout == Duration.zero,
+      hasStoredSync: () => client.hasStoredSync,
     );
     // prevBatch describes the disk cache, not whether this process has
     // received anything from the server. Keep cached startup truthful too.
     final initialSync = client.firstSyncReceived;
-    monitor._initialSyncPending = initialSync != null;
+    monitor._initialSyncPending = initialSync != null && !client.hasStoredSync;
+    void initialAttemptEnded() {
+      final status = client.onSyncStatus.value?.status;
+      // init may skip the request entirely. A handled sync failure also
+      // resolves the future, but its retry still owes us a fresh response.
+      if (!client.hasStoredSync &&
+          (status == SyncStatus.error ||
+              (client.syncPending &&
+                  status != null &&
+                  status != SyncStatus.finished &&
+                  status != SyncStatus.cleaningUp))) {
+        return;
+      }
+      monitor._initialSyncPending = false;
+      if (monitor.hasListeners) monitor._update();
+    }
+
     unawaited(
       initialSync?.then<void>(
-        (_) {
-          // The SDK resolves this future even after a handled sync error.
-          // A finished response, or the normal long-poll following one,
-          // provides the evidence that the cached state was refreshed.
-          final status = client.onSyncStatus.value?.status;
-          final timeout = client.syncRequestTimeout;
-          final refreshed =
-              status == SyncStatus.finished ||
-              (status == SyncStatus.waitingForResponse &&
-                  timeout != null &&
-                  timeout > Duration.zero);
-          if (!refreshed) return;
-          monitor._initialSyncPending = false;
-          if (monitor.hasListeners) monitor._update();
-        },
-        onError: (Object _, StackTrace _) {
-          // A failed initial request is not a successful refresh. The sync
-          // stream owns retry evidence and clears this flag on success.
-        },
+        (_) => initialAttemptEnded(),
+        onError: (Object _, StackTrace _) => initialAttemptEnded(),
       ),
     );
     return monitor;
@@ -159,6 +167,7 @@ class ConnectionStatusMonitor extends ChangeNotifier
   /// Whether the request waiting now asked for an immediate answer; only
   /// such a request can stall (a healthy long-poll waits up to 30 s).
   final bool Function() _quickRequest;
+  final bool Function()? hasStoredSync;
   static bool _always() => true;
   final Duration offlineGrace;
   final Duration updatingGrace;
@@ -243,9 +252,9 @@ class ConnectionStatusMonitor extends ChangeNotifier
   }
 
   /// The catch-up of [resumed] ended without failing (the caller does not
-  /// call this after a failed one, which stays "Updating…" until the retry
-  /// decides). Its success clears the state anyway ([SyncStatus.finished]);
-  /// this covers a catch-up that ended without any status (skipped while
+  /// call this after a failed one, which still needs a retry). Normally
+  /// [SyncStatus.finished] has already cleared the state. This also
+  /// covers a catch-up that ended without any status (skipped while
   /// the client initialises), so "Updating…" never outlives it.
   void caughtUp() {
     if (!_catchingUp || _failures > 0) return;
@@ -266,7 +275,11 @@ class ConnectionStatusMonitor extends ChangeNotifier
   void _attach() {
     final current = _current();
     _status = current?.status;
-    if (_status == SyncStatus.finished) _initialSyncPending = false;
+    if (hasStoredSync?.call() == true ||
+        _status == SyncStatus.cleaningUp ||
+        _status == SyncStatus.finished) {
+      _initialSyncPending = false;
+    }
     // Listeners come and go (a builder with a new merged listenable re-adds
     // its listener): the failures counted so far stand while the latest
     // status is still a failure. One from before anyone listened is one

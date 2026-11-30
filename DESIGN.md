@@ -21,10 +21,12 @@ Do not prefetch avatars for hidden rows.
 For an existing inbox, show the saved conversations as soon as local
 restoration finishes; never wait for the network catch-up (assume it will
 arrive). Continue updating in the background: rows glide to their new
-places as the catch-up lands. "Updating…" covers only the server request
-and storing its answer, not the crypto housekeeping that follows
-(`SyncStatus.cleaningUp`). Rebuild the index when restoration
-finishes, including when an earlier build saw an empty room list. Routine
+places as the catch-up lands. During a large response, repaint cached rows
+as their room updates finish. Show "Updating…" after 1.5 seconds while
+fetching or storing the first-login, startup or resume difference. Clear
+it when storage finishes. Routine responses and crypto housekeeping keep
+the header quiet. Rebuild the index when restoration finishes, including
+when an earlier build saw an empty room list. Routine
 syncs and returning from a conversation keep the usable list on screen.
 An actual local restoration error must not be described as an empty inbox:
 keep unclassified rows hidden and offer a local Retry action. Repeated taps

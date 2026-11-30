@@ -106,6 +106,27 @@ void main() {
     });
   });
 
+  test('a skipped startup request cancels its grace', () {
+    fakeAsync((async) {
+      for (final client in [
+        Client('first login fixture', database: _UnusedDatabase()),
+        _CachedClient(),
+      ]) {
+        client.firstSyncReceived = Future<void>.value();
+        // A skipped attempt can leave an older processing status in the SDK.
+        client.onSyncStatus.add(const SyncStatusUpdate(SyncStatus.processing));
+        final monitor = ConnectionStatusMonitor.forClient(client)
+          ..addListener(() {});
+        expect(monitor.awaitingFreshSync, isTrue);
+        async.flushMicrotasks();
+        expect(monitor.awaitingFreshSync, isFalse);
+        expect(monitor.value, ConnectionPhase.online);
+        expect(async.pendingTimers, isEmpty);
+        monitor.dispose();
+      }
+    });
+  });
+
   test('cached startup stays updating until the first fresh response', () {
     fakeAsync((async) {
       final client = _CachedClient();
@@ -136,7 +157,7 @@ void main() {
       firstResponse.complete();
       async.flushMicrotasks();
       expect(monitor.awaitingFreshSync, isTrue);
-      expect(monitor.raw, ConnectionPhase.updating);
+      expect(monitor.raw, ConnectionPhase.online);
       client.onSyncStatus.add(const SyncStatusUpdate(SyncStatus.finished));
       async.flushMicrotasks();
       expect(monitor.awaitingFreshSync, isFalse);
@@ -164,7 +185,7 @@ void main() {
     expect(raw(SyncStatus.waitingForResponse), ConnectionPhase.online);
     expect(raw(SyncStatus.finished), ConnectionPhase.online);
     expect(raw(null), ConnectionPhase.online);
-    expect(raw(SyncStatus.processing), ConnectionPhase.updating);
+    expect(raw(SyncStatus.processing), ConnectionPhase.online);
     expect(
       raw(SyncStatus.waitingForResponse, failing: true),
       ConnectionPhase.connecting,
@@ -174,13 +195,13 @@ void main() {
       ConnectionPhase.waitingForNetwork,
     );
     // An answer being processed proves the server is reachable.
-    expect(raw(SyncStatus.processing, failing: true), ConnectionPhase.updating);
+    expect(raw(SyncStatus.processing, failing: true), ConnectionPhase.online);
     // The catch-up after a return to the app.
     expect(
       raw(SyncStatus.waitingForResponse, catchingUp: true),
       ConnectionPhase.updating,
     );
-    expect(raw(SyncStatus.error, catchingUp: true), ConnectionPhase.updating);
+    expect(raw(SyncStatus.error, catchingUp: true), ConnectionPhase.online);
     expect(
       raw(SyncStatus.waitingForResponse, firstSync: true),
       ConnectionPhase.updating,
@@ -225,17 +246,13 @@ void main() {
       // Retrying keeps "Connecting…".
       h.emit(SyncStatus.waitingForResponse);
       expect(h.monitor.value, ConnectionPhase.connecting);
-      // The answer arrives: "Updating…" while it is processed, then online.
+      // A routine response recovers immediately.
       h.emit(SyncStatus.processing);
-      expect(h.monitor.value, ConnectionPhase.updating);
+      expect(h.monitor.value, ConnectionPhase.online);
       h.emit(SyncStatus.cleaningUp);
       h.emit(SyncStatus.finished);
       expect(h.monitor.value, ConnectionPhase.online);
-      expect(h.seen, [
-        ConnectionPhase.connecting,
-        ConnectionPhase.updating,
-        ConnectionPhase.online,
-      ]);
+      expect(h.seen, [ConnectionPhase.connecting, ConnectionPhase.online]);
       expect(async.pendingTimers, isEmpty);
     });
   });
@@ -295,14 +312,14 @@ void main() {
     });
   });
 
-  test('long processing shows "Updating…" after its shorter grace', () {
+  test('slow routine processing stays quiet past the grace', () {
     fakeAsync((async) {
       final h = _Harness()..listen();
       h.emit(SyncStatus.processing);
       async.elapse(const Duration(milliseconds: 1400));
       expect(h.monitor.value, ConnectionPhase.online);
-      async.elapse(const Duration(milliseconds: 200));
-      expect(h.monitor.value, ConnectionPhase.updating);
+      async.elapse(const Duration(seconds: 20));
+      expect(h.monitor.value, ConnectionPhase.online);
       h.emit(SyncStatus.finished);
       expect(h.monitor.value, ConnectionPhase.online);
     });
@@ -443,7 +460,7 @@ void main() {
         h.monitor.background();
         h.monitor.resumed(catchingUp: true);
         h.fail(async);
-        expect(h.monitor.raw, ConnectionPhase.updating);
+        expect(h.monitor.raw, ConnectionPhase.online);
         h.network = true;
         async.elapse(const Duration(seconds: 3));
         // The SDK's quick retry gets through.
@@ -467,10 +484,10 @@ void main() {
         h.monitor.resumed(catchingUp: true);
         h.fail(async);
         async.elapse(const Duration(seconds: 2));
-        expect(h.monitor.value, ConnectionPhase.updating);
+        expect(h.monitor.value, ConnectionPhase.online);
         async.elapse(const Duration(seconds: 1));
         h.fail(async);
-        // "Updating…" was showing: the problem replaces it at once.
+        async.elapse(const Duration(seconds: 1));
         expect(h.monitor.value, ConnectionPhase.waitingForNetwork);
         expect(h.monitor.lasting, isFalse);
         async.elapse(const Duration(seconds: 30));
@@ -496,12 +513,11 @@ void main() {
         h.monitor.caughtUp();
         expect(h.monitor.value, ConnectionPhase.online);
         expect(async.pendingTimers, isEmpty);
-        // A failed catch-up keeps it until the retry decides: one failure
-        // is no reason to say "offline" and no reason to go quiet either.
+        // A failed request ends the busy indicator. The cache still needs a retry.
         h.monitor.resumed(catchingUp: true);
         h.fail(async);
         h.monitor.caughtUp();
-        expect(h.monitor.raw, ConnectionPhase.updating);
+        expect(h.monitor.raw, ConnectionPhase.online);
         async.elapse(const Duration(seconds: 3));
         h.succeed();
         expect(h.monitor.value, ConnectionPhase.online);
