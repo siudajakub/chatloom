@@ -10,7 +10,72 @@ import 'package:test/test.dart';
 
 import 'fake_client.dart';
 
+class _TerminalPageDatabase implements DatabaseApi {
+  final readingOutbox = Completer<void>();
+  final outbox = Completer<List<Event>>();
+  bool failOnce = true;
+
+  @override
+  Future<List<Event>> getEventList(
+    Room room, {
+    int start = 0,
+    bool onlySending = false,
+    int? limit,
+  }) async {
+    expect(onlySending, isTrue);
+    if (failOnce) {
+      failOnce = false;
+      throw StateError('fixture read failed');
+    }
+    readingOutbox.complete();
+    return outbox.future;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  test('terminal page retries and keeps an overlapping sync arrival', () async {
+    final database = _TerminalPageDatabase();
+    final client =
+        Client('terminal page', database: database, httpClient: FakeMatrixApi())
+          ..homeserver = Uri.parse('https://fakeServer.notExisting')
+          ..accessToken = 'fixture';
+    final room = Room(id: '!1234:example.com', client: client);
+    var arrivals = 0;
+    final timeline = Timeline(
+      room: room,
+      chunk: TimelineChunk(events: [], nextBatch: 't789'),
+      onNewEvent: () => arrivals++,
+    );
+    addTearDown(timeline.cancelSubscriptions);
+
+    await expectLater(timeline.requestFuture(), throwsStateError);
+    expect(timeline.canRequestFuture, isTrue);
+    expect(timeline.isRequestingFuture, isFalse);
+    expect(timeline.chunk.nextBatch, 't789');
+
+    final retry = timeline.requestFuture();
+    await database.readingOutbox.future;
+    final event = Event.fromJson({
+      'type': 'm.room.message',
+      'content': {'msgtype': 'm.text', 'body': 'during reconnect'},
+      'sender': '@alice:example.com',
+      'event_id': r'$concurrent',
+      'origin_server_ts': 1000,
+    }, room);
+    client.onTimelineEvent.add(event);
+    await Future<void>.delayed(Duration.zero);
+    expect(timeline.events, isEmpty);
+    database.outbox.complete([]);
+    await retry;
+
+    expect(timeline.canRequestFuture, isFalse);
+    expect(timeline.events.single.eventId, event.eventId);
+    expect(arrivals, 1);
+  });
+
   group('Timeline context', tags: 'olm', () {
     Logs().level = Level.error;
     const roomID = '!1234:example.com';
@@ -110,6 +175,30 @@ void main() {
       expect(timeline.isFragmentedTimeline, true);
       expect(timeline.allowNewEvent, false);
     });
+
+    test(
+      'a live limited sync preserves the historical page being read',
+      () async {
+        await timeline.requestFuture();
+        final ids = timeline.events.map((event) => event.eventId).toList();
+        expect(ids, isNotEmpty);
+        client.onSync.add(
+          SyncUpdate(
+            nextBatch: 'fresh',
+            rooms: RoomsUpdate(
+              join: {
+                room.id: JoinedRoomUpdate(
+                  timeline: TimelineUpdate(limited: true),
+                ),
+              },
+            ),
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(timeline.events.map((event) => event.eventId), ids);
+        expect(timeline.canRequestFuture, isTrue);
+      },
+    );
 
     /// We send a message in a fragmented timeline, it didn't reached the end so we shouldn't be displayed.
     test('Send message not displayed', () async {

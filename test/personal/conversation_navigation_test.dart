@@ -3,6 +3,7 @@
 // its first unread message also when the read marker is far back, the read
 // marker is never held back by the fallback, the merged chat opens at its
 // divider, unread mentions and jump to date. Fictional offline fixtures.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:chatloom/config/setting_keys.dart';
@@ -27,13 +28,25 @@ import '../notion/conversation_test_support.dart';
 /// A timeline whose history and future requests are recorded, not sent.
 class _Timeline extends ConversationTimeline {
   int historyRequests = 0, futureRequests = 0;
-  _Timeline({required super.room, required super.chunk, super.onUpdate});
+  final Future<void>? historyGate;
+  _Timeline({
+    required super.room,
+    required super.chunk,
+    super.onUpdate,
+    this.historyGate,
+  });
 
   @override
   Future<void> requestHistory({
     int historyCount = Room.defaultHistoryCount,
     StateFilter? filter,
-  }) async => historyRequests++;
+  }) async {
+    historyRequests++;
+    if (historyGate != null) {
+      onUpdate?.call();
+      await historyGate;
+    }
+  }
 
   @override
   Future<void> requestFuture({
@@ -47,6 +60,7 @@ class _Timeline extends ConversationTimeline {
 class _BusyRoom extends ConversationRoom {
   final int live = 30;
   Object? contextFailure;
+  Future<void>? historyGate;
   final loads = <String?>[];
   final readMarkers = <String?>[];
   _Timeline? timeline;
@@ -83,6 +97,7 @@ class _BusyRoom extends ConversationRoom {
       room: this,
       chunk: TimelineChunk(events: sourceEvents.sublist(0, live)),
       onUpdate: onUpdate,
+      historyGate: historyGate,
     );
   }
 
@@ -192,6 +207,77 @@ void main() {
       await tester.drag(find.byType(ListView).first, const Offset(0, -6000));
       await tester.pumpAndSettle();
       expect(room.timeline!.futureRequests, greaterThan(0));
+      final reading = controller.timeline;
+      room.roomAccountData['m.fully_read'] = BasicEvent(
+        type: 'm.fully_read',
+        content: {'event_id': r'$busy-55'},
+      );
+      client.onSync.add(
+        SyncUpdate(
+          nextBatch: 'fresh',
+          rooms: RoomsUpdate(join: {room.id: JoinedRoomUpdate()}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.timeline, same(reading));
+      await _unmount(tester);
+    });
+
+    testWidgets('loading the opening marker leaves the newest row unread', (
+      tester,
+    ) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await AppSettings.personalIncognito.setItem(false);
+      addTearDown(() => AppSettings.personalIncognito.setItem(true));
+      final history = Completer<void>();
+      room.historyGate = history.future;
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      final controller = tester.state<ChatController>(
+        find.byType(ChatPageWithRoom),
+      );
+      expect(room.timeline!.historyRequests, 1);
+      expect(controller.timelineHold.value, isFalse);
+      expect(room.readMarkers, isEmpty);
+      expect(controller.personalSeenEventId, isNull);
+
+      history.complete();
+      await tester.pumpAndSettle();
+      expect(room.loads, [null, r'$busy-9']);
+      expect(find.text('50 unread messages'), findsOneWidget);
+      expect(room.readMarkers, isEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('a synced read marker rejoins live without a tap', (
+      tester,
+    ) async {
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      expect(room.timeline!.canRequestFuture, isTrue);
+      room.roomAccountData['m.fully_read'] = BasicEvent(
+        type: 'm.fully_read',
+        content: {'event_id': r'$busy-55'},
+      );
+      client.onSync.add(
+        SyncUpdate(
+          nextBatch: 'fresh',
+          rooms: RoomsUpdate(join: {room.id: JoinedRoomUpdate()}),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(room.timeline!.allowNewEvent, isTrue);
+      expect(room.loads, [null, r'$busy-9', null]);
+      expect(find.text('4 unread messages'), findsOneWidget);
+      await _unmount(tester);
+    });
+
+    testWidgets('a visible newer edge pages without a gesture', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(400, 12000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      expect(room.timeline!.futureRequests, 1);
+      // The fixture returns the same cursor. Rebuilds must not spin.
+      await tester.pump(const Duration(seconds: 2));
+      expect(room.timeline!.futureRequests, 1);
       await _unmount(tester);
     });
 

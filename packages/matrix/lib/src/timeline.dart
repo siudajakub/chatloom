@@ -37,6 +37,7 @@ class Timeline {
   StreamSubscription<String>? cancelSendEventSub;
   bool isRequestingHistory = false;
   bool isRequestingFuture = false;
+  List<Event>? _arrivalsDuringForwardPage;
 
   bool allowNewEvent = true;
   bool isFragmentedTimeline = false;
@@ -165,12 +166,17 @@ class Timeline {
 
     if (isRequestingFuture) return;
     isRequestingFuture = true;
-    await _requestEvents(
-      direction: Direction.f,
-      historyCount: historyCount,
-      filter: filter,
-    );
-    isRequestingFuture = false;
+    _arrivalsDuringForwardPage = [];
+    try {
+      await _requestEvents(
+        direction: Direction.f,
+        historyCount: historyCount,
+        filter: filter,
+      );
+    } finally {
+      _arrivalsDuringForwardPage = null;
+      isRequestingFuture = false;
+    }
   }
 
   Future<void> _requestEvents({
@@ -317,18 +323,14 @@ class Timeline {
         .map((e) => Event.fromMatrixEvent(e, room))
         .toList();
 
-    if (!allowNewEvent) {
-      if (resp.start == resp.end ||
-          (resp.end == null && direction == Direction.f)) {
-        allowNewEvent = true;
-      }
-
-      if (allowNewEvent) {
-        Logs().d('We now allow sync update into the timeline.');
-        newEvents.addAll(
-          await room.client.database.getEventList(room, onlySending: true),
-        );
-      }
+    final reachesLive =
+        !allowNewEvent &&
+        direction == Direction.f &&
+        (resp.start == resp.end || resp.end == null);
+    if (reachesLive) {
+      newEvents.addAll(
+        await room.client.database.getEventList(room, onlySending: true),
+      );
     }
 
     // Try to decrypt encrypted events but don't update the database.
@@ -359,6 +361,15 @@ class Timeline {
 
       for (var i = 0; i < newEvents.length; i++) {
         onInsert?.call(i);
+      }
+      if (reachesLive) {
+        // Keep both the old cursor and retry eligibility until the terminal
+        // page and the local outbox have been read and decrypted. Replay any
+        // arrivals overlapping the request through the normal ID/txid merge.
+        allowNewEvent = true;
+        for (final event in _arrivalsDuringForwardPage ?? const <Event>[]) {
+          _handleEventUpdate(event, EventUpdateType.timeline, update: false);
+        }
       }
     }
 
@@ -433,6 +444,9 @@ class Timeline {
 
   /// Removes all entries from [events] which are not in this SyncUpdate.
   void _removeEventsNotInThisSync(SyncUpdate sync) {
+    // A limited sync replaces the live fragment. A reader paging through
+    // event context still owns that historical page and its two cursors.
+    if (!allowNewEvent) return;
     final newSyncEvents = sync.rooms?.join?[room.id]?.timeline?.events ?? [];
     final keepEventIds = newSyncEvents.map((e) => e.eventId);
     events.removeWhere((e) => !keepEventIds.contains(e.eventId));
@@ -720,7 +734,8 @@ class Timeline {
       }
 
       if (type == EventUpdateType.timeline) {
-        onNewEvent?.call();
+        if (update) onNewEvent?.call();
+        if (!allowNewEvent) _arrivalsDuringForwardPage?.add(event);
       }
 
       if (!allowNewEvent) return;

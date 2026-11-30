@@ -85,6 +85,7 @@ import 'package:desktop_drop/desktop_drop.dart';
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -193,7 +194,7 @@ class ChatController extends State<ChatPageWithRoom>
   final Set<String> bigEmojis = _defaultBigEmojis;
 
   @override
-  late final String readMarkerEventId;
+  late String readMarkerEventId;
 
   String get roomId => widget.room.id;
 
@@ -442,6 +443,7 @@ class ChatController extends State<ChatPageWithRoom>
   bool get allowsAccountSwitch => true;
 
   void enterThread(String eventId) => setTimelineState(() {
+    _stopFollowingMarker();
     activeThreadId = eventId;
   });
 
@@ -525,21 +527,24 @@ class ChatController extends State<ChatPageWithRoom>
   @override
   Future<void> requestFuture({bool quiet = false}) async {
     final timeline = this.timeline;
-    if (timeline == null) return;
+    if (timeline == null || !canLoadFuture || timeline.isRequestingFuture)
+      return;
+    final before = (timeline.chunk.nextBatch, timeline.events.length);
     Logs().v('Requesting future...');
 
     final mostRecentEvent = timeline.events.filterByVisibleInGui().firstOrNull;
 
     try {
       await timeline.requestFuture(historyCount: _loadHistoryCount);
-      _futureFailed = false;
+      if (!mounted || this.timeline != timeline) return;
+      _futureFailed =
+          timeline.canRequestFuture &&
+          before == (timeline.chunk.nextBatch, timeline.events.length);
+      setTimelineState(() {});
     } catch (error, stack) {
-      // The SDK leaves its flag set after a failure, which would keep the
-      // "load newer" button spinning forever.
-      timeline.isRequestingFuture = false;
+      if (!mounted || this.timeline != timeline) return;
       // Automatic loading stops until the user taps "Load more".
       _futureFailed = true;
-      if (!mounted) return;
       setTimelineState(() {});
       // An automatic load fails silently: "Load more" stays for a retry.
       if (quiet) return;
@@ -551,9 +556,13 @@ class ChatController extends State<ChatPageWithRoom>
       return;
     }
 
-    if (mostRecentEvent != null) {
+    if (mostRecentEvent != null && timeline.events.length != before.$2) {
       setReadMarker(eventId: mostRecentEvent.eventId);
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted ||
+            this.timeline != timeline ||
+            !scrollController.hasClients)
+          return;
         final index = timeline.events.filterByVisibleInGui().indexOf(
           mostRecentEvent,
         );
@@ -572,6 +581,10 @@ class ChatController extends State<ChatPageWithRoom>
       return;
     }
     if (!scrollController.hasClients) return;
+    if (!_userNavigated &&
+        scrollController.position.userScrollDirection != ScrollDirection.idle) {
+      _stopFollowingMarker();
+    }
     // Runs on every scroll notification; only the jump button follows the
     // flip (a listenable), the page and the rows never rebuild for it.
     final scrolledUp =
@@ -893,20 +906,8 @@ class ChatController extends State<ChatPageWithRoom>
       AppSettings.displayChatDetailsColumn.value,
     );
 
-    final lastEventThreadId =
-        room.lastEvent?.relationshipType == RelationshipTypes.thread
-        ? room.lastEvent?.relationshipEventId
-        : null;
-    final serverMarker = room.hasNewMessages
-        ? lastEventThreadId ?? room.fullyRead
-        : '';
-    // Incognito never moves the read marker: open at what is new to this
-    // device instead (a positioning hint only; nothing is sent).
     SeenPositions.instance.load(widget.room.client);
-    readMarkerEventId =
-        serverMarker.isEmpty || PersonalPrivacy.policy.allowAutomaticRead
-        ? serverMarker
-        : SeenPositions.instance.openMarker(room, serverMarker);
+    readMarkerEventId = _openingMarker();
     WidgetsBinding.instance.addObserver(this);
     final preload = widget.timeline == null
         ? ChatTimelinePreload.take(widget.room)
@@ -918,6 +919,93 @@ class ChatController extends State<ChatPageWithRoom>
       preload?.discard();
     }
     _tryLoadTimeline();
+  }
+
+  List<String> get _ownReceiptIds => [
+    for (final receipt in room.receiptState.ownMainTimelineReceipts)
+      receipt.eventId,
+  ];
+
+  String _openingMarker({Timeline? live}) {
+    final lastEventThreadId =
+        room.lastEvent?.relationshipType == RelationshipTypes.thread
+        ? room.lastEvent?.relationshipEventId
+        : null;
+    final serverMarker = room.hasNewMessages
+        ? lastEventThreadId ?? room.fullyRead
+        : '';
+    // Incognito never moves the read marker: open at what is new to this
+    // device instead (a positioning hint only; nothing is sent).
+    final marker =
+        serverMarker.isEmpty || PersonalPrivacy.policy.allowAutomaticRead
+        ? serverMarker
+        : SeenPositions.instance.openMarker(room, serverMarker);
+    if (marker.isEmpty || live == null || lastEventThreadId != null)
+      return marker;
+    // On a refreshed live page a newer own receipt can precede the
+    // m.fully_read update from another device. Use only known row order.
+    final receipts = _ownReceiptIds;
+    for (final event in live.events) {
+      if (event.eventId == marker || receipts.contains(event.eventId))
+        return event.eventId;
+    }
+    return marker;
+  }
+
+  StreamSubscription<SyncUpdate>? _markerSync;
+  bool _userNavigated = false;
+
+  void _stopFollowingMarker() {
+    _userNavigated = true;
+    unawaited(_markerSync?.cancel());
+    _markerSync = null;
+  }
+
+  // Only the automatically chosen context follows the opening marker. Keep
+  // it on screen during the local read and abandon the swap on user input.
+  Future<void> _refreshMarkerContext(Timeline contextTimeline) async {
+    final generation = _timelineLoadGeneration;
+    final requestedRoom = room;
+    final Timeline live;
+    try {
+      live = await requestedRoom.getTimeline(
+        onUpdate: updateView,
+        onInsert: _insert,
+      );
+    } catch (error, stack) {
+      logBackgroundError('refresh_marker_context', error, stack);
+      return;
+    }
+    if (!mounted ||
+        _userNavigated ||
+        generation != _timelineLoadGeneration ||
+        timeline != contextTimeline ||
+        !contextTimeline.canRequestFuture) {
+      live.cancelSubscriptions();
+      return;
+    }
+    timelineHold.value = true;
+    setTimelineState(() {
+      readMarkerEventId = _openingMarker(live: live);
+      _unreadJumpEventId = null;
+      newBelow.value = 0;
+      _scrolledUp = false;
+      _adoptTimeline(live, requestedRoom);
+    });
+    try {
+      if (_firstUnreadRow() > 0) {
+        await _openAtUnread();
+      } else if (scrollController.hasClients) {
+        scrollController.jumpTo(0);
+      }
+      if (mounted &&
+          readMarkerEventId.isNotEmpty &&
+          _rowIndexFor(readMarkerEventId) < 0) {
+        _showScrollUpMaterialBanner(readMarkerEventId);
+      }
+    } finally {
+      if (mounted) timelineHold.value = false;
+    }
   }
 
   bool _inviteJoinStarted = false;
@@ -964,8 +1052,15 @@ class ChatController extends State<ChatPageWithRoom>
   /// `chat_open.*` probe points, from this page's creation (the tap).
   final _openProbe = PersonalPerformanceProbe.span('chat_open');
 
+  // A cached live page can be visible while history for its read marker
+  // is loading. Its newest row is not the chosen reading position yet.
+  bool _positioningAtOpen = false;
+
   Future<void> _tryLoadTimeline() async {
     final initialEventId = widget.eventId;
+    _positioningAtOpen = initialEventId == null;
+    final openingLastEvent = room.lastEvent?.eventId;
+    final openingReceipts = _ownReceiptIds;
     final preload = _preload;
     _preload = null;
     final ready = preload?.timeline;
@@ -1028,7 +1123,13 @@ class ChatController extends State<ChatPageWithRoom>
       // Still not loaded (a busy group): open on the history around the
       // read marker, as Telegram does, instead of at the newest message.
       if (readMarkerEventId.isNotEmpty && readMarkerEventIndex == -1) {
-        readMarkerEventIndex = await _loadAroundReadMarker();
+        readMarkerEventId = _openingMarker();
+        readMarkerEventIndex = _rowIndexFor(readMarkerEventId);
+        if (!_userNavigated &&
+            readMarkerEventId.isNotEmpty &&
+            readMarkerEventIndex < 0) {
+          readMarkerEventIndex = await _loadAroundReadMarker();
+        }
         if (!mounted || timeline == null) return;
       }
 
@@ -1040,16 +1141,49 @@ class ChatController extends State<ChatPageWithRoom>
         _showScrollUpMaterialBanner(readMarkerEventId);
       }
 
-      // Mark room as read on first visit if requirements are fulfilled
-      setReadMarker();
-
       if (!mounted) return;
+      final contextTimeline = timeline;
+      if (!_userNavigated &&
+          contextTimeline != null &&
+          contextTimeline.canRequestFuture) {
+        var refreshing = false;
+        void checkMarker({bool hasNewEvents = false}) {
+          if (refreshing ||
+              _userNavigated ||
+              timeline != contextTimeline ||
+              !contextTimeline.canRequestFuture ||
+              (!hasNewEvents &&
+                  _openingMarker() == readMarkerEventId &&
+                  room.lastEvent?.eventId == openingLastEvent &&
+                  listEquals(openingReceipts, _ownReceiptIds)))
+            return;
+          refreshing = true;
+          unawaited(
+            _refreshMarkerContext(contextTimeline).whenComplete(() {
+              refreshing = false;
+            }),
+          );
+        }
+
+        _markerSync = room.client.onSync.stream.listen((sync) {
+          final update = sync.rooms?.join?[room.id];
+          if (update != null) {
+            checkMarker(
+              hasNewEvents: update.timeline?.events?.isNotEmpty ?? false,
+            );
+          }
+        });
+        checkMarker();
+      }
     } catch (e, s) {
       // History or positioning failed: the chat stays usable where it is.
       logBackgroundError('timeline_open', e, s);
+      return;
     } finally {
+      _positioningAtOpen = false;
       if (mounted) timelineHold.value = false;
     }
+    setReadMarker();
   }
 
   /// Unread rows from which a freshly opened chat is positioned while
@@ -1121,7 +1255,7 @@ class ChatController extends State<ChatPageWithRoom>
     final eventId = rows[row].eventId;
     // Let the rows be laid out first.
     await WidgetsBinding.instance.endOfFrame;
-    if (!mounted || !scrollController.hasClients) return;
+    if (!mounted || _userNavigated || !scrollController.hasClients) return;
     if (!await _revealUnread(eventId, animate: false)) return;
     if (!mounted || !scrollController.hasClients) return;
     if (scrollController.position.pixels > 0) {
@@ -1300,6 +1434,7 @@ class ChatController extends State<ChatPageWithRoom>
   /// under the header: from the loaded rows, else the history around the
   /// server's event for that time, else paging back.
   Future<void> jumpToDay(DateTime day) async {
+    _stopFollowingMarker();
     if (await _revealDay(day)) return;
     final start = DateTime(day.year, day.month, day.day);
     String? eventId;
@@ -1472,8 +1607,13 @@ class ChatController extends State<ChatPageWithRoom>
   /// Makes [loaded] the page's timeline. No rebuild of its own: the first
   /// build, the load future or the caller's [setTimelineState] follows.
   void _adoptTimeline(Timeline loaded, Room requestedRoom) {
-    if (timeline != loaded) timeline?.cancelSubscriptions();
+    if (timeline != loaded) {
+      unawaited(_markerSync?.cancel());
+      _markerSync = null;
+      timeline?.cancelSubscriptions();
+    }
     timeline = loaded;
+    _futureFailed = false;
     _timelineRevision++;
     timelineLoadFailed = false;
     historyError = null;
@@ -1774,6 +1914,7 @@ class ChatController extends State<ChatPageWithRoom>
   String? personalSeenEventId;
 
   void setReadMarker({String? eventId}) {
+    if (_positioningAtOpen && eventId == null) return;
     // Local only (incognito sends no receipt): clears this chat's
     // notification while its newest message is on screen.
     if (mounted) {
@@ -1798,13 +1939,15 @@ class ChatController extends State<ChatPageWithRoom>
       return;
     }
 
+    final timeline = this.timeline;
     final setOnLatestEvent = eventId == null;
 
     // We only set read marker if we are at the bottom
-    if (_scrolledUp && setOnLatestEvent) return;
+    if (setOnLatestEvent &&
+        (_scrolledUp || timelineHold.value || timeline?.allowNewEvent == false))
+      return;
 
     // We do not set read marker if timeline is empty
-    final timeline = this.timeline;
     if (timeline == null || timeline.events.isEmpty) return;
 
     eventId ??= timeline.events.firstWhereOrNull((event) {
@@ -1912,6 +2055,7 @@ class ChatController extends State<ChatPageWithRoom>
 
   @override
   void dispose() {
+    _stopFollowingMarker();
     HiddenMessages.instance.removeListener(_hiddenMessagesChanged);
     KeptMessages.instance.removeListener(_hiddenMessagesChanged);
     _rejections?.dispose();
@@ -2877,6 +3021,7 @@ class ChatController extends State<ChatPageWithRoom>
     bool loadContextIfMissing = true,
   }) async {
     if (!mounted || timeline == null) return;
+    _stopFollowingMarker();
     _rememberJumpOrigin(eventId);
     final eventIndex = _rowIndexFor(eventId);
 

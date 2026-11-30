@@ -92,12 +92,20 @@ class _ChatEventListState extends State<ChatEventList>
 
   final ValueNotifier<String?> _pillLabel = ValueNotifier(null);
 
-  /// The timeline the user last scrolled by hand. Newer messages load by
-  /// themselves only after that (reading down), never while the chat
-  /// positions itself after a jump or on opening. Weak: a timeline the chat
-  /// has replaced (jump back to the latest, a bounded reload) must not stay
-  /// in memory, with all its events, until the next scroll.
-  WeakReference<Timeline>? _userScrolled;
+  bool _futureCheckScheduled = false;
+
+  void _checkFutureAtBottom() {
+    if (_held || _futureCheckScheduled || !controller.autoLoadFuture) return;
+    _futureCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _futureCheckScheduled = false;
+      if (!mounted || _held || !controller.autoLoadFuture) return;
+      final scroll = controller.scrollController;
+      if (scroll.hasClients && scroll.position.extentBefore <= 1) {
+        controller.requestFuture(quiet: true);
+      }
+    });
+  }
 
   /// The day of the pill's label, for its tap (jump to date).
   DateTime? _pillDay;
@@ -161,6 +169,7 @@ class _ChatEventListState extends State<ChatEventList>
   }
 
   void _holdChanged() {
+    _checkFutureAtBottom();
     if (!mounted) return;
     if (_held) {
       _hide();
@@ -225,11 +234,8 @@ class _ChatEventListState extends State<ChatEventList>
   /// visibility pass per frame, after layout; nothing is laid out for it.
   bool _onScroll(ScrollNotification notification) {
     if (notification.depth != 0) return false;
+    if (notification.metrics.extentBefore <= 1) _checkFutureAtBottom();
     if (notification is UserScrollNotification) {
-      if (_rows.isNotEmpty && notification.direction != ScrollDirection.idle) {
-        final scrolled = controller.timelineFor(_rows.first);
-        _userScrolled = scrolled == null ? null : WeakReference(scrolled);
-      }
       if (notification.direction == ScrollDirection.idle) {
         _hidePill();
       } else {
@@ -499,18 +505,7 @@ class _ChatEventListState extends State<ChatEventList>
                   fallback: defaultInset,
                 );
                 if (controller.canLoadFuture) {
-                  final timeline = events.isEmpty
-                      ? null
-                      : controller.timelineFor(events.first);
-                  if (controller.autoLoadFuture &&
-                      timeline != null &&
-                      identical(timeline, _userScrolled?.target)) {
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted && controller.autoLoadFuture) {
-                        controller.requestFuture(quiet: true);
-                      }
-                    });
-                  }
+                  _checkFutureAtBottom();
                   return Column(
                     mainAxisSize: .min,
                     children: [
