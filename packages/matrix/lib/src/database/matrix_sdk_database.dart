@@ -448,7 +448,20 @@ class MatrixSdkDatabase extends DatabaseApi with DatabaseFileStorage {
     return Event.fromJson(copyMap(raw), room);
   }
 
-  /// Loads a whole list of events at once from the store for a specific room
+  /// Warm the per-event duplicate/status checks for a native sync batch.
+  Future<void> prefetchTimelineEvents(
+    String roomId,
+    List<MatrixEvent> events,
+  ) async {
+    if (const bool.fromEnvironment('dart.library.js_interop') ||
+        events.length < 2)
+      return;
+    await _eventsBox.getAll([
+      for (final event in events) TupleKey(roomId, event.eventId).toString(),
+    ]);
+  }
+
+  /// Loads a whole list of events at once from the store for a specific room.
   Future<List<Event>> _getEventsByIds(List<String> eventIds, Room room) async {
     final keys = eventIds
         .map((eventId) => TupleKey(room.id, eventId).toString())

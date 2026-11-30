@@ -20,6 +20,8 @@ Future? vodInit;
 Future<Client> getClient({
   Duration sendTimelineEventTimeout = const Duration(minutes: 1),
   String? databasePath,
+  DatabaseApi? database,
+  Level logLevel = Level.verbose,
 }) async {
   try {
     vodInit ??= vod.init(
@@ -31,10 +33,10 @@ Future<Client> getClient({
     Logs().d('Encryption via Vodozemac not enabled');
   }
   final client = Client(
-    logLevel: Level.verbose,
+    logLevel: logLevel,
     'testclient',
     httpClient: FakeMatrixApi(),
-    database: await getDatabase(databasePath: databasePath),
+    database: database ?? await getDatabase(databasePath: databasePath),
     onSoftLogout: (client) => client.refreshAccessToken(),
     sendTimelineEventTimeout: sendTimelineEventTimeout,
   );

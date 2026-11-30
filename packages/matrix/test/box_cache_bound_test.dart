@@ -44,6 +44,31 @@ void main() {
     expect(box.debugCachedValues, lessThanOrEqualTo(11));
   });
 
+  test('nested writes and cursor roll back together on failed sync', () async {
+    final box = collection.openBox<String>('events');
+    await box.put('cursor', 'old');
+    await expectLater(
+      collection.transaction(() async {
+        await box.put('first', 'new');
+        await collection.transaction(() => box.put('nested', 'new'));
+        await box.put('cursor', 'new');
+        throw StateError('fixture failure');
+      }),
+      throwsStateError,
+    );
+    expect(await box.getAll(['first', 'nested', 'cursor']), [
+      null,
+      null,
+      'old',
+    ]);
+    await collection.transaction(() async {
+      await collection.transaction(() => box.put('nested', 'retry'));
+      await box.put('cursor', 'new');
+    });
+    box.clearQuickAccessCache();
+    expect(await box.getAll(['nested', 'cursor']), ['retry', 'new']);
+  });
+
   test('a recently read value survives eviction', () async {
     final box = collection.openBox<Map>('events');
     await box.put('hot', {'v': 1});
@@ -66,6 +91,11 @@ void main() {
       // Still the uncommitted value, not the stale database row.
       expect(await box.get('old'), {'v': 'pending'});
       await box.delete('e5');
+      expect(await box.getAll(['old', 'e5', 'new']), [
+        {'v': 'pending'},
+        null,
+        null,
+      ]);
       for (var i = 100; i < 150; i++) {
         await box.put('e$i', {'i': i});
       }

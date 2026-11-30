@@ -2676,6 +2676,7 @@ class Client extends MatrixApi {
       );
       if (_disposed || _aborted) return;
       _prevBatch = syncResp.nextBatch;
+      _hasStoredSync = true;
       onSyncStatus.add(SyncStatusUpdate(SyncStatus.cleaningUp));
       // ignore: unawaited_futures
       database.deleteOldFiles(
@@ -2920,12 +2921,6 @@ class Client extends MatrixApi {
   }) async {
     var handledRooms = 0;
     for (final entry in rooms.entries) {
-      onSyncStatus.add(
-        SyncStatusUpdate(
-          SyncStatus.processing,
-          progress: ++handledRooms / rooms.length,
-        ),
-      );
       final id = entry.key;
       final syncRoomUpdate = entry.value;
 
@@ -2984,6 +2979,11 @@ class Client extends MatrixApi {
 
         final timelineEvents = syncRoomUpdate.timeline?.events;
         if (timelineEvents != null && timelineEvents.isNotEmpty) {
+          final store = database;
+          // ignore: deprecated_member_use_from_same_package
+          if (store is MatrixSdkDatabase) {
+            await store.prefetchTimelineEvents(id, timelineEvents);
+          }
           await _handleRoomEvents(room, timelineEvents, timelineUpdateType);
         }
 
@@ -3038,13 +3038,6 @@ class Client extends MatrixApi {
           await _handleRoomEvents(room, state, EventUpdateType.inviteState);
         }
       }
-      if (syncRoomUpdate is LeftRoomUpdate &&
-          !wasKnownRoom &&
-          getRoomById(id) == null) {
-        Logs().d('Skip store LeftRoomUpdate for unknown room', id);
-        continue;
-      }
-
       if (syncRoomUpdate is JoinedRoomUpdate &&
           (room.lastEvent?.type == EventTypes.refreshingLastEvent ||
               (room.lastEvent != null &&
@@ -3070,7 +3063,32 @@ class Client extends MatrixApi {
         runInRoot(room.refreshLastEvent);
       }
 
-      await database.storeRoomUpdate(id, syncRoomUpdate, room.lastEvent, this);
+      if (syncRoomUpdate is LeftRoomUpdate &&
+          !wasKnownRoom &&
+          getRoomById(id) == null) {
+        Logs().d('Skip store LeftRoomUpdate for unknown room', id);
+      } else {
+        await database.storeRoomUpdate(
+          id,
+          syncRoomUpdate,
+          room.lastEvent,
+          this,
+        );
+      }
+      onSyncStatus.add(
+        SyncStatusUpdate(
+          SyncStatus.processing,
+          progress: ++handledRooms / rooms.length,
+          processedRoomId:
+              rooms.length >= 16 &&
+                  wasKnownRoom &&
+                  syncRoomUpdate is JoinedRoomUpdate &&
+                  (syncRoomUpdate.timeline?.events?.isNotEmpty ?? false) &&
+                  direction == Direction.f
+              ? id
+              : null,
+        ),
+      );
     }
   }
 
@@ -3593,6 +3611,10 @@ class Client extends MatrixApi {
   Future? roomsLoading;
   Future? _accountDataLoading;
   Future? firstSyncReceived;
+
+  /// A server response has committed during this login in this process.
+  bool get hasStoredSync => _hasStoredSync;
+  bool _hasStoredSync = false;
 
   Future? get accountDataLoading => _accountDataLoading;
 
@@ -4210,6 +4232,7 @@ class Client extends MatrixApi {
   Future<void> clearCache() async {
     await abortSync();
     _prevBatch = null;
+    _hasStoredSync = false;
     _trackedUserIds = null;
     rooms.clear();
     await database.clearCache();
@@ -4528,7 +4551,16 @@ class SyncStatusUpdate {
   final SdkError? error;
   final double? progress;
 
-  const SyncStatusUpdate(this.status, {this.error, this.progress});
+  /// A cached joined room ready to repaint during a large forward sync.
+  /// This is in-memory progress. Only cleaningUp signals durable storage.
+  final String? processedRoomId;
+
+  const SyncStatusUpdate(
+    this.status, {
+    this.error,
+    this.progress,
+    this.processedRoomId,
+  });
 }
 
 enum SyncStatus { waitingForResponse, processing, cleaningUp, finished, error }

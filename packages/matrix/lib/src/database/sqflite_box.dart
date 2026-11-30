@@ -50,6 +50,12 @@ class BoxCollection with ZoneTransactionMixin {
   }
 
   Batch? _activeBatch;
+  Set<Box<dynamic>>? _dirtyBoxes;
+
+  Batch? _batchForWrite(Box<dynamic> box) {
+    _dirtyBoxes?.add(box);
+    return _activeBatch;
+  }
 
   /// Transactions started and not yet committed. While any is open, cached
   /// values may be newer than the database, so boxes must not evict them.
@@ -63,13 +69,28 @@ class BoxCollection with ZoneTransactionMixin {
     List<String>? boxNames,
     bool readOnly = false,
   }) => zoneTransaction(() async {
+    // zoneTransaction serializes independent transactions. Nested SDK
+    // operations (e.g. decrypting a cached preview with a new room key)
+    // must append to the enclosing sync, including its cursor write.
+    if (_activeBatch != null) return action();
+    final dirty = <Box<dynamic>>{};
+    final batch = _db.batch();
     _openTransactions++;
     try {
-      final batch = _db.batch();
+      _dirtyBoxes = dirty;
       _activeBatch = batch;
-      await action();
-      _activeBatch = null;
+      try {
+        await action();
+      } finally {
+        _activeBatch = null;
+        _dirtyBoxes = null;
+      }
       await batch.commit(noResult: true);
+    } catch (_) {
+      for (final box in dirty) {
+        box.clearQuickAccessCache();
+      }
+      rethrow;
     } finally {
       _openTransactions--;
     }
@@ -269,34 +290,26 @@ class Box<V> {
 
     final executor = txn ?? boxCollection._db;
 
-    final list = <V?>[];
-
     final result = await executor.query(
       name,
       where: 'k IN (${keys.map((_) => '?').join(',')})',
       whereArgs: keys,
     );
-    final resultMap = Map<String, V?>.fromEntries(
-      result.map((row) => MapEntry(row['k'] as String, _fromString(row['v']))),
-    );
-
-    // We want to make sure that they values are returnd in the exact same
-    // order than the given keys. That's why we do this instead of just return
-    // `resultMap.values`.
-    list.addAll(keys.map((key) => resultMap[key]));
-
-    for (final entry in resultMap.entries) {
-      if (!_quickAccessCache.containsKey(entry.key)) {
-        _quickAccessCache[entry.key] = entry.value;
-      }
+    final stored = {
+      for (final row in result) row['k'] as String: _fromString(row['v']),
+    };
+    // Include absent IDs. A sync can then check a whole room's incoming
+    // IDs in one query while still observing writes made since the query.
+    for (final key in keys) {
+      _quickAccessCache.putIfAbsent(key, () => stored[key]);
     }
+    final list = keys.map((key) => _quickAccessCache[key]).toList();
     _evict();
-
     return list;
   }
 
   Future<void> put(String key, V val) async {
-    final txn = boxCollection._activeBatch;
+    final txn = boxCollection._batchForWrite(this);
 
     final params = {'k': key, 'v': _toString(val)};
     if (txn == null) {
@@ -316,7 +329,7 @@ class Box<V> {
   }
 
   Future<void> delete(String key, [Batch? txn]) async {
-    txn ??= boxCollection._activeBatch;
+    txn ??= boxCollection._batchForWrite(this);
 
     if (txn == null) {
       await boxCollection._db.delete(name, where: 'k = ?', whereArgs: [key]);
@@ -332,7 +345,7 @@ class Box<V> {
   }
 
   Future<void> deleteAll(List<String> keys, [Batch? txn]) async {
-    txn ??= boxCollection._activeBatch;
+    txn ??= boxCollection._batchForWrite(this);
 
     final placeholder = keys.map((_) => '?').join(',');
     if (txn == null) {
@@ -358,7 +371,7 @@ class Box<V> {
   }
 
   Future<void> clear([Batch? txn]) async {
-    txn ??= boxCollection._activeBatch;
+    txn ??= boxCollection._batchForWrite(this);
 
     if (txn == null) {
       await boxCollection._db.delete(name);
