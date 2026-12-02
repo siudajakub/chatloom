@@ -120,7 +120,8 @@ void main() {
       final restarted = replica(store);
       expect(
         NetworkPreferences.fromJson(
-          restarted.values[key]!, 'telegram',
+          restarted.values[key]!,
+          'telegram',
         ).showInGroups,
         isFalse,
       );
@@ -586,14 +587,14 @@ void main() {
     expect(r.revisions[job.id], 4);
   });
   test(
-    'genuine remote draft conflict retains local and both copies durably',
+    'genuine remote metadata conflict retains local and both versions durably',
     () async {
       final store = MemoryStore();
       final r = replica(store);
-      await r.queueMetadata('draft:fixture', {'text': 'mine'});
+      await r.queueMetadata('org:fixture', {'text': 'mine'});
       final command = (await r.markPublishing(r.pending.keys.single))!;
       await r.acceptResult(
-        result('conflict', 'draft:fixture', 'metadata.result', {
+        result('conflict', 'org:fixture', 'metadata.result', {
           'state': 'conflict',
           'revision': 7,
           'acceptedOpId': command.opId,
@@ -601,17 +602,17 @@ void main() {
           'proposedValue': {'text': 'mine'},
         }),
       );
-      await r.queueMetadata('draft:fixture', {'text': 'mine continued'});
+      await r.queueMetadata('org:fixture', {'text': 'mine continued'});
       expect(r.pending, isEmpty);
       final restored = replica(store);
-      expect(restored.values['draft:fixture'], {'text': 'mine continued'});
-      expect(restored.conflicts['draft:fixture']!['existingValue'], {
+      expect(restored.values['org:fixture'], {'text': 'mine continued'});
+      expect(restored.conflicts['org:fixture']!['existingValue'], {
         'text': 'remote',
       });
-      expect(restored.conflicts['draft:fixture']!['proposedValue'], {
+      expect(restored.conflicts['org:fixture']!['proposedValue'], {
         'text': 'mine',
       });
-      expect(restored.revisions['draft:fixture'], 7);
+      expect(restored.revisions['org:fixture'], 7);
     },
   );
   test(
@@ -619,10 +620,10 @@ void main() {
     () async {
       final store = MemoryStore();
       final r = replica(store);
-      await r.queueMetadata('draft:fixture', {'text': 'mine'});
+      await r.queueMetadata('org:fixture', {'text': 'mine'});
       final mine = (await r.markPublishing(r.pending.keys.single))!;
       await r.acceptResult(
-        result('conflict', 'draft:fixture', 'metadata.result', {
+        result('conflict', 'org:fixture', 'metadata.result', {
           'state': 'conflict',
           'revision': 3,
           'acceptedOpId': mine.opId,
@@ -630,13 +631,13 @@ void main() {
           'proposedValue': {'text': 'mine'},
         }),
       );
-      final resolution = await r.stageCommand('metadata.put', 'draft:fixture', {
+      final resolution = await r.stageCommand('metadata.put', 'org:fixture', {
         'value': {'text': 'combined'},
       }, baseRevision: 3);
-      expect(r.conflicts.containsKey('draft:fixture'), isTrue);
+      expect(r.conflicts.containsKey('org:fixture'), isTrue);
       await r.acceptResult(metadataAck(resolution, 4));
       expect(r.conflicts, isEmpty);
-      expect(r.values['draft:fixture'], {'text': 'combined'});
+      expect(r.values['org:fixture'], {'text': 'combined'});
     },
   );
   test(
@@ -662,9 +663,9 @@ void main() {
     () async {
       final store = MemoryStore();
       final r = replica(store);
-      await r.queueMetadata('draft:fixture', {'text': 'mine'});
+      await r.queueMetadata('org:fixture', {'text': 'mine'});
       final mine = (await r.markPublishing(r.pending.keys.single))!;
-      final conflict = result('conflict', 'draft:fixture', 'metadata.result', {
+      final conflict = result('conflict', 'org:fixture', 'metadata.result', {
         'state': 'conflict',
         'revision': 9,
         'acceptedOpId': mine.opId,
@@ -674,17 +675,15 @@ void main() {
       store.failNextKey = PersonalReplica.seenKeyOf('conflict');
       await expectLater(r.acceptResult(conflict), throwsStateError);
       final restored = replica(store);
-      expect(restored.revisions['draft:fixture'], 9);
-      expect(restored.conflicts['draft:fixture']!['proposedValue'], {
+      expect(restored.revisions['org:fixture'], 9);
+      expect(restored.conflicts['org:fixture']!['proposedValue'], {
         'text': 'mine',
       });
       await restored.acceptResult(conflict);
       expect(store.seen('conflict'), isTrue);
       expect(
-        store.writes.indexOf('replica:draft:fixture'),
-        lessThan(
-          store.writes.indexOf(PersonalReplica.seenKeyOf('conflict')),
-        ),
+        store.writes.indexOf('replica:org:fixture'),
+        lessThan(store.writes.indexOf(PersonalReplica.seenKeyOf('conflict'))),
       );
     },
   );
@@ -829,20 +828,18 @@ void main() {
     () async {
       final store = MemoryStore();
       final r = replica(store);
-      await r.queueMetadata('draft:fixture', {'text': 'first'});
+      await r.queueMetadata('org:fixture', {'text': 'first'});
       final own = (await r.markPublishing(r.pending.keys.single))!;
-      await r.queueMetadata('draft:fixture', {'text': 'second'});
+      await r.queueMetadata('org:fixture', {'text': 'second'});
       await r.acceptResult(
-        result('remote', 'draft:fixture', 'metadata.result', {
+        result('remote', 'org:fixture', 'metadata.result', {
           'revision': 2,
           'value': {'text': 'remote'},
         }),
       );
       await r.acceptResult(metadataAck(own, 1));
-      expect(r.values['draft:fixture'], {'text': 'second'});
-      expect(r.conflicts['draft:fixture']!['existingValue'], {
-        'text': 'remote',
-      });
+      expect(r.values['org:fixture'], {'text': 'second'});
+      expect(r.conflicts['org:fixture']!['existingValue'], {'text': 'remote'});
       expect(r.pending, isEmpty);
     },
   );
@@ -878,35 +875,139 @@ void main() {
       expect(r.pending.keys.single, queued);
     },
   );
-  test(
-    'resolution preserves a third unsent local version through restart',
-    () async {
-      final store = MemoryStore();
-      final r = replica(store);
-      await r.queueMetadata('draft:fixture', {'text': 'first local'});
-      final submitted = (await r.markPublishing(r.pending.keys.single))!;
-      await r.queueMetadata('draft:fixture', {'text': 'newest local'});
+  group('draft conflicts settle themselves (2026-12-02)', () {
+    const draft = 'draft:fixture';
+    Map<String, dynamic> at(String text, int minute) => {
+      'text': text,
+      'updatedAt': DateTime.utc(2026, 12, 2, 10, minute).toIso8601String(),
+    };
+    Future<PersonalOperation> refusedWith(
+      PersonalReplica r,
+      Map<String, dynamic> mine,
+      Map<String, dynamic>? theirs,
+    ) async {
+      await r.queueMetadata(draft, mine);
+      final sent = (await r.markPublishing(r.pending.keys.single))!;
       await r.acceptResult(
-        result('conflict', 'draft:fixture', 'metadata.result', {
+        result('conflict', draft, 'metadata.result', {
           'state': 'conflict',
           'revision': 3,
-          'acceptedOpId': submitted.opId,
-          'existingValue': {'text': 'remote'},
-          'proposedValue': {'text': 'first local'},
+          'acceptedOpId': sent.opId,
+          'existingValue': theirs,
+          'proposedValue': mine,
         }),
       );
-      final resolution = await r.stageCommand('metadata.put', 'draft:fixture', {
-        'value': {'text': 'chosen'},
-      }, baseRevision: 3);
-      await r.acceptResult(metadataAck(resolution, 4));
+      return sent;
+    }
+
+    Set<Object?> copies(PersonalReplica r) => r.values.entries
+        .where((e) => e.key.startsWith('draft-copy:'))
+        .map((e) => e.value['text'])
+        .toSet();
+
+    test('empty drafts saved at different times are no conflict', () async {
+      final store = MemoryStore();
+      final r = replica(store);
+      await refusedWith(r, at('', 5), at('', 1));
       final restored = replica(store);
-      final copies = restored.values.entries
-          .where((e) => e.key.startsWith('draft-copy:'))
-          .map((e) => e.value['text'])
-          .toSet();
-      expect(copies, containsAll(['first local', 'newest local', 'remote']));
-    },
-  );
+      expect(restored.conflicts, isEmpty);
+      expect(restored.pending, isEmpty);
+      expect(copies(restored), isEmpty);
+    });
+
+    test('an empty draft equals no draft', () async {
+      final r = replica(MemoryStore());
+      await refusedWith(r, at('', 5), null);
+      expect(r.conflicts, isEmpty);
+      expect(r.pending, isEmpty);
+    });
+
+    test('the same text saved at different times is no conflict', () async {
+      final r = replica(MemoryStore());
+      await refusedWith(r, at('hello', 5), at('hello', 1));
+      expect(r.conflicts, isEmpty);
+      expect(r.pending, isEmpty);
+      expect(copies(r), isEmpty);
+    });
+
+    test('the newer local draft wins and the other is a copy', () async {
+      final store = MemoryStore();
+      final r = replica(store);
+      await refusedWith(r, at('mine', 5), at('remote', 1));
+      expect(r.conflicts, isEmpty);
+      final keep = r.pending.values.single;
+      expect(keep.baseRevision, 3);
+      expect(keep.payload['value'], at('mine', 5));
+      expect(copies(replica(store)), contains('remote'));
+    });
+
+    test('the newer remote draft wins and this one is a copy', () async {
+      final store = MemoryStore();
+      final r = replica(store);
+      await refusedWith(r, at('mine', 1), at('remote', 5));
+      final restored = replica(store);
+      expect(restored.conflicts, isEmpty);
+      expect(restored.pending, isEmpty);
+      expect(restored.values[draft], at('remote', 5));
+      expect(restored.revisions[draft], 3);
+      expect(copies(restored), contains('mine'));
+    });
+
+    test('a cleared draft (sent) wins; the edit is kept as a copy', () async {
+      final r = replica(MemoryStore());
+      await refusedWith(r, at('old text', 9), at('', 1));
+      expect(r.conflicts, isEmpty);
+      expect(r.pending, isEmpty);
+      expect(r.values[draft], at('', 1));
+      expect(copies(r), contains('old text'));
+    });
+
+    test('a newer unsent edit is the one compared', () async {
+      final store = MemoryStore();
+      final r = replica(store);
+      await r.queueMetadata(draft, at('first local', 2));
+      final sent = (await r.markPublishing(r.pending.keys.single))!;
+      await r.queueMetadata(draft, at('newest local', 6));
+      await r.acceptResult(
+        result('conflict', draft, 'metadata.result', {
+          'state': 'conflict',
+          'revision': 3,
+          'acceptedOpId': sent.opId,
+          'existingValue': at('remote', 4),
+          'proposedValue': at('first local', 2),
+        }),
+      );
+      expect(r.conflicts, isEmpty);
+      expect(r.pending.values.single.payload['value'], at('newest local', 6));
+      expect(copies(replica(store)), contains('remote'));
+    });
+
+    test(
+      'stored draft conflicts from older versions settle at startup',
+      () async {
+        final store = MemoryStore();
+        await store.write('replica:$draft', {
+          'revision': 3,
+          'generation': 1,
+          'commands': <String, dynamic>{},
+          'attempted': <String>[],
+          'appliedResults': <String>[],
+          'serverValue': at('', 1),
+          'localValue': at('', 4),
+          'conflict': {
+            'state': 'conflict',
+            'revision': 3,
+            'existingValue': at('', 1),
+            'proposedValue': at('', 4),
+          },
+        });
+        final r = replica(store);
+        expect(r.conflicts, contains(draft));
+        expect(await r.settleObsoleteConflicts(), 1);
+        expect(replica(store).conflicts, isEmpty);
+      },
+    );
+  });
   test(
     'job conflict preserves actual processing state through restart',
     () async {
@@ -1009,18 +1110,21 @@ void main() {
       'proposedValue': command.payload['value'],
     });
 
-    test('a refusal that already holds the wanted value is no conflict', () async {
-      final store = MemoryStore();
-      final r = replica(store);
-      await r.queueMetadata(key, {'auto': true});
-      final sent = (await r.markPublishing(r.pending.keys.single))!;
-      await r.acceptResult(refusal('same', sent, 2, {'auto': true}));
-      final restored = replica(store);
-      expect(restored.conflicts, isEmpty);
-      expect(restored.pending, isEmpty);
-      expect(restored.values[key], {'auto': true});
-      expect(restored.revisions[key], 2);
-    });
+    test(
+      'a refusal that already holds the wanted value is no conflict',
+      () async {
+        final store = MemoryStore();
+        final r = replica(store);
+        await r.queueMetadata(key, {'auto': true});
+        final sent = (await r.markPublishing(r.pending.keys.single))!;
+        await r.acceptResult(refusal('same', sent, 2, {'auto': true}));
+        final restored = replica(store);
+        expect(restored.conflicts, isEmpty);
+        expect(restored.pending, isEmpty);
+        expect(restored.values[key], {'auto': true});
+        expect(restored.revisions[key], 2);
+      },
+    );
 
     test('an own write whose acknowledgement was lost is rebased', () async {
       final store = MemoryStore();
@@ -1113,88 +1217,93 @@ void main() {
       expect(r.revisions[key], 1);
     });
 
-    test("another device's refused write is never this device's conflict", () async {
-      final store = MemoryStore();
-      final r = replica(store);
-      await r.acceptResult(
-        result('foreign-refusal', key, 'metadata.result', {
-          'state': 'conflict',
-          'revision': 3,
-          'acceptedOpId': 'other-device-op',
-          'existingValue': {'auto': true},
-          'proposedValue': {'auto': false},
-        }),
-      );
-      expect(r.conflicts, isEmpty);
-      expect(r.values[key], {'auto': true});
-      expect(r.revisions[key], 3);
-      await r.queueMetadata(key, {'maxSeconds': 60});
-      expect(r.pending.values.single.baseRevision, 3);
-    });
+    test(
+      "another device's refused write is never this device's conflict",
+      () async {
+        final store = MemoryStore();
+        final r = replica(store);
+        await r.acceptResult(
+          result('foreign-refusal', key, 'metadata.result', {
+            'state': 'conflict',
+            'revision': 3,
+            'acceptedOpId': 'other-device-op',
+            'existingValue': {'auto': true},
+            'proposedValue': {'auto': false},
+          }),
+        );
+        expect(r.conflicts, isEmpty);
+        expect(r.values[key], {'auto': true});
+        expect(r.revisions[key], 3);
+        await r.queueMetadata(key, {'maxSeconds': 60});
+        expect(r.pending.values.single.baseRevision, 3);
+      },
+    );
 
-    test('a later foreign write refreshes or settles a held conflict', () async {
-      final store = MemoryStore();
-      final r = replica(store);
-      await r.queueMetadata(key, {'auto': false});
-      final mine = (await r.markPublishing(r.pending.keys.single))!;
-      await r.acceptResult(refusal('remote', mine, 2, {'auto': true}));
-      expect(r.conflicts, contains(key));
-      await r.acceptResult(
-        result('remote-3', key, 'metadata.result', {
-          'revision': 3,
-          'value': {'auto': true, 'maxSeconds': 60},
-        }),
-      );
-      expect(r.conflicts[key]!['revision'], 3);
-      expect(r.conflicts[key]!['existingValue'], {
-        'auto': true,
-        'maxSeconds': 60,
-      });
-      await r.acceptResult(
-        result('remote-4', key, 'metadata.result', {
-          'revision': 4,
-          'value': {'auto': false},
-        }),
-      );
-      expect(replica(store).conflicts, isEmpty);
-      expect(replica(store).values[key], {'auto': false});
-    });
+    test(
+      'a later foreign write refreshes or settles a held conflict',
+      () async {
+        final store = MemoryStore();
+        final r = replica(store);
+        await r.queueMetadata(key, {'auto': false});
+        final mine = (await r.markPublishing(r.pending.keys.single))!;
+        await r.acceptResult(refusal('remote', mine, 2, {'auto': true}));
+        expect(r.conflicts, contains(key));
+        await r.acceptResult(
+          result('remote-3', key, 'metadata.result', {
+            'revision': 3,
+            'value': {'auto': true, 'maxSeconds': 60},
+          }),
+        );
+        expect(r.conflicts[key]!['revision'], 3);
+        expect(r.conflicts[key]!['existingValue'], {
+          'auto': true,
+          'maxSeconds': 60,
+        });
+        await r.acceptResult(
+          result('remote-4', key, 'metadata.result', {
+            'revision': 4,
+            'value': {'auto': false},
+          }),
+        );
+        expect(replica(store).conflicts, isEmpty);
+        expect(replica(store).values[key], {'auto': false});
+      },
+    );
 
-    test('one-tap resolution: keep this device or use the other version', () async {
-      final store = MemoryStore();
-      final r = replica(store);
-      await r.queueMetadata(key, {'auto': false});
-      final mine = (await r.markPublishing(r.pending.keys.single))!;
-      await r.acceptResult(refusal('remote', mine, 2, {'auto': true}));
-      await r.resolveConflict(key, keepLocal: true);
-      expect(r.conflicts, isEmpty);
-      final keep = r.pending.values.single;
-      expect(keep.baseRevision, 2);
-      expect(keep.payload['value'], {'auto': false});
-      await r.markPublishing(keep.opId);
-      await r.acceptResult(metadataAck(keep, 3));
-      expect(r.values[key], {'auto': false});
+    test(
+      'one-tap resolution: keep this device or use the other version',
+      () async {
+        final store = MemoryStore();
+        final r = replica(store);
+        await r.queueMetadata(key, {'auto': false});
+        final mine = (await r.markPublishing(r.pending.keys.single))!;
+        await r.acceptResult(refusal('remote', mine, 2, {'auto': true}));
+        await r.resolveConflict(key, keepLocal: true);
+        expect(r.conflicts, isEmpty);
+        final keep = r.pending.values.single;
+        expect(keep.baseRevision, 2);
+        expect(keep.payload['value'], {'auto': false});
+        await r.markPublishing(keep.opId);
+        await r.acceptResult(metadataAck(keep, 3));
+        expect(r.values[key], {'auto': false});
 
-      const draft = 'draft:fixture';
-      await r.queueMetadata(draft, {'text': 'mine'});
-      final typed = (await r.markPublishing(r.pending.keys.single))!;
-      await r.acceptResult(refusal('remote-draft', typed, 5, {'text': 'other'}));
-      final writes = store.writes.length;
-      await r.resolveConflict(draft, keepLocal: false);
-      final restored = replica(store);
-      expect(restored.conflicts, isEmpty);
-      expect(restored.pending, isEmpty);
-      expect(restored.values[draft], {'text': 'other'});
-      expect(restored.revisions[draft], 5);
-      // Nothing was published; this device's text is kept as a draft copy.
-      expect(store.writes.length, writes + 1);
-      expect(
-        restored.values.entries
-            .where((e) => e.key.startsWith('draft-copy:'))
-            .map((e) => e.value['text']),
-        contains('mine'),
-      );
-    });
+        const other = 'org:second';
+        await r.queueMetadata(other, {'text': 'mine'});
+        final typed = (await r.markPublishing(r.pending.keys.single))!;
+        await r.acceptResult(
+          refusal('remote-other', typed, 5, {'text': 'other'}),
+        );
+        final writes = store.writes.length;
+        await r.resolveConflict(other, keepLocal: false);
+        final restored = replica(store);
+        expect(restored.conflicts, isEmpty);
+        expect(restored.pending, isEmpty);
+        expect(restored.values[other], {'text': 'other'});
+        expect(restored.revisions[other], 5);
+        // Nothing was published.
+        expect(store.writes.length, writes + 1);
+      },
+    );
 
     test('stored echo conflicts are settled; real ones are kept', () async {
       final store = MemoryStore();
@@ -1232,55 +1341,61 @@ void main() {
       expect(restored.revisions['echo'], 4);
     });
 
-    test('unconfirmed commands: publication time and bounded re-issue', () async {
-      final store = MemoryStore();
-      final r = replica(store);
-      await r.queueMetadata(key, {'auto': true});
-      final op = r.pending.values.single;
-      expect(await r.reissue(op.opId), isNull, reason: 'never sent');
-      expect(r.attemptedAt(op.opId), isNull);
-      await r.markPublishing(op.opId);
-      expect(r.attemptedAt(op.opId), clock);
-      expect(r.isAttempted(op.opId), isTrue);
-      var current = op;
-      for (var i = 0; i < PersonalReplica.maxAutomaticReissues; i++) {
-        current = (await r.reissue(current.opId, automatic: true))!;
-        expect(r.pending.keys.single, current.opId);
-        expect(r.isAttempted(current.opId), isFalse);
-        await r.markPublishing(current.opId);
-      }
-      expect(r.reissueCount(current.opId), PersonalReplica.maxAutomaticReissues);
-      expect(await r.reissue(current.opId, automatic: true), isNull);
-      final manual = (await r.reissue(current.opId))!;
-      await r.markPublishing(manual.opId);
-      // The answer to the very first id still arrives: applied like a
-      // foreign result; the re-issued change then settles as an echo.
-      await r.acceptResult(metadataAck(op, 1));
-      expect(r.pending.keys.single, manual.opId);
-      await r.acceptResult(refusal('echo', manual, 1, {'auto': true}));
-      expect(r.pending, isEmpty);
-      expect(r.conflicts, isEmpty);
-      expect(replica(store).values[key], {'auto': true});
+    test(
+      'unconfirmed commands: publication time and bounded re-issue',
+      () async {
+        final store = MemoryStore();
+        final r = replica(store);
+        await r.queueMetadata(key, {'auto': true});
+        final op = r.pending.values.single;
+        expect(await r.reissue(op.opId), isNull, reason: 'never sent');
+        expect(r.attemptedAt(op.opId), isNull);
+        await r.markPublishing(op.opId);
+        expect(r.attemptedAt(op.opId), clock);
+        expect(r.isAttempted(op.opId), isTrue);
+        var current = op;
+        for (var i = 0; i < PersonalReplica.maxAutomaticReissues; i++) {
+          current = (await r.reissue(current.opId, automatic: true))!;
+          expect(r.pending.keys.single, current.opId);
+          expect(r.isAttempted(current.opId), isFalse);
+          await r.markPublishing(current.opId);
+        }
+        expect(
+          r.reissueCount(current.opId),
+          PersonalReplica.maxAutomaticReissues,
+        );
+        expect(await r.reissue(current.opId, automatic: true), isNull);
+        final manual = (await r.reissue(current.opId))!;
+        await r.markPublishing(manual.opId);
+        // The answer to the very first id still arrives: applied like a
+        // foreign result; the re-issued change then settles as an echo.
+        await r.acceptResult(metadataAck(op, 1));
+        expect(r.pending.keys.single, manual.opId);
+        await r.acceptResult(refusal('echo', manual, 1, {'auto': true}));
+        expect(r.pending, isEmpty);
+        expect(r.conflicts, isEmpty);
+        expect(replica(store).values[key], {'auto': true});
 
-      // Paid jobs are re-issued only on request, at the current revision.
-      final job = TranscriptionJob(
-        id: 'transcript-fixture',
-        source: source,
-        state: JobState.waitingSync,
-      );
-      final request = await r.stageCommand(
-        'transcript.request',
-        job.id,
-        job.toJson().cast<String, dynamic>(),
-        optimisticJob: job.toJson().cast<String, dynamic>(),
-      );
-      await r.markPublishing(request.opId);
-      expect(await r.reissue(request.opId, automatic: true), isNull);
-      final resent = (await r.reissue(request.opId))!;
-      expect(resent.kind, 'transcript.request');
-      expect(resent.baseRevision, 0);
-      expect(r.pending.keys, [resent.opId]);
-    });
+        // Paid jobs are re-issued only on request, at the current revision.
+        final job = TranscriptionJob(
+          id: 'transcript-fixture',
+          source: source,
+          state: JobState.waitingSync,
+        );
+        final request = await r.stageCommand(
+          'transcript.request',
+          job.id,
+          job.toJson().cast<String, dynamic>(),
+          optimisticJob: job.toJson().cast<String, dynamic>(),
+        );
+        await r.markPublishing(request.opId);
+        expect(await r.reissue(request.opId, automatic: true), isNull);
+        final resent = (await r.reissue(request.opId))!;
+        expect(resent.kind, 'transcript.request');
+        expect(resent.baseRevision, 0);
+        expect(r.pending.keys, [resent.opId]);
+      },
+    );
   });
 
   group('journal watermark', () {

@@ -614,56 +614,132 @@ class PersonalReplica {
         if (record['metadataInFlight'] != null) {
           throw StateError('Metadata already awaiting acknowledgement');
         }
-        final revision = conflict['revision'] is int
-            ? conflict['revision'] as int
-            : record['revision'] as int;
-        final proposed = record['localValue'] is Map
-            ? record['localValue']
-            : conflict['proposedValue'];
-        final existing = conflict.containsKey('existingValue')
-            ? conflict['existingValue']
-            : record['serverValue'];
-        record.remove('conflict');
-        record.remove('rebases');
-        if (keepLocal) {
-          // A replaced draft stays readable as a draft copy.
-          if (entity.startsWith('draft:') && existing is Map) {
-            _preserveDraft(record, entity, Map<String, dynamic>.from(existing));
-          }
-          final op = proposed is Map
-              ? _operation('metadata.put', entity, {
-                  'value': proposed,
-                }, revision)
-              : _operation('metadata.delete', entity, {}, revision);
-          record['generation'] = (record['generation'] as int? ?? 0) + 1;
-          if (proposed is Map) {
-            record['localValue'] = _copy(Map<String, dynamic>.from(proposed));
-          }
-          _add(record, op);
-          record['metadataInFlight'] = op.opId;
-          record['metadataCommandGeneration'] = record['generation'];
-          record['metadataBase'] = _digest(existing);
-        } else {
-          if (entity.startsWith('draft:') && proposed is Map) {
-            _preserveDraft(record, entity, Map<String, dynamic>.from(proposed));
-          }
-          record.remove('localValue');
-          if (existing is Map) {
-            record['serverValue'] = _copy(Map<String, dynamic>.from(existing));
-          } else {
-            record.remove('serverValue');
-          }
-          if (revision > (record['revision'] as int)) {
-            record['revision'] = revision;
-          }
-        }
+        _resolve(entity, record, keepLocal: keepLocal);
         await _commit(entity, record);
       });
 
+  /// [resolveConflict] on [record] in memory; the caller commits it.
+  void _resolve(
+    String entity,
+    Map<String, dynamic> record, {
+    required bool keepLocal,
+  }) {
+    final conflict = record['conflict'] as Map;
+    final revision = conflict['revision'] is int
+        ? conflict['revision'] as int
+        : record['revision'] as int;
+    final proposed = _proposedOf(record, conflict);
+    final existing = _existingOf(record, conflict);
+    record.remove('conflict');
+    record.remove('rebases');
+    if (keepLocal) {
+      // A replaced draft stays readable as a draft copy.
+      if (entity.startsWith('draft:') && _draftText(existing) != null) {
+        _preserveDraft(
+          record,
+          entity,
+          Map<String, dynamic>.from(existing as Map),
+        );
+      }
+      final op = proposed is Map
+          ? _operation('metadata.put', entity, {'value': proposed}, revision)
+          : _operation('metadata.delete', entity, {}, revision);
+      record['generation'] = (record['generation'] as int? ?? 0) + 1;
+      if (proposed is Map) {
+        record['localValue'] = _copy(Map<String, dynamic>.from(proposed));
+      }
+      _add(record, op);
+      record['metadataInFlight'] = op.opId;
+      record['metadataCommandGeneration'] = record['generation'];
+      record['metadataBase'] = _digest(existing);
+    } else {
+      if (entity.startsWith('draft:') && _draftText(proposed) != null) {
+        _preserveDraft(
+          record,
+          entity,
+          Map<String, dynamic>.from(proposed as Map),
+        );
+      }
+      record.remove('localValue');
+      if (existing is Map) {
+        record['serverValue'] = _copy(Map<String, dynamic>.from(existing));
+      } else {
+        record.remove('serverValue');
+      }
+      if (revision > (record['revision'] as int)) {
+        record['revision'] = revision;
+      }
+    }
+  }
+
+  static Object? _proposedOf(Map<String, dynamic> record, Map conflict) =>
+      record['localValue'] is Map
+      ? record['localValue']
+      : conflict['proposedValue'];
+
+  static Object? _existingOf(Map<String, dynamic> record, Map conflict) =>
+      conflict.containsKey('existingValue')
+      ? conflict['existingValue']
+      : record['serverValue'];
+
+  /// A draft never waits for the user (Telegram's cloud drafts): versions
+  /// that say the same thing settle as equal, otherwise the newer one wins
+  /// and the other stays readable as a draft copy. Clearing a draft (a send)
+  /// wins over a concurrent edit, which is kept as a copy, so sent text never
+  /// comes back. Returns whether [record] changed.
+  bool _settleDraftConflict(String entity, Map<String, dynamic> record) {
+    final conflict = record['conflict'];
+    if (!entity.startsWith('draft:') ||
+        conflict is! Map ||
+        !conflict.containsKey('proposedValue') ||
+        record['jobKind'] != null ||
+        record['metadataInFlight'] != null) {
+      return false;
+    }
+    final proposed = _proposedOf(record, conflict);
+    final existing = _existingOf(record, conflict);
+    if (_equalFor(entity, existing, proposed)) {
+      _settleEqual(record, conflict, existing);
+      return true;
+    }
+    final bool keepLocal;
+    if (_draftText(proposed) == null) {
+      keepLocal = true;
+    } else if (_draftText(existing) == null) {
+      keepLocal = false;
+    } else {
+      final mine = _draftTime(proposed);
+      final theirs = _draftTime(existing);
+      // Without times (older versions) the text on this device stays.
+      keepLocal = theirs == null || (mine != null && !mine.isBefore(theirs));
+    }
+    _resolve(entity, record, keepLocal: keepLocal);
+    return true;
+  }
+
+  void _settleEqual(
+    Map<String, dynamic> record,
+    Map conflict,
+    Object? existing,
+  ) {
+    record.remove('conflict');
+    record.remove('localValue');
+    record.remove('rebases');
+    if (existing is Map) {
+      record['serverValue'] = _copy(Map<String, dynamic>.from(existing));
+    } else {
+      record.remove('serverValue');
+    }
+    final revision = conflict['revision'];
+    if (revision is int && revision > (record['revision'] as int)) {
+      record['revision'] = revision;
+    }
+  }
+
   /// Clears stored conflicts that need no choice: both versions are equal
   /// (an echo of this device's own write, or the same change made twice).
-  /// Older app versions recorded those as conflicts. Returns the number of
-  /// entities settled.
+  /// Older app versions recorded those as conflicts; drafts are settled by
+  /// [_settleDraftConflict]. Returns the number of entities settled.
   Future<int> settleObsoleteConflicts() => _serial(() async {
     var settled = 0;
     // Only records holding a conflict are copied: startup stays cheap with
@@ -675,6 +751,11 @@ class PersonalReplica {
     ];
     for (final entity in candidates) {
       final record = _record(entity);
+      if (_settleDraftConflict(entity, record)) {
+        await _commit(entity, record);
+        settled++;
+        continue;
+      }
       final conflict = record['conflict'];
       if (conflict is! Map ||
           record['jobKind'] != null ||
@@ -682,24 +763,10 @@ class PersonalReplica {
           !conflict.containsKey('proposedValue')) {
         continue;
       }
-      final proposed = record['localValue'] is Map
-          ? record['localValue']
-          : conflict['proposedValue'];
-      final existing = conflict.containsKey('existingValue')
-          ? conflict['existingValue']
-          : record['serverValue'];
-      if (!_equalValues(existing, proposed)) continue;
-      record.remove('conflict');
-      record.remove('localValue');
-      if (existing is Map) {
-        record['serverValue'] = _copy(Map<String, dynamic>.from(existing));
-      } else {
-        record.remove('serverValue');
-      }
-      final revision = conflict['revision'];
-      if (revision is int && revision > (record['revision'] as int)) {
-        record['revision'] = revision;
-      }
+      final proposed = _proposedOf(record, conflict);
+      final existing = _existingOf(record, conflict);
+      if (!_equalFor(entity, existing, proposed)) continue;
+      _settleEqual(record, conflict, existing);
       await _commit(entity, record);
       settled++;
     }
@@ -709,6 +776,28 @@ class PersonalReplica {
   /// Equal metadata values; null (absent or deleted) equals only null.
   static bool _equalValues(Object? a, Object? b) =>
       (a is! Map && b is! Map) || (a is Map && b is Map && _same(a, b));
+
+  /// [_equalValues], except that drafts compare what they say: the text and
+  /// where it goes, never when it was saved, and an empty draft is no draft.
+  /// Two devices that open a chat each save an empty draft with their own
+  /// time; that is not a conflict.
+  static bool _equalFor(String entity, Object? a, Object? b) {
+    if (!entity.startsWith('draft:')) return _equalValues(a, b);
+    final textA = _draftText(a);
+    final textB = _draftText(b);
+    if (textA == null || textB == null) return textA == textB;
+    return textA == textB && _same((a as Map)['target'], (b as Map)['target']);
+  }
+
+  static String? _draftText(Object? value) {
+    if (value is! Map) return null;
+    final text = value['text'];
+    return text is String && text.trim().isNotEmpty ? text : null;
+  }
+
+  static DateTime? _draftTime(Object? value) => value is Map
+      ? DateTime.tryParse(value['updatedAt'] as String? ?? '')
+      : null;
 
   void _preserveDraft(
     Map<String, dynamic> record,
@@ -1167,6 +1256,7 @@ class PersonalReplica {
       ...applied.skip(applied.length > 31 ? applied.length - 31 : 0),
       result.opId,
     ];
+    _settleDraftConflict(entity, record);
     // Commit the result and conflict copies BEFORE its seen marker, including
     // outbox removal/next-coalesced operation in the same durable record.
     await _commit(entity, record);
@@ -1307,7 +1397,7 @@ class PersonalReplica {
       } else if (payload['value'] is Map) {
         _setServer(record, payload['value'] as Map);
       }
-      _refreshConflict(record);
+      _refreshConflict(entity, record);
       return;
     }
     final put = acknowledged.kind == 'metadata.put';
@@ -1371,7 +1461,11 @@ class PersonalReplica {
       _setServer(record, existing is Map ? existing : null);
     }
     final server = record['serverValue'];
-    if (wantDelete ? server is! Map : wanted is Map && _same(server, wanted)) {
+    if (entity.startsWith('draft:')
+        ? _equalFor(entity, server, wantDelete ? null : wanted)
+        : wantDelete
+        ? server is! Map
+        : wanted is Map && _same(server, wanted)) {
       // Both sides already agree: nothing to choose.
       record.remove('localValue');
       record.remove('conflict');
@@ -1486,14 +1580,14 @@ class PersonalReplica {
   /// Another device changed an entity this device holds a conflict for: the
   /// conflict now compares against the new server version, and disappears
   /// when that already equals this device's proposal.
-  void _refreshConflict(Map<String, dynamic> record) {
+  void _refreshConflict(String entity, Map<String, dynamic> record) {
     final conflict = record['conflict'];
     if (conflict is! Map || !conflict.containsKey('proposedValue')) return;
     final server = record['serverValue'];
     final proposed = record['localValue'] is Map
         ? record['localValue']
         : conflict['proposedValue'];
-    if (_equalValues(server, proposed)) {
+    if (_equalFor(entity, server, proposed)) {
       record.remove('conflict');
       record.remove('localValue');
       return;
