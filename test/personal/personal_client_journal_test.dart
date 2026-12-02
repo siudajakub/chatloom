@@ -1370,6 +1370,71 @@ void main() {
       expect(resent.opId, isNot(stuck.opId));
       expect(resent.payload['value'], {'placement': 'aside'});
     });
+
+    test('trust without an approval result also resends changes', () async {
+      // Pinned in the worker's configuration: no `device.trust.result`, the
+      // heartbeat just stops naming this device.
+      final store = _Store();
+      final journal = _Journal();
+      final stuck = PersonalOperation(
+        opId: 'stuck-move-down',
+        kind: 'metadata.put',
+        entityId: 'moved-down:fixture',
+        createdAt: DateTime.now().toUtc().subtract(const Duration(hours: 2)),
+        payload: {
+          'value': {'until': 1},
+        },
+      );
+      store.records['account:${client.userID}:replica:moved-down:fixture'] = {
+        'revision': 0,
+        'generation': 0,
+        'commands': {stuck.opId: stuck.toJson()},
+        'attempted': [stuck.opId],
+        'attemptedAt': {
+          stuck.opId: DateTime.now()
+              .subtract(const Duration(hours: 1))
+              .millisecondsSinceEpoch,
+        },
+        'reissues': PersonalReplica.maxAutomaticReissues,
+        'metadataInFlight': stuck.opId,
+        'localValue': {'until': 1},
+        'appliedResults': <String>[],
+      };
+      journal.history
+        ..add(_create(journal))
+        ..add(
+          _op(
+            journal,
+            'hb-ignored',
+            DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+            'worker.heartbeat',
+            payload: {
+              'healthy': true,
+              'verified': true,
+              'untrustedDevices': ['SYNTHETIC-THIS'],
+            },
+          ),
+        );
+      final personal = _start(client, store, journal);
+      addTearDown(personal.dispose);
+      await personal.load();
+      await _idle();
+      expect(personal.workerIgnoresThisDevice, isTrue);
+      expect(
+        personal.pending.values
+            .singleWhere((op) => op.entityId == 'moved-down:fixture')
+            .opId,
+        stuck.opId,
+      );
+      journal.timeline.deliver(liveHeartbeat(journal, const {}));
+      await _idle();
+      expect(personal.workerIgnoresThisDevice, isFalse);
+      final resent = personal.pending.values.singleWhere(
+        (op) => op.entityId == 'moved-down:fixture',
+      );
+      expect(resent.opId, isNot(stuck.opId));
+      expect(resent.payload['value'], {'until': 1});
+    });
   });
 
   test('a fresh heartbeat inside the resume margin survives restart', () async {

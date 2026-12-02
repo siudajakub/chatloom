@@ -1283,6 +1283,7 @@ class PersonalClient extends ChangeNotifier {
       acceptedEventIds: _acceptedResultEvents,
       trusted: trust.trusts,
     );
+    final wasIgnored = workerIgnoresThisDevice;
     // A rescan recomputes readiness, so a revoked device's heartbeat drops.
     if (rescan) workerReadiness = null;
     final heartbeat = batch.heartbeat;
@@ -1295,6 +1296,14 @@ class PersonalClient extends ChangeNotifier {
         heartbeat.$1.originServerTs,
         deviceKey: MegolmTrustSnapshot.senderKeyOf(heartbeat.$1),
       );
+      // Trusted without a `device.trust` result here (pinned in the worker's
+      // configuration, or approved while this device was offline): the
+      // changes the worker ignored go out again, as after an approval.
+      if (wasIgnored && !workerIgnoresThisDevice) {
+        _approvedHere = true;
+        // No result arrives to start a drain, so start one.
+        scheduleMicrotask(_dispatch);
+      }
     }
     for (final (event, op) in batch.results) {
       _checkActive();
