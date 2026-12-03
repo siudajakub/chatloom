@@ -165,8 +165,32 @@ abstract final class PersonalPerformanceProbe {
 
   // --------------------------------------------------------------- output
 
+  // ------------------------------------------------------------- timeline
+
+  /// Lines kept by [note].
+  static const timelineCapacity = 120;
+  static final _timeline = <String>[];
+
+  /// Recent ordered events (sync cycles, push arrivals), newest last. Each
+  /// line is a local time plus code-made text: phase names, durations,
+  /// counts and error types, never identifiers or content.
+  static List<String> get timeline => List.unmodifiable(_timeline);
+
+  /// Appends [text] to [timeline] with the local time of day.
+  static void note(String text, {DateTime? at}) {
+    final time = at ?? DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final stamp =
+        '${two(time.hour)}:${two(time.minute)}:${two(time.second)}.'
+        '${(time.millisecond ~/ 100)}';
+    _timeline.add('$stamp $text');
+    if (_timeline.length > timelineCapacity) _timeline.removeAt(0);
+    if (enabled) emit('timeline', {'line': text});
+  }
+
   /// Clears every summary (the frame switch keeps its state).
   static void reset() {
+    _timeline.clear();
     _operations.clear();
     frames.clear();
     _window.clear();
@@ -181,6 +205,12 @@ abstract final class PersonalPerformanceProbe {
       lines.add(summary.describe());
     }
     if (lines.length == 1) lines.add('No measurements yet.');
+    if (_timeline.isNotEmpty) {
+      lines
+        ..add('')
+        ..add('Recent sync and push events (oldest first)')
+        ..addAll(_timeline);
+    }
     return lines.join('\n');
   }
 

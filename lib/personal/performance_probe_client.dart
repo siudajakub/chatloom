@@ -8,11 +8,25 @@ import 'package:matrix/matrix.dart';
 /// Account-level timing points of [PersonalPerformanceProbe]:
 ///
 /// * `sync.process`: sync response handed to the SDK → processed;
+/// * `sync.wait.poll` / `sync.wait.catchup` / `sync.wait.initial`: request
+///   sent → answer (a long-poll waits up to 30 s by design when nothing
+///   happens; a catch-up should answer at once);
+/// * `sync.db`: answer → stored (one database transaction, including the
+///   wait for another transaction to finish);
+/// * `sync.after`: stored → loop free again (device keys, to-device queue);
+/// * `sync.idle`: loop free or failed → next request (retry backoff shows
+///   here; a stopped loop shows as one long gap);
+/// * `sync.fail`: request sent → error;
+/// * `push.to_sync`: message push arrived → the same message stored by a
+///   sync (`push.after_sync` when the sync had it first);
 /// * `receive.row`: processing of a sync with a new incoming message → the
 ///   frame after the inbox published it (only while the inbox is shown);
 /// * `inbox.publish`: one inbox refresh (selection over changed rooms).
 ///
-/// Only durations are kept; never room, event or user identifiers.
+/// Only durations, counts and code words are kept, plus a short ordered
+/// [PersonalPerformanceProbe.timeline]; never room, event or user
+/// identifiers (event IDs are held in memory only to pair a push with its
+/// sync, and dropped after that or after [_pairHorizon]).
 abstract final class ClientPerformanceProbe {
   static final _watches = Expando<_SyncWatch>('performance sync watch');
 
@@ -24,54 +38,231 @@ abstract final class ClientPerformanceProbe {
     PersonalPerformanceProbe.record('inbox.publish', elapsed);
     _watches[client]?.published();
   }
+
+  /// A message push for [eventId] reached this process ([onScreen]: the app
+  /// was in front, so its sync loop should deliver the same message).
+  static void pushArrived(Client client, String eventId, {bool? onScreen}) =>
+      _watches[client]?.pushArrived(eventId, onScreen: onScreen);
+
+  /// The app's lifecycle changed: a line in the timeline.
+  static void lifecycle(String state) =>
+      PersonalPerformanceProbe.note('app $state');
 }
 
 /// A receive older than this when the inbox publishes was waiting for a
 /// covered inbox (phone layout, chat open), not for the app: not a sample.
 const _receiveHorizon = Duration(seconds: 5);
 
+/// A push and a sync of the same message further apart are not paired.
+const _pairHorizon = Duration(minutes: 15);
+
+/// Event IDs remembered per side for pairing.
+const _pairCapacity = 200;
+
+String _ms(Duration d) => d.inMilliseconds < 1000
+    ? '${d.inMilliseconds}ms'
+    : '${(d.inMilliseconds / 1000).toStringAsFixed(1)}s';
+
 class _SyncWatch {
   _SyncWatch(this.client) {
     client.onSyncStatus.stream.listen(_onStatus, onError: (_) {});
     client.onSync.stream.listen(_onSync, onError: (_) {});
+    client.onTimelineEvent.stream.listen(_onTimelineEvent, onError: (_) {});
   }
 
   final Client client;
   Stopwatch? _processing;
   Stopwatch? _receive;
 
+  // One cycle: request → answer → stored → free.
+  Stopwatch? _wait;
+  Stopwatch? _db;
+  Stopwatch? _after;
+  Stopwatch? _idle;
+  String _kind = 'poll';
+  int _rooms = 0;
+  int _events = 0;
+  Duration? _waited;
+  Duration? _stored;
+  Duration? _idled;
+
+  final _pushes = <String, (DateTime, bool?)>{};
+  final _synced = <String, DateTime>{};
+
+  String get _loop =>
+      '${client.backgroundSync ? '' : ' loop=off'}'
+      '${client.syncRetryPending ? ' retry-pending' : ''}';
+
   void _onStatus(SyncStatusUpdate update) {
     switch (update.status) {
+      case SyncStatus.waitingForResponse:
+        if (_wait != null) {
+          PersonalPerformanceProbe.note(
+            'sync $_kind replaced after ${_ms(_wait!.elapsed)}',
+          );
+        }
+        final idle = _idle;
+        _idle = null;
+        _idled = idle?.elapsed;
+        if (idle != null) {
+          PersonalPerformanceProbe.record('sync.idle', idle.elapsed);
+        }
+        final timeout = client.syncRequestTimeout;
+        _kind = client.prevBatch == null
+            ? 'initial'
+            : timeout == Duration.zero
+            ? 'catchup'
+            : 'poll';
+        _wait = Stopwatch()..start();
+        _rooms = 0;
+        _events = 0;
+        _waited = _stored = null;
       case SyncStatus.processing:
-        _processing = Stopwatch()..start();
+        _rooms++;
+        final wait = _wait;
+        if (wait != null) {
+          _wait = null;
+          _waited = wait.elapsed;
+          PersonalPerformanceProbe.record('sync.wait.$_kind', wait.elapsed);
+          _db = Stopwatch()..start();
+        }
+        _processing ??= Stopwatch()..start();
+      case SyncStatus.cleaningUp:
+        final db = _db;
+        _db = null;
+        if (db != null) {
+          _stored = db.elapsed;
+          PersonalPerformanceProbe.record('sync.db', db.elapsed);
+        }
+        _after = Stopwatch()..start();
       case SyncStatus.finished:
         final processing = _processing;
         _processing = null;
         if (processing != null) {
           PersonalPerformanceProbe.record('sync.process', processing.elapsed);
         }
+        final after = _after;
+        _after = null;
+        if (after != null) {
+          PersonalPerformanceProbe.record('sync.after', after.elapsed);
+        }
+        // Quiet long-polls that brought nothing are not worth a line.
+        if (_events > 0 || _kind != 'poll' || _slow(after)) {
+          PersonalPerformanceProbe.note(
+            'sync $_kind ok'
+            '${_idled == null ? '' : ' idle=${_ms(_idled!)}'}'
+            '${_waited == null ? '' : ' wait=${_ms(_waited!)}'}'
+            '${_stored == null ? '' : ' db=${_ms(_stored!)}'}'
+            '${after == null ? '' : ' after=${_ms(after.elapsed)}'}'
+            ' rooms=${_rooms > 0 ? _rooms - 1 : 0} events=$_events$_loop',
+          );
+        }
+        _idle = Stopwatch()..start();
       case SyncStatus.error:
         _processing = null;
-      default:
+        final failed = _wait ?? _db ?? _after;
+        _wait = _db = _after = null;
+        if (failed != null) {
+          PersonalPerformanceProbe.record('sync.fail', failed.elapsed);
+        }
+        PersonalPerformanceProbe.note(
+          'sync $_kind FAILED'
+          '${failed == null ? '' : ' after ${_ms(failed.elapsed)}'}'
+          ' ${update.error?.exception.runtimeType ?? 'unknown'}$_loop',
+        );
+        _idle = Stopwatch()..start();
     }
   }
 
+  bool _slow(Stopwatch? after) =>
+      (_stored != null && _stored! > const Duration(seconds: 1)) ||
+      (after != null && after.elapsed > const Duration(seconds: 1)) ||
+      (_idled != null && _idled! > const Duration(seconds: 2));
+
   void _onSync(SyncUpdate sync) {
     final own = client.userID;
-    final incoming =
-        sync.rooms?.join?.values.any(
-          (room) =>
-              room.timeline?.events?.any(
-                (event) =>
-                    event.senderId != own &&
-                    (event.type == EventTypes.Message ||
-                        event.type == EventTypes.Encrypted ||
-                        event.type == EventTypes.Sticker),
-              ) ??
-              false,
-        ) ??
-        false;
+    var incoming = false;
+    for (final room in sync.rooms?.join?.values ?? const <JoinedRoomUpdate>[]) {
+      for (final event in room.timeline?.events ?? const <MatrixEvent>[]) {
+        _events++;
+        if (event.senderId != own &&
+            (event.type == EventTypes.Message ||
+                event.type == EventTypes.Encrypted ||
+                event.type == EventTypes.Sticker)) {
+          incoming = true;
+        }
+      }
+    }
     if (incoming) _receive ??= _processing ?? (Stopwatch()..start());
+  }
+
+  void _onTimelineEvent(Event event) {
+    final now = DateTime.now();
+    final pushed = _pushes.remove(event.eventId);
+    if (pushed != null) {
+      final (at, onScreen) = pushed;
+      final delay = now.difference(at);
+      PersonalPerformanceProbe.record('push.to_sync', delay);
+      PersonalPerformanceProbe.note(
+        'push→sync ${_ms(delay)}${_where(onScreen)}',
+      );
+      return;
+    }
+    _synced[event.eventId] = now;
+    _trim(_synced, now, (at) => at);
+  }
+
+  void pushArrived(String eventId, {bool? onScreen}) {
+    final now = DateTime.now();
+    final synced = _synced.remove(eventId);
+    if (synced != null) {
+      final lead = now.difference(synced);
+      PersonalPerformanceProbe.record('push.after_sync', lead);
+      PersonalPerformanceProbe.note(
+        'push arrived ${_ms(lead)} after sync had it${_where(onScreen)}',
+      );
+      return;
+    }
+    PersonalPerformanceProbe.note(
+      'push arrived, not synced yet${_where(onScreen)}$_loop',
+    );
+    _pushes[eventId] = (now, onScreen);
+    _trim(
+      _pushes,
+      now,
+      (entry) => entry.$1,
+      expired: (entry) {
+        PersonalPerformanceProbe.note(
+          'push never synced within ${_pairHorizon.inMinutes} min'
+          '${_where(entry.$2)}',
+        );
+      },
+    );
+  }
+
+  static String _where(bool? onScreen) => onScreen == null
+      ? ''
+      : onScreen
+      ? ' (on screen)'
+      : ' (background)';
+
+  static void _trim<V>(
+    Map<String, V> map,
+    DateTime now,
+    DateTime Function(V) at, {
+    void Function(V)? expired,
+  }) {
+    final stale = [
+      for (final entry in map.entries)
+        if (now.difference(at(entry.value)) > _pairHorizon) entry.key,
+    ];
+    for (final key in stale) {
+      final value = map.remove(key);
+      if (value != null) expired?.call(value);
+    }
+    while (map.length > _pairCapacity) {
+      map.remove(map.keys.first);
+    }
   }
 
   void published() {

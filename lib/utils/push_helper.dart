@@ -19,6 +19,7 @@ import 'package:chatloom/personal/notification_eligibility.dart';
 import 'package:chatloom/personal/notification_reply.dart';
 import 'package:chatloom/personal/notification_threads.dart';
 import 'package:chatloom/personal/own_sender.dart';
+import 'package:chatloom/personal/performance_probe_client.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/poll_notice.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -30,6 +31,7 @@ import 'package:chatloom/personal/round_video/telegram_media_protocol.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
 import 'package:chatloom/utils/background_push_catch_up.dart';
 import 'package:chatloom/utils/client_manager.dart';
+import 'package:chatloom/utils/mobile_sync_policy.dart';
 import 'package:chatloom/utils/notification_avatar_extension.dart';
 import 'package:chatloom/utils/notification_background_handler.dart';
 import 'package:chatloom/utils/notification_client_routing.dart';
@@ -272,6 +274,14 @@ Future<PushOutcome> _tryPushHelper(
   lastReceivedPushNotification[client.clientName] = DateTime.now();
 
   final roomId = notification.roomId;
+  final pushedEventId = notification.eventId;
+  if (pushedEventId != null && roomId != null && !run.test) {
+    ClientPerformanceProbe.pushArrived(
+      client,
+      pushedEventId,
+      onScreen: mobileSyncRunsIn(WidgetsBinding.instance.lifecycleState),
+    );
+  }
   if (notification.eventId == null || roomId == null) {
     updateAppBadge(notification.counts?.unread ?? 0);
     await _clearReadNotifications(
@@ -1229,9 +1239,9 @@ Future<void> _clearReadNotifications(
   required PushWorkBudget work,
 }) async {
   Logs().v('Notification is a clearing indicator.');
-  final active = (await work.wait(plugin.getActiveNotifications))
-      .where((n) => n.groupKey == client.clientName && n.id != null)
-      .toList();
+  final active = (await work.wait(
+    plugin.getActiveNotifications,
+  )).where((n) => n.groupKey == client.clientName && n.id != null).toList();
   if (active.isEmpty) return;
   if (single && unread == 0) {
     for (final notification in active) {

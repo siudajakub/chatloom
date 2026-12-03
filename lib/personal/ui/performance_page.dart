@@ -21,6 +21,15 @@ const performanceOperationNames = <String, String>{
   'send.http': 'Send request (network)',
   'receive.row': 'New message → inbox row on screen',
   'sync.process': 'Sync processing',
+  'sync.wait.poll': 'Sync long-poll wait (up to 30 s when idle)',
+  'sync.wait.catchup': 'Sync catch-up answer',
+  'sync.wait.initial': 'First sync answer',
+  'sync.db': 'Sync → stored in database',
+  'sync.after': 'Sync → keys and queue done',
+  'sync.idle': 'Sync loop pause between requests',
+  'sync.fail': 'Failed sync request',
+  'push.to_sync': 'Push → same message from sync',
+  'push.after_sync': 'Sync had the message before its push',
   'inbox.publish': 'Inbox update',
   'members.fetch': 'Member list download',
   'db.key.matrix': 'Matrix database key read',
@@ -110,6 +119,17 @@ class _PerformancePageState extends State<PerformancePage> {
             const NotionSettingsSection('This start'),
             for (final summary in startup) _row(summary, startup: true),
           ],
+          const NotionSettingsSection('Recent sync and push events'),
+          if (PersonalPerformanceProbe.timeline.isEmpty)
+            const NotionListRow(
+              title: 'No events yet',
+              subtitle: 'Keep ChatLoom open for a while, then refresh.',
+            )
+          else
+            for (final line in PersonalPerformanceProbe.timeline.reversed.take(
+              60,
+            ))
+              Text(line, style: context.notion.typography.footnoteMuted),
           const SizedBox(height: NotionSpace.md),
           NotionButton(
             label: 'Copy summary',

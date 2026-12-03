@@ -2,6 +2,7 @@
 // PF-10: bounded, numeric-only timing summaries and their timing points.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 
 import 'package:chatloom/personal/performance_probe.dart';
 import 'package:chatloom/personal/performance_probe_client.dart';
@@ -205,6 +206,84 @@ void main() {
     ClientPerformanceProbe.inboxPublished(client, Duration.zero);
     await tester.pump();
     expect(_count('receive.row'), 1);
+  });
+
+  testWidgets('sync phases, failures and push pairing reach the timeline', (
+    tester,
+  ) async {
+    final client = ConversationClient();
+    final room = ConversationRoom(client, '!phases:example.invalid');
+    ClientPerformanceProbe.watch(client);
+    MatrixEvent message(String id) => MatrixEvent(
+      type: EventTypes.Message,
+      content: {'msgtype': 'm.text', 'body': 'Fictional'},
+      senderId: '@anna:example.invalid',
+      eventId: id,
+      originServerTs: DateTime.utc(2026),
+    );
+    // A push before its sync: paired when the sync stores the message.
+    ClientPerformanceProbe.pushArrived(client, r'$late', onScreen: true);
+    await tester.pump();
+    client.onSyncStatus.add(
+      const SyncStatusUpdate(SyncStatus.waitingForResponse),
+    );
+    client.onSyncStatus.add(const SyncStatusUpdate(SyncStatus.processing));
+    client.onTimelineEvent.add(Event.fromMatrixEvent(message(r'$late'), room));
+    client.onTimelineEvent.add(Event.fromMatrixEvent(message(r'$early'), room));
+    client.onSync.add(
+      SyncUpdate(
+        nextBatch: 'b2',
+        rooms: RoomsUpdate(
+          join: {
+            room.id: JoinedRoomUpdate(
+              timeline: TimelineUpdate(
+                events: [message(r'$late'), message(r'$early')],
+              ),
+            ),
+          },
+        ),
+      ),
+    );
+    client.onSyncStatus.add(const SyncStatusUpdate(SyncStatus.cleaningUp));
+    client.onSyncStatus.add(const SyncStatusUpdate(SyncStatus.finished));
+    await tester.pump();
+    // A push after its sync.
+    ClientPerformanceProbe.pushArrived(client, r'$early', onScreen: true);
+    client.onSyncStatus.add(
+      const SyncStatusUpdate(SyncStatus.waitingForResponse),
+    );
+    client.onSyncStatus.add(
+      SyncStatusUpdate(
+        SyncStatus.error,
+        error: SdkError(exception: const SocketException('fictional')),
+      ),
+    );
+    await tester.pump();
+    for (final name in [
+      'sync.db',
+      'sync.after',
+      'sync.idle',
+      'sync.fail',
+      'push.to_sync',
+      'push.after_sync',
+    ]) {
+      expect(_count(name), 1, reason: name);
+    }
+    expect(_count('sync.process'), 1);
+    final timeline = PersonalPerformanceProbe.timeline.join('\n');
+    expect(timeline, contains('push arrived, not synced yet (on screen)'));
+    expect(timeline, contains('push→sync'));
+    expect(timeline, contains('events=2'));
+    expect(timeline, contains('after sync had it (on screen)'));
+    expect(timeline, contains('FAILED'));
+    expect(timeline, contains('SocketException'));
+    // No identifiers in what can be copied.
+    final report = PersonalPerformanceProbe.report();
+    expect(report, isNot(contains('example.invalid')));
+    expect(report, isNot(contains(r'$late')));
+    expect(report, isNot(contains('fictional')));
+    PersonalPerformanceProbe.reset();
+    expect(PersonalPerformanceProbe.timeline, isEmpty);
   });
 
   testWidgets('Performance page shows summaries and clears them', (

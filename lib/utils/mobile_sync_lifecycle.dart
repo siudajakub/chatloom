@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:chatloom/personal/connection_status.dart';
+import 'package:chatloom/personal/performance_probe_client.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:chatloom/utils/mobile_sync_policy.dart';
 import 'package:flutter/foundation.dart';
@@ -103,6 +104,9 @@ class MobileSyncLifecycle {
     final previous = _foreground;
     if (previous == foreground) return;
     _foreground = foreground;
+    ClientPerformanceProbe.lifecycle(
+      foreground ? 'on screen (${state.name})' : 'away (${state.name})',
+    );
     final back = foreground && previous == false;
     for (final client in clients()) {
       final held = isHeld(client);

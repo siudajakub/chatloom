@@ -2411,6 +2411,11 @@ class Client extends MatrixApi {
   /// `ensureNotSoftLoggedOut()` before doing any API request after setting
   /// the background sync to false, as the soft logout is handeld automatically
   /// in the sync loop.
+  bool get backgroundSync => _backgroundSync;
+
+  /// Whether a retry of a failed sync is waiting for its backoff timer.
+  bool get syncRetryPending => _syncRetryTimer != null;
+
   set backgroundSync(bool enabled) {
     _backgroundSync = enabled;
     _syncRetryTimer?.cancel();
