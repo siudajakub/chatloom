@@ -2,6 +2,7 @@
 import 'dart:async';
 
 import 'package:chatloom/personal/connection_status.dart';
+import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/performance_probe_client.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:chatloom/utils/mobile_sync_policy.dart';
@@ -60,6 +61,12 @@ class MobileSyncLifecycle {
   /// Clients whose loop [holdWhileAway] keeps off.
   static final _held = Expando<bool>('mobile sync held');
 
+  /// The policy that saw the newest lifecycle state (the GUI's).
+  static MobileSyncLifecycle? _current;
+
+  @visibleForTesting
+  static void debugReset() => _current = null;
+
   /// Startup half of the policy (2026-11-26). A client that finishes
   /// restoring while the app is off screen (the user left during start-up,
   /// or the background-fetch engine got an Activity that never came to the
@@ -69,8 +76,16 @@ class MobileSyncLifecycle {
   /// app was shown again. [seed], or the next change to a state on screen,
   /// starts it with a catch-up. Returns whether the loop is held; an unknown
   /// [state] never holds it.
+  ///
+  /// While the GUI's policy already counts the app as on screen nothing is
+  /// held: only a change to a state on screen releases a hold, and that
+  /// change has already happened, so the loop would stay off with the app
+  /// in front of the user (only push catch-ups and single syncs, minutes of
+  /// stale inbox). If the app really is leaving, the policy hears about it
+  /// next and stops the loop.
   static bool holdWhileAway(Client client, AppLifecycleState? state) {
     if (state == null || syncsIn(state)) return false;
+    if (_current?._foreground == true) return false;
     _held[client] = true;
     client.backgroundSync = false;
     return true;
@@ -86,6 +101,7 @@ class MobileSyncLifecycle {
   /// later change to the background.
   void seed(AppLifecycleState? state) {
     if (state == null || _foreground != null) return;
+    _current = this;
     final foreground = _foreground = syncsIn(state);
     for (final client in clients()) {
       if (!foreground) {
@@ -100,9 +116,15 @@ class MobileSyncLifecycle {
   }
 
   void onLifecycle(AppLifecycleState state) {
+    _current = this;
     final foreground = syncsIn(state);
     final previous = _foreground;
-    if (previous == foreground) return;
+    if (previous == foreground) {
+      // Still on screen (resumed ↔ inactive): a loop held meanwhile would
+      // otherwise wait for a trip to the background and back.
+      if (foreground) _releaseHeld();
+      return;
+    }
     _foreground = foreground;
     ClientPerformanceProbe.lifecycle(
       foreground ? 'on screen (${state.name})' : 'away (${state.name})',
@@ -118,6 +140,10 @@ class MobileSyncLifecycle {
       } else if (!back) {
         _apply(client, foreground: true, catchUp: held);
       } else {
+        DiagnosticsLog.add('sync.restart', {
+          'reason': 'resume',
+          'phase': client.syncLoopPhase,
+        });
         // Before the catch-up reports anything.
         monitor.resumed(
           catchingUp: client.isLogged() && client.prevBatch != null,
@@ -141,6 +167,18 @@ class MobileSyncLifecycle {
           );
         }
       }
+    }
+  }
+
+  void _releaseHeld() {
+    for (final client in clients()) {
+      if (!isHeld(client)) continue;
+      _held[client] = null;
+      DiagnosticsLog.add('sync.restart', {
+        'reason': 'resume',
+        'phase': client.syncLoopPhase,
+      });
+      _apply(client, foreground: true, catchUp: true);
     }
   }
 }

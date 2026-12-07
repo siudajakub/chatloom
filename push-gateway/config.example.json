@@ -16,5 +16,9 @@
   "registrations": [],
   "registration_openid_server": "matrix.beeper.com",
   "registration_openid_origin": "https://matrix.beeper.com",
-  "registration_allowed_users_sha256": []
+  "registration_allowed_users_sha256": [],
+  "diagnostics_max_body_bytes": 262144,
+  "diagnostics_retention_days": 30,
+  "diagnostics_max_total_bytes": 524288000,
+  "diagnostics_max_concurrency": 2
 }

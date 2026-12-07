@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'dart:async';
 
+import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:collection/collection.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:matrix/matrix.dart';
 
 /// Longest automatic retry delay while the app is open on a phone. The SDK
@@ -25,7 +27,7 @@ Future<void> wakeSyncOnNetworkRecovery(
   if (!networks.any((network) => network != ConnectivityResult.none)) return;
   await Future.wait([
     for (final client in clients)
-      if (client.isLogged()) syncNow(client),
+      if (client.isLogged()) syncNow(client, reason: 'network'),
   ]);
 }
 
@@ -40,14 +42,109 @@ Future<void> wakeSyncOnNetworkRecovery(
 /// for `timeout=0`); a catch-up after a long absence passes a long-poll's
 /// budget so a large backlog on a slow network is not cut off and fetched
 /// twice.
-Future<void> syncNow(Client client, {Duration? responseTimeout}) =>
-    (client.prevBatch == null
-            ? client.oneShotSync()
-            : client.restartSync(
-                timeout: Duration.zero,
-                responseTimeout: responseTimeout,
-              ))
-        .catchError((Object _) {});
+///
+/// [reason] (`push`, `resume`, `network`, `stall`) is recorded in the
+/// diagnostics log with the loop phase the restart dropped or joined.
+Future<void> syncNow(
+  Client client, {
+  Duration? responseTimeout,
+  String? reason,
+}) {
+  if (reason != null) {
+    // Diagnostics never stop a sync: a client without a phase logs none.
+    Object? phase;
+    try {
+      phase = client.syncLoopPhase;
+    } catch (_) {}
+    DiagnosticsLog.add('sync.restart', {'reason': reason, 'phase': phase});
+  }
+  return (client.prevBatch == null
+          ? client.oneShotSync()
+          : client.restartSync(
+              timeout: Duration.zero,
+              responseTimeout: responseTimeout,
+            ))
+      .catchError((Object _) {});
+}
+
+/// Whether a pushed event is already stored on this device.
+typedef PushedEventKnown =
+    Future<bool> Function(Client client, String roomId, String eventId);
+
+/// A push that arrives while the app is on screen (2026-12-07).
+///
+/// FCM is often faster than the sync loop, and the loop may be stuck on a
+/// dead socket or a slow clean-up step: the notification showed at once
+/// while the open inbox and chat stayed minutes behind. A push for an event
+/// that is not stored yet restarts the sync at once (`timeout=0`), at most
+/// once per [minGap]; if the event still has not arrived [fallbackAfter]
+/// later the sync is restarted once more. Background pushes are left to the
+/// push catch-up; an event that is already stored changes nothing.
+class PushSyncWake {
+  PushSyncWake({
+    this.minGap = const Duration(seconds: 2),
+    this.fallbackAfter = const Duration(seconds: 3),
+    @visibleForTesting PushedEventKnown? known,
+    @visibleForTesting
+    Future<void> Function(Client client, String reason)? restart,
+    @visibleForTesting DateTime Function()? now,
+  }) : _now = now ?? DateTime.now,
+       _known = known ?? eventStoredLocally,
+       _restart =
+           restart ?? ((client, reason) => syncNow(client, reason: reason));
+
+  final Duration minGap;
+  final Duration fallbackAfter;
+  final PushedEventKnown _known;
+  final DateTime Function() _now;
+  final Future<void> Function(Client client, String reason) _restart;
+  final _lastRestart = Expando<DateTime>('push sync restart');
+  final _fallbacks = Expando<Timer>('push sync fallback');
+
+  static Future<bool> eventStoredLocally(
+    Client client,
+    String roomId,
+    String eventId,
+  ) async {
+    final room = client.getRoomById(roomId);
+    if (room == null) return false;
+    if (room.lastEvent?.eventId == eventId) return true;
+    try {
+      return await client.database.getEventById(eventId, room) != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Handles a foreground push for [eventId] in [roomId].
+  Future<void> onPush(
+    Client client, {
+    required String? roomId,
+    required String? eventId,
+  }) async {
+    if (!client.isLogged() || roomId == null || eventId == null) return;
+    if (await _isKnown(client, roomId, eventId)) return;
+    _restartLimited(client, 'push');
+    _fallbacks[client]?.cancel();
+    _fallbacks[client] = Timer(fallbackAfter, () async {
+      _fallbacks[client] = null;
+      if (!client.isLogged()) return;
+      if (await _isKnown(client, roomId, eventId)) return;
+      _restartLimited(client, 'stall');
+    });
+  }
+
+  Future<bool> _isKnown(Client client, String roomId, String eventId) =>
+      _known(client, roomId, eventId).catchError((Object _) => false);
+
+  void _restartLimited(Client client, String reason) {
+    final now = _now();
+    final last = _lastRestart[client];
+    if (last != null && now.difference(last) < minGap) return;
+    _lastRestart[client] = now;
+    unawaited(_restart(client, reason).catchError((Object _) {}));
+  }
+}
 
 /// Turns the platform connectivity stream into sync restarts.
 ///

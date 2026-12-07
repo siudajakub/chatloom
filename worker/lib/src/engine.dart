@@ -9,6 +9,7 @@ import 'store.dart';
 import 'summary_jobs.dart';
 import 'dictation_jobs.dart';
 import 'gist_provider.dart';
+import 'journal_op_log.dart';
 import 'summary_provider.dart';
 
 String stableId(String namespace, String id) =>
@@ -247,30 +248,56 @@ class WorkerEngine {
     });
   }
 
-  void accept(PersonalOperation op) {
-    if (!{
-      'dictation.request',
-      'dictation.cancel',
-      'transcript.request',
-      'transcript.cancel',
-      'summary.request',
-      'summary.question',
-      'summary.cancel',
-      'schedule.create',
-      'schedule.update',
-      'schedule.cancel',
-      'schedule.sendNow',
-      'metadata.put',
-      'metadata.delete',
-      'metadata.resync',
-      'reminder.create',
-      'reminder.cancel',
-      'worker.pairing',
-      'device.trust',
-    }.contains(op.kind)) {
-      return;
+  /// Command kinds the worker executes; anything else is ignored.
+  static const acceptedKinds = {
+    'dictation.request',
+    'dictation.cancel',
+    'transcript.request',
+    'transcript.cancel',
+    'summary.request',
+    'summary.question',
+    'summary.cancel',
+    'schedule.create',
+    'schedule.update',
+    'schedule.cancel',
+    'schedule.sendNow',
+    'metadata.put',
+    'metadata.delete',
+    'metadata.resync',
+    'reminder.create',
+    'reminder.cancel',
+    'worker.pairing',
+    'device.trust',
+  };
+
+  /// Executes [op] once and returns its journal log outcome (see
+  /// [JournalOpLog]): `accepted`, `conflict`, `rejected:<code>`,
+  /// `unknown_kind` or `duplicate`. A [WorkerFailure] still propagates (the
+  /// journal then calls [rejectInvalid]).
+  String accept(PersonalOperation op) {
+    if (!acceptedKinds.contains(op.kind)) return 'unknown_kind';
+    if (store.hasCommand(op.opId)) return 'duplicate';
+    _accept(op);
+    return _outcomeOf(op);
+  }
+
+  /// `conflict` or `rejected:<code>` when the result published for [op] is
+  /// a refusal, `accepted` otherwise.
+  String _outcomeOf(PersonalOperation op) {
+    final result =
+        store.outboxEntry(stableId('result', op.opId)) ??
+        store.outboxEntry(stableId('dictation-reject', op.opId));
+    final payload = result?['payload'];
+    if (payload is Map && payload['state'] == 'conflict') {
+      final code = payload['errorCode'];
+      return code == null || code == 'conflict'
+          ? 'conflict'
+          : 'rejected:${JournalOpLog.code(code is String ? code : null)}';
     }
-    if (store.hasCommand(op.opId)) return;
+    return 'accepted';
+  }
+
+  void _accept(PersonalOperation op) {
     store.transaction(() {
       store.command(op.opId, Map<String, dynamic>.from(op.toJson()));
       if (op.kind == 'worker.pairing') {
@@ -683,21 +710,52 @@ class WorkerEngine {
     store.enqueue(result.opId, result.toJson());
   }
 
+  /// The result kind of a refused [kind]. Before, every kind not listed
+  /// here fell through to `schedule.result`, so a refused `metadata.*`,
+  /// `summary.*` or `dictation.*` command reached the apps as a schedule
+  /// job conflict on the metadata entity.
+  static String rejectionKind(String kind) => kind == 'worker.pairing'
+      ? 'worker.pairing.result'
+      : kind == 'device.trust'
+      ? 'device.trust.result'
+      : kind == 'metadata.resync'
+      ? 'metadata.resync.result'
+      : kind.startsWith('metadata.')
+      ? 'metadata.result'
+      : kind.startsWith('transcript')
+      ? 'transcript.result'
+      : kind.startsWith('reminder')
+      ? 'reminder.result'
+      : kind.startsWith('summary.')
+      ? 'summary.result'
+      : kind.startsWith('dictation.')
+      ? 'dictation.result'
+      : 'schedule.result';
+
+  /// A refused metadata write, in the shape of a metadata conflict (the
+  /// stored state as `existingValue`) plus the reason in `errorCode`. Apps
+  /// keep the refused value as their local version, as for a conflict.
+  void _rejectMetadata(PersonalOperation op, String code) {
+    final old = store.metadata(op.entityId);
+    final revision = old?['revision'] as int? ?? 0;
+    _publish(op, 'metadata.result', {
+      'state': 'conflict',
+      'revision': revision,
+      'deleted': old?['deleted'] == true,
+      if (!op.entityId.startsWith('summary-source:'))
+        'existingValue': old?['value'],
+      'acceptedOpId': op.opId,
+      'errorCode': code,
+    });
+  }
+
   void _reject(
     PersonalOperation op,
     Map<String, dynamic>? previous,
     String code,
   ) => _publish(
     op,
-    op.kind == 'worker.pairing'
-        ? 'worker.pairing.result'
-        : op.kind == 'device.trust'
-        ? 'device.trust.result'
-        : op.kind.startsWith('transcript')
-        ? 'transcript.result'
-        : op.kind.startsWith('reminder')
-        ? 'reminder.result'
-        : 'schedule.result',
+    rejectionKind(op.kind),
     {
         ...?previous,
         'id': op.entityId,
@@ -732,12 +790,19 @@ class WorkerEngine {
     store.enqueue(id, result.toJson());
   }
 
-  void rejectInvalid(PersonalOperation op, String code) {
-    if (store.hasCommand(op.opId)) return;
+  /// Records [op] as refused with [code] and publishes the refusal; returns
+  /// the journal log outcome (`rejected:<code>` or `duplicate`).
+  String rejectInvalid(PersonalOperation op, String code) {
+    if (store.hasCommand(op.opId)) return 'duplicate';
     store.transaction(() {
       store.command(op.opId, Map<String, dynamic>.from(op.toJson()));
-      _reject(op, store.job(op.entityId), code);
+      if (op.kind.startsWith('metadata.') && op.kind != 'metadata.resync') {
+        _rejectMetadata(op, code);
+      } else {
+        _reject(op, store.job(op.entityId), code);
+      }
     });
+    return 'rejected:${JournalOpLog.code(code)}';
   }
 
   Future<void> tick() async {

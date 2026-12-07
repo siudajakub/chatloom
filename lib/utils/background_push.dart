@@ -14,6 +14,7 @@ import 'dart:ui';
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/main.dart';
 import 'package:chatloom/personal/automatic_push.dart';
+import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/personal_client.dart';
@@ -43,6 +44,7 @@ import 'background_push_catch_up.dart';
 import 'platform_infos.dart';
 import 'push_registration_retry.dart';
 import 'start_push_foreground_service.dart';
+import 'sync_network_recovery.dart';
 
 class BackgroundPush {
   /// Method channel of `fcm_shared_isolate` (Kotlin and Dart side).
@@ -710,6 +712,8 @@ class BackgroundPush {
       // Handle failures here without exposing a payload or account identifier.
       Logs().w('[Push] processing_failed', error.runtimeType.toString());
     } finally {
+      // A push wake may end with the process: its diagnostics go to disk.
+      if (inBackground) await DiagnosticsLog.flush();
       if (acquired) await ForegroundServices.stopService('background_push');
     }
   }
@@ -738,10 +742,13 @@ class BackgroundPush {
     }
     // A failed push is rethrown after its outcome is known; the
     // catch-up still follows it (its message may be in the backlog).
+    // A malformed payload throws inside the try, so the catch-up still runs.
     var outcome = PushOutcome.error;
     try {
+      final notification = PushNotification.fromJson(data);
+      if (kind == PushKind.message) _wakeForegroundSync(notification);
       outcome = await pushHelper(
-        PushNotification.fromJson(data),
+        notification,
         clients: clients,
         activeRoomId: matrix?.activeRoomId,
         flutterLocalNotificationsPlugin: _flutterLocalNotificationsPlugin,
@@ -765,6 +772,32 @@ class BackgroundPush {
       activeRoomId: matrix?.activeRoomId,
     ),
   );
+
+  /// Restarts the sync of the open app for a message it does not have yet
+  /// (see [PushSyncWake]); background pushes keep to the catch-up.
+  @visibleForTesting
+  late final pushSyncWake = PushSyncWake();
+
+  void _wakeForegroundSync(PushNotification notification) {
+    if (!PlatformInfos.isMobile ||
+        PushCatchUp.away(
+          mobile: true,
+          lifecycle: WidgetsBinding.instance.lifecycleState,
+        )) {
+      return;
+    }
+    final client = _pushClient;
+    if (client == null) return;
+    unawaited(
+      pushSyncWake
+          .onPush(
+            client,
+            roomId: notification.roomId,
+            eventId: notification.eventId,
+          )
+          .catchError((Object _) {}),
+    );
+  }
 
   /// The gateway's pushes carry no account: the single signed-in one.
   Client? get _pushClient => selectNotificationClient<Client>(

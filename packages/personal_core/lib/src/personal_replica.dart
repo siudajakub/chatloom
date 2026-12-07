@@ -181,6 +181,16 @@ class JournalWatermark {
 /// A durable per-entity replica. Its single-record commits contain optimistic
 /// state, revisions, conflict copies and outbox entries together. Network
 /// publication happens outside its serialized mutation queue.
+/// See [PersonalReplica.onOpEvent].
+typedef PersonalOpListener =
+    void Function(
+      String event,
+      String opKind,
+      String entityId, {
+      int? ageMs,
+      String? code,
+    });
+
 class PersonalReplica {
   final ReplicaRead read;
   final ReplicaWrite write;
@@ -192,6 +202,15 @@ class PersonalReplica {
   /// listener can tell which entities a change notification covers (e.g. a
   /// draft keystroke touches only `draft:<room>`).
   final void Function(String entity)? onEntityChanged;
+
+  /// Content-free lifecycle of journal operations, for diagnostics:
+  /// [event] is `staged`, `published`, `acked`, `conflict`, `rejected`,
+  /// `reissued` or `remote` (a value from another device was applied);
+  /// [opKind] the operation (or result) kind; [ageMs] the time since the
+  /// operation was staged; [code] the worker's error code. [entityId] is
+  /// passed only so the listener can derive a namespace: it must never be
+  /// recorded. Exceptions of the listener are swallowed.
+  final PersonalOpListener? onOpEvent;
   final values = <String, Map<String, dynamic>>{};
   final revisions = <String, int>{};
   final conflicts = <String, Map<String, dynamic>>{};
@@ -252,7 +271,28 @@ class PersonalReplica {
     required this.clock,
     this.onChanged,
     this.onEntityChanged,
+    this.onOpEvent,
   });
+
+  void _opEvent(
+    String event,
+    String opKind,
+    String entityId, {
+    DateTime? since,
+    String? code,
+  }) {
+    final listener = onOpEvent;
+    if (listener == null) return;
+    try {
+      listener(
+        event,
+        opKind,
+        entityId,
+        ageMs: since == null ? null : clock().difference(since).inMilliseconds,
+        code: code,
+      );
+    } catch (_) {}
+  }
 
   Future<T> _serial<T>(Future<T> Function() action) {
     final result = _tail.then((_) => action());
@@ -385,6 +425,7 @@ class PersonalReplica {
 
   Future<void> queueMetadata(String entity, Map<String, dynamic> value) =>
       _serial(() async {
+        PersonalOperation? staged;
         final record = _record(entity);
         record['localValue'] = _copy(value);
         record['generation'] = (record['generation'] as int? ?? 0) + 1;
@@ -403,9 +444,11 @@ class PersonalReplica {
             record['metadataInFlight'] = op.opId;
             record['metadataCommandGeneration'] = record['generation'];
             record['metadataBase'] = _digest(record['serverValue']);
+            staged = inflight == null ? op : null;
           }
         }
         await _commit(entity, record);
+        if (staged != null) _opEvent('staged', staged.kind, entity);
       });
 
   Future<PersonalOperation> stageCommand(
@@ -485,6 +528,7 @@ class PersonalReplica {
     }
     _add(record, op);
     await _commit(entity, record);
+    _opEvent('staged', kind, entity);
     return op;
   });
 
@@ -511,6 +555,7 @@ class PersonalReplica {
       _rememberSent(record, null);
     }
     await _commit(op.entityId, record);
+    _opEvent('published', op.kind, op.entityId, since: op.createdAt);
     return pending[opId];
   });
 
@@ -596,6 +641,7 @@ class PersonalReplica {
     }
     record['reissues'] = count + 1;
     await _commit(op.entityId, record);
+    _opEvent('reissued', op.kind, op.entityId, since: op.createdAt);
     return fresh;
   });
 
@@ -1141,6 +1187,7 @@ class PersonalReplica {
       return;
     }
     final payload = result.payload;
+    var remote = false;
     final revision = payload['revision'] as int? ?? result.baseRevision;
     final accepted = payload['acceptedOpId'] as String?;
     final commands = Map<String, dynamic>.from(
@@ -1181,6 +1228,7 @@ class PersonalReplica {
       // One slice of a long transcript: never a state change of its own.
       _acceptTextPart(record, payload, revision);
     } else if (result.kind == 'metadata.result') {
+      final serverBefore = _digest(record['serverValue']);
       _metadataResult(
         entity,
         record,
@@ -1190,6 +1238,12 @@ class PersonalReplica {
         acknowledged: acknowledged,
         commandGeneration: commandGeneration,
       );
+      final serverAfter = _digest(record['serverValue']);
+      if (acknowledged == null &&
+          serverAfter != serverBefore &&
+          !(record['sentDigests'] as List? ?? const []).contains(serverAfter)) {
+        remote = true;
+      }
     } else if (latest) {
       record['revision'] = revision;
       if (result.kind == 'worker.pairing.result') record.remove('reissues');
@@ -1261,6 +1315,23 @@ class PersonalReplica {
     // outbox removal/next-coalesced operation in the same durable record.
     await _commit(entity, record);
     await _markSeen(result.opId);
+    if (acknowledged != null) {
+      final errorCode = payload['errorCode'];
+      final refused = payload['state'] == 'conflict';
+      _opEvent(
+        !refused
+            ? 'acked'
+            : errorCode == null || errorCode == 'conflict'
+            ? 'conflict'
+            : 'rejected',
+        acknowledged.kind,
+        entity,
+        since: acknowledged.createdAt,
+        code: refused && errorCode is String ? errorCode : null,
+      );
+    } else if (remote) {
+      _opEvent('remote', result.kind, entity);
+    }
   });
 
   /// Stores one slice of a long transcript (see [transcriptTextPartKind])

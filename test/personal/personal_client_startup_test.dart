@@ -13,6 +13,8 @@ import 'package:personal_core/personal_core.dart';
 class _Client implements Client {
   @override
   String? userID = '@synthetic:example.org';
+  @override
+  String? get deviceID => 'SYNTHETICDEVICE';
   Future<void> Function() accountLoad = () async {};
   @override
   Future<void> get accountDataLoading => accountLoad();

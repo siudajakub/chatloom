@@ -2442,17 +2442,53 @@ class Client extends MatrixApi {
   /// Starts a sync at once even when a long-poll is already waiting for its
   /// response, for example on a socket of a network that went away. The
   /// waiting request is dropped: its late response or error is ignored and
-  /// never processed. Sync processing that already received its response is
+  /// never processed.
+  ///
+  /// A loop iteration that is still preparing its request (token refresh,
+  /// filter upload) or that already committed its response and is only
+  /// cleaning up (device key query, to-device queue) is detached as well:
+  /// it may finish its own network work in the background but reports no
+  /// status and does not continue the loop. Detaching a clean-up is safe
+  /// because the response and its `next_batch` are already stored, so the
+  /// new request continues from there without losing or repeating data, and
+  /// the clean-up steps it shares with the new iteration are single-flight.
+  ///
+  /// Sync processing (the database transaction of a received response) is
   /// never interrupted; the call then waits for it like [oneShotSync].
   Future<void> restartSync({Duration? timeout, Duration? responseTimeout}) {
     if (_disposed || !isLogged()) return Future<void>.value();
-    if (_currentSync != null && _syncAwaitingResponse != null) {
+    if (_currentSync != null && _syncLoopPhase.detachable) {
+      Logs().i('Restarting sync, dropping the ${_syncLoopPhase.name} phase');
       _currentSyncId = -1;
       _syncAwaitingResponse = null;
+      _activeSyncToken = null;
       _currentSync = null;
     }
     return oneShotSync(timeout: timeout, responseTimeout: responseTimeout);
   }
+
+  /// The step the running sync loop iteration is in: `idle`, `preparing`,
+  /// `waitingForResponse`, `processing` or `cleaningUp`. [restartSync]
+  /// drops every phase except `processing`.
+  String get syncLoopPhase =>
+      _currentSync == null ? SyncLoopPhase.idle.name : _syncLoopPhase.name;
+
+  SyncLoopPhase get _syncLoopPhase =>
+      _currentSync == null ? SyncLoopPhase.idle : _syncPhase;
+  SyncLoopPhase _syncPhase = SyncLoopPhase.idle;
+
+  /// Identity of the sync loop iteration that owns the loop; null after it
+  /// was detached by [restartSync].
+  Object? _activeSyncToken;
+
+  /// How long a sync loop iteration waits for each of its preparation and
+  /// clean-up steps (token refresh, filter, device key query, to-device
+  /// queue) before it moves on. A slow step keeps running in the background;
+  /// it never holds back the next `/sync`.
+  Duration syncStepTimeout = const Duration(seconds: 20);
+
+  Future<void>? _syncDeviceKeysUpdate;
+  Future<void>? _syncToDeviceFlush;
 
   /// The `/sync` request of the current loop iteration while it has not
   /// answered yet; null while its response is processed.
@@ -2592,6 +2628,13 @@ class Client extends MatrixApi {
     _lastSyncFailed = false;
     _syncAwaitingResponse = null;
     if (!isLogged() || _disposed || _aborted) return;
+    final syncToken = _activeSyncToken = Object();
+    bool detached() => !identical(_activeSyncToken, syncToken);
+    void phase(SyncLoopPhase next) {
+      if (!detached()) _syncPhase = next;
+    }
+
+    phase(SyncLoopPhase.preparing);
     try {
       if (_initLock) {
         Logs().d('Running sync while init isn\'t done yet, dropping request');
@@ -2606,9 +2649,11 @@ class Client extends MatrixApi {
 
       await ensureNotSoftLoggedOut(
         timeout == null ? const Duration(minutes: 1) : (timeout * 2),
-      );
+      ).timeout(syncStepTimeout * 2);
+      if (detached()) return;
 
-      await _checkSyncFilter();
+      await _checkSyncFilter().timeout(syncStepTimeout);
+      if (detached()) return;
 
       final syncRequest =
           sync(
@@ -2627,6 +2672,7 @@ class Client extends MatrixApi {
       _currentSyncId = syncRequest.hashCode;
       _syncAwaitingResponse = syncRequest;
       _syncAwaitingTimeout = timeout;
+      phase(SyncLoopPhase.waitingForResponse);
       onSyncStatus.add(SyncStatusUpdate(SyncStatus.waitingForResponse));
 
       // The timeout for the response from the server. If we do not set a sync
@@ -2662,6 +2708,7 @@ class Client extends MatrixApi {
       // without a "processing" step (a connection status reads processing
       // as "the server answered").
       if (syncResp == null) throw syncError ?? 'Unknown sync error';
+      phase(SyncLoopPhase.processing);
       onSyncStatus.add(SyncStatusUpdate(SyncStatus.processing));
 
       final database = this.database;
@@ -2682,24 +2729,30 @@ class Client extends MatrixApi {
       if (_disposed || _aborted) return;
       _prevBatch = syncResp.nextBatch;
       _hasStoredSync = true;
+      // From here on the response is committed: [restartSync] may detach
+      // this iteration (see there).
+      phase(SyncLoopPhase.cleaningUp);
       onSyncStatus.add(SyncStatusUpdate(SyncStatus.cleaningUp));
       // ignore: unawaited_futures
       database.deleteOldFiles(
         DateTime.now().subtract(Duration(days: 30)).millisecondsSinceEpoch,
       );
-      await updateUserDeviceKeys();
+      await _boundedSyncStep('device key update', _updateDeviceKeysOnce());
+      if (detached()) return;
       if (encryptionEnabled) {
         encryption?.onSync();
       }
 
       // try to process the to_device queue
-      try {
-        await processToDeviceQueue();
-      } catch (_) {} // we want to dispose any errors this throws
+      await _boundedSyncStep('to-device queue', _flushToDeviceQueueOnce());
+      if (detached()) return;
 
       _syncFailures = 0;
+      phase(SyncLoopPhase.idle);
       onSyncStatus.add(SyncStatusUpdate(SyncStatus.finished));
     } on MatrixException catch (e, s) {
+      if (detached()) return;
+      phase(SyncLoopPhase.handlingError);
       _lastSyncFailed = true;
       onSyncStatus.add(
         SyncStatusUpdate(
@@ -2726,6 +2779,8 @@ class Client extends MatrixApi {
         }
       }
     } on SyncConnectionException catch (e, s) {
+      if (detached()) return;
+      phase(SyncLoopPhase.handlingError);
       _lastSyncFailed = true;
       Logs().w('Syncloop failed: Client has not connection to the server');
       onSyncStatus.add(
@@ -2735,7 +2790,8 @@ class Client extends MatrixApi {
         ),
       );
     } catch (e, s) {
-      if (!isLogged() || _disposed || _aborted) return;
+      if (!isLogged() || _disposed || _aborted || detached()) return;
+      phase(SyncLoopPhase.handlingError);
       _lastSyncFailed = true;
       Logs().e('Error during processing events', e, s);
       onSyncStatus.add(
@@ -2749,6 +2805,47 @@ class Client extends MatrixApi {
       );
     }
   }
+
+  /// The sync loop's device key update. A query that outlived
+  /// [syncStepTimeout] keeps running; the next iteration joins it instead of
+  /// starting a second query in parallel.
+  Future<void> _updateDeviceKeysOnce() {
+    final running = _syncDeviceKeysUpdate;
+    if (running != null) return running;
+    late final Future<void> update;
+    update = _syncDeviceKeysUpdate = updateUserDeviceKeys().whenComplete(() {
+      if (identical(_syncDeviceKeysUpdate, update)) {
+        _syncDeviceKeysUpdate = null;
+      }
+    });
+    return update;
+  }
+
+  /// The sync loop's to-device queue flush, single-flight like
+  /// [_updateDeviceKeysOnce]. Errors only mean the queue was not processed
+  /// all the way; it is retried on the next sync.
+  Future<void> _flushToDeviceQueueOnce() {
+    final running = _syncToDeviceFlush;
+    if (running != null) return running;
+    late final Future<void> flush;
+    flush = _syncToDeviceFlush = processToDeviceQueue()
+        .catchError((_) {})
+        .whenComplete(() {
+          if (identical(_syncToDeviceFlush, flush)) {
+            _syncToDeviceFlush = null;
+          }
+        });
+    return flush;
+  }
+
+  Future<void> _boundedSyncStep(String name, Future<void> step) =>
+      step.timeout(
+        syncStepTimeout,
+        onTimeout: () => Logs().w(
+          'Sync clean-up step "$name" exceeded ${syncStepTimeout.inSeconds} s; '
+          'continuing the sync loop while it finishes in the background',
+        ),
+      );
 
   /// Use this method only for testing utilities!
   Future<void> handleSync(SyncUpdate sync, {Direction? direction}) async {
@@ -2823,6 +2920,7 @@ class Client extends MatrixApi {
   Future<void> _handleDeviceListsEvents(DeviceListsUpdate deviceLists) async {
     if (deviceLists.changed is List) {
       for (final userId in deviceLists.changed ?? []) {
+        _markDeviceListChanged(userId);
         final userKeys = _userDeviceKeys[userId];
         if (userKeys != null) {
           userKeys.outdated = true;
@@ -3672,6 +3770,23 @@ class Client extends MatrixApi {
 
   final Map<String, DateTime> _keyQueryFailures = {};
 
+  /// Users a key query asked for but whose keys the answer omitted without
+  /// reporting their server as failed, by the time of that query. They are
+  /// not asked for again within [_keyQueryBackoff], so one such user cannot
+  /// make every sync wait for a key query.
+  final Map<String, DateTime> _keyQueryOmittedUsers = {};
+  static const Duration _keyQueryBackoff = Duration(minutes: 5);
+
+  /// Bumped whenever a user's device list is marked changed. A key query
+  /// can outlive a sync (see [_updateDeviceKeysOnce]); its answer must not
+  /// mark a list up to date that changed after the query was sent.
+  final Map<String, int> _deviceListGeneration = {};
+
+  void _markDeviceListChanged(String userId) {
+    _deviceListGeneration[userId] = (_deviceListGeneration[userId] ?? 0) + 1;
+    _keyQueryOmittedUsers.remove(userId);
+  }
+
   /// These are the user IDs we share an encrypted room with and need to track
   /// the devices from, cached here for performance reasons.
   /// It gets initialized after the first sync of every
@@ -3710,6 +3825,11 @@ class Client extends MatrixApi {
           this,
         );
         final failure = _keyQueryFailures[userId.domain];
+        final omitted = _keyQueryOmittedUsers[userId];
+        if (omitted != null &&
+            DateTime.now().difference(omitted) < _keyQueryBackoff) {
+          continue;
+        }
 
         // deviceKeysList.outdated is not nullable but we have seen this error
         // in production: `Failed assertion: boolean expression must not be null`
@@ -3727,6 +3847,15 @@ class Client extends MatrixApi {
 
       if (outdatedLists.isNotEmpty) {
         if (!isLogged()) return;
+        final queriedGenerations = {
+          for (final userId in outdatedLists.keys)
+            userId: _deviceListGeneration[userId] ?? 0,
+        };
+        // Changed since the query was sent: the answer may predate the
+        // change, so the list stays outdated and is queried again.
+        bool changedSinceQuery(String userId) =>
+            queriedGenerations.containsKey(userId) &&
+            queriedGenerations[userId] != (_deviceListGeneration[userId] ?? 0);
         // Request the missing device key lists from the server.
         final response = await queryKeys(outdatedLists, timeout: 10000);
         if (!isLogged()) return;
@@ -3842,7 +3971,7 @@ class Client extends MatrixApi {
               }
             }
 
-            userKeys.outdated = false;
+            if (!changedSinceQuery(userId)) userKeys.outdated = false;
             usersToPersist.add(userId);
           }
         }
@@ -3904,7 +4033,9 @@ class Client extends MatrixApi {
                 userKeys.crossSigningKeys[publicKey] = oldKey;
               }
             }
-            _userDeviceKeys[userId]?.outdated = false;
+            if (!changedSinceQuery(userId)) {
+              _userDeviceKeys[userId]?.outdated = false;
+            }
             usersToPersist.add(userId);
           }
         }
@@ -3919,6 +4050,22 @@ class Client extends MatrixApi {
         if (response.failures != null) {
           for (final failureDomain in response.failures?.keys ?? <String>[]) {
             _keyQueryFailures[failureDomain] = DateTime.now();
+          }
+        }
+
+        // Users the answer left out although their server did not fail
+        // stay outdated; back off per user so they are not queried again on
+        // every sync.
+        final answeredUsers = deviceKeys?.keys.toSet() ?? const <String>{};
+        final failedDomains =
+            response.failures?.keys.toSet() ?? const <String>{};
+        final now = DateTime.now();
+        for (final userId in outdatedLists.keys) {
+          if (answeredUsers.contains(userId)) {
+            _keyQueryOmittedUsers.remove(userId);
+          } else if (!failedDomains.contains(userId.domain) &&
+              !changedSinceQuery(userId)) {
+            _keyQueryOmittedUsers[userId] = now;
           }
         }
       }
@@ -4569,6 +4716,22 @@ class SyncStatusUpdate {
 }
 
 enum SyncStatus { waitingForResponse, processing, cleaningUp, finished, error }
+
+/// The step of a running sync loop iteration, see [Client.syncLoopPhase].
+enum SyncLoopPhase {
+  idle,
+  preparing,
+  waitingForResponse,
+  processing,
+  cleaningUp,
+  handlingError;
+
+  /// Whether [Client.restartSync] may drop an iteration in this phase.
+  /// Never while a received response is processed (its database
+  /// transaction) or while an error, possibly a logout, is handled.
+  bool get detachable =>
+      this == preparing || this == waitingForResponse || this == cleaningUp;
+}
 
 class BadServerLoginTypesException implements Exception {
   final Set<String> serverLoginTypes, supportedLoginTypes;

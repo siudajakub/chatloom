@@ -22,6 +22,12 @@ http.StreamedResponse replaceStream(
 
 /// Http Client that enforces a timeout on requests.
 /// Timeout calculation is done in a subclass.
+///
+/// The timeout bounds both the wait for the response headers and every gap
+/// in the response body. Without the header bound a request written to a
+/// dead keep-alive socket (for example after a NAT mapping expired) waits
+/// for the operating system's TCP timeout, which can be many minutes, and
+/// whatever awaits it (the sync loop's key query) hangs with it.
 abstract class TimeoutHttpClient extends http.BaseClient {
   TimeoutHttpClient(this.inner);
 
@@ -29,9 +35,50 @@ abstract class TimeoutHttpClient extends http.BaseClient {
 
   Duration get timeout;
 
+  /// Request bodies above this size may legitimately take longer than
+  /// [timeout] to upload, so their headers are not timed.
+  static const int largeBodyBytes = 1024 * 1024;
+
+  /// Whether the wait for the response headers of [request] is exempt from
+  /// [timeout]. `/sync` has its own budget in the sync loop (an initial sync
+  /// may take minutes on the server), and uploads send their body before the
+  /// server can answer.
+  static bool exemptsHeaderTimeout(http.BaseRequest request) {
+    final path = request.url.path;
+    if (path.endsWith('/sync')) return true;
+    if (path.contains('/upload')) return true;
+    final length = request.contentLength;
+    if (length != null && length > largeBodyBytes) return true;
+    return false;
+  }
+
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
-    final response = await inner.send(request);
+    final pending = inner.send(request);
+    final http.StreamedResponse response;
+    if (exemptsHeaderTimeout(request)) {
+      response = await pending;
+    } else {
+      final timeout = this.timeout;
+      response = await pending.timeout(
+        timeout,
+        onTimeout: () {
+          // The inner request cannot be aborted here, but its late answer
+          // must neither raise an unhandled error nor keep its connection
+          // busy: its body is discarded at once.
+          unawaited(
+            pending.then(
+              (answer) => answer.stream.listen(null).cancel(),
+              onError: (_) {},
+            ),
+          );
+          throw TimeoutException(
+            'No response headers for ${request.method} ${request.url.path}',
+            timeout,
+          );
+        },
+      );
+    }
     return replaceStream(response, response.stream.timeout(timeout));
   }
 }

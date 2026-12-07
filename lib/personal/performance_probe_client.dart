@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'dart:async';
 
+import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/performance_probe.dart';
+import 'package:chatloom/personal/push_diagnostics.dart';
 import 'package:http/http.dart' as http;
 import 'package:matrix/matrix.dart';
 
@@ -27,11 +29,20 @@ import 'package:matrix/matrix.dart';
 /// [PersonalPerformanceProbe.timeline]; never room, event or user
 /// identifiers (event IDs are held in memory only to pair a push with its
 /// sync, and dropped after that or after [_pairHorizon]).
+///
+/// The same moments also go to [DiagnosticsLog] as structured records
+/// (`sync.ok`, `sync.fail`, `sync.stall`, `push.*`; see
+/// docs/diagnostics-upload.md), in every build: only durations, counts and
+/// flags, never an event ID (only the push→sync delay is recorded).
 abstract final class ClientPerformanceProbe {
   static final _watches = Expando<_SyncWatch>('performance sync watch');
 
   /// Starts watching [client]'s sync (idempotent; lives as long as it).
-  static void watch(Client client) => _watches[client] ??= _SyncWatch(client);
+  /// The client is also offered to [DiagnosticsLog] for uploads.
+  static void watch(Client client) {
+    _watches[client] ??= _SyncWatch(client);
+    DiagnosticsLog.attachClient(client);
+  }
 
   /// The inbox of [client] published a refresh that took [elapsed].
   static void inboxPublished(Client client, Duration elapsed) {
@@ -58,6 +69,16 @@ const _pairHorizon = Duration(minutes: 15);
 
 /// Event IDs remembered per side for pairing.
 const _pairCapacity = 200;
+
+/// A sync phase still running this long is recorded once as `sync.stall`
+/// (a long-poll's wait counts from the end of its server timeout).
+const syncStallAfter = Duration(seconds: 20);
+
+String _errorType(Object? error) => error == null
+    ? 'unknown'
+    : PushDiagnostics.errorType(
+        error,
+      ).replaceAll(RegExp(r'[^A-Za-z0-9_.:+-]'), '_');
 
 String _ms(Duration d) => d.inMilliseconds < 1000
     ? '${d.inMilliseconds}ms'
@@ -86,12 +107,39 @@ class _SyncWatch {
   Duration? _stored;
   Duration? _idled;
 
+  // One stall record per sync at most.
+  Timer? _stallTimer;
+  bool _stalled = false;
+
   final _pushes = <String, (DateTime, bool?)>{};
   final _synced = <String, DateTime>{};
 
   String get _loop =>
       '${client.backgroundSync ? '' : ' loop=off'}'
       '${client.syncRetryPending ? ' retry-pending' : ''}';
+
+  void _watchStall(String phase, Stopwatch watch, Duration after) {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+    if (_stalled) return;
+    _stallTimer = Timer(after, () {
+      _stallTimer = null;
+      _stalled = true;
+      DiagnosticsLog.add('sync.stall', {
+        'phase': phase,
+        'ms': watch.elapsedMilliseconds,
+        'kind': _kind,
+      });
+      PersonalPerformanceProbe.note(
+        'sync $_kind still $phase after ${_ms(watch.elapsed)}',
+      );
+    });
+  }
+
+  void _stopStall() {
+    _stallTimer?.cancel();
+    _stallTimer = null;
+  }
 
   void _onStatus(SyncStatusUpdate update) {
     switch (update.status) {
@@ -114,6 +162,14 @@ class _SyncWatch {
             ? 'catchup'
             : 'poll';
         _wait = Stopwatch()..start();
+        _stalled = false;
+        _watchStall(
+          'waiting',
+          _wait!,
+          _kind == 'poll' && timeout != null
+              ? timeout + syncStallAfter
+              : syncStallAfter,
+        );
         _rooms = 0;
         _events = 0;
         _waited = _stored = null;
@@ -125,6 +181,7 @@ class _SyncWatch {
           _waited = wait.elapsed;
           PersonalPerformanceProbe.record('sync.wait.$_kind', wait.elapsed);
           _db = Stopwatch()..start();
+          _watchStall('processing', _db!, syncStallAfter);
         }
         _processing ??= Stopwatch()..start();
       case SyncStatus.cleaningUp:
@@ -135,7 +192,9 @@ class _SyncWatch {
           PersonalPerformanceProbe.record('sync.db', db.elapsed);
         }
         _after = Stopwatch()..start();
+        _watchStall('cleaningup', _after!, syncStallAfter);
       case SyncStatus.finished:
+        _stopStall();
         final processing = _processing;
         _processing = null;
         if (processing != null) {
@@ -146,6 +205,19 @@ class _SyncWatch {
         if (after != null) {
           PersonalPerformanceProbe.record('sync.after', after.elapsed);
         }
+        DiagnosticsLog.add('sync.ok', {
+          'kind': _kind,
+          'idle': _idled?.inMilliseconds,
+          'wait': _waited?.inMilliseconds,
+          'db': _stored?.inMilliseconds,
+          'after': after?.elapsedMilliseconds,
+          'rooms': _rooms > 0 ? _rooms - 1 : 0,
+          'events': _events,
+          if (!client.backgroundSync) 'loop_off': true,
+          if (client.syncRetryPending) 'retry': true,
+        });
+        // A push whose sync never came is noticed at the next sync.
+        if (_pushes.isNotEmpty) _expirePushes(DateTime.now());
         // Quiet long-polls that brought nothing are not worth a line.
         if (_events > 0 || _kind != 'poll' || _slow(after)) {
           PersonalPerformanceProbe.note(
@@ -159,12 +231,18 @@ class _SyncWatch {
         }
         _idle = Stopwatch()..start();
       case SyncStatus.error:
+        _stopStall();
         _processing = null;
         final failed = _wait ?? _db ?? _after;
         _wait = _db = _after = null;
         if (failed != null) {
           PersonalPerformanceProbe.record('sync.fail', failed.elapsed);
         }
+        DiagnosticsLog.add('sync.fail', {
+          'kind': _kind,
+          'ms': failed?.elapsedMilliseconds,
+          'err': _errorType(update.error?.exception),
+        });
         PersonalPerformanceProbe.note(
           'sync $_kind FAILED'
           '${failed == null ? '' : ' after ${_ms(failed.elapsed)}'}'
@@ -203,6 +281,10 @@ class _SyncWatch {
       final (at, onScreen) = pushed;
       final delay = now.difference(at);
       PersonalPerformanceProbe.record('push.to_sync', delay);
+      DiagnosticsLog.add('push.to_sync', {
+        'ms': delay.inMilliseconds,
+        'on_screen': onScreen,
+      });
       PersonalPerformanceProbe.note(
         'push→sync ${_ms(delay)}${_where(onScreen)}',
       );
@@ -215,9 +297,14 @@ class _SyncWatch {
   void pushArrived(String eventId, {bool? onScreen}) {
     final now = DateTime.now();
     final synced = _synced.remove(eventId);
+    DiagnosticsLog.add('push.recv', {
+      'on_screen': onScreen,
+      'local': synced != null,
+    });
     if (synced != null) {
       final lead = now.difference(synced);
       PersonalPerformanceProbe.record('push.after_sync', lead);
+      DiagnosticsLog.add('push.after_sync', {'ms': lead.inMilliseconds});
       PersonalPerformanceProbe.note(
         'push arrived ${_ms(lead)} after sync had it${_where(onScreen)}',
       );
@@ -227,18 +314,21 @@ class _SyncWatch {
       'push arrived, not synced yet${_where(onScreen)}$_loop',
     );
     _pushes[eventId] = (now, onScreen);
-    _trim(
-      _pushes,
-      now,
-      (entry) => entry.$1,
-      expired: (entry) {
-        PersonalPerformanceProbe.note(
-          'push never synced within ${_pairHorizon.inMinutes} min'
-          '${_where(entry.$2)}',
-        );
-      },
-    );
+    _expirePushes(now);
   }
+
+  void _expirePushes(DateTime now) => _trim(
+    _pushes,
+    now,
+    (entry) => entry.$1,
+    expired: (entry) {
+      DiagnosticsLog.add('push.never', {'on_screen': entry.$2});
+      PersonalPerformanceProbe.note(
+        'push never synced within ${_pairHorizon.inMinutes} min'
+        '${_where(entry.$2)}',
+      );
+    },
+  );
 
   static String _where(bool? onScreen) => onScreen == null
       ? ''

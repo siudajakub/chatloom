@@ -3,7 +3,12 @@
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/pages/chat_list/chat_actions_menu.dart';
 import 'package:chatloom/pages/chat_list/chat_list.dart'
-    show chatMenuItems, clearInboxMovedDown, moveInboxRowDown, moveInboxRowUp;
+    show
+        chatMenuItems,
+        clearInboxMovedDown,
+        moveDownCutoff,
+        moveInboxRowDown,
+        moveInboxRowUp;
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/person_merge.dart';
 import 'package:chatloom/personal/personal_client.dart';
@@ -644,6 +649,46 @@ void main() {
     personal.writes.clear();
     await clearInboxMovedDown(personal, signal.id);
     expect(personal.writes, isEmpty);
+  });
+
+  test('Move down from a device behind on sync still covers what the '
+      'other devices already show', () async {
+    // The phone tapped Move down while its sync lagged: its newest synced
+    // message is 12:01, but the server (and the Mac) already had 12:03.
+    signal.notificationCount = 1;
+    final stale = InboxProjection(personal).moveDownActivity(signal)!;
+    final tap = DateTime.utc(2026, 10, 19, 12, 4);
+    expect(moveDownCutoff(stale, now: tap), tap);
+    await moveInboxRowDown(
+      personal,
+      signal.id,
+      moveDownCutoff(stale, now: tap),
+    );
+
+    // The receiving device has the 12:03 message: still moved down.
+    signal.lastEvent = Event(
+      room: signal,
+      type: EventTypes.Message,
+      eventId: '\$already-on-server',
+      senderId: _peer,
+      originServerTs: DateTime.utc(2026, 10, 19, 12, 3),
+      content: {'msgtype': MessageTypes.Text, 'body': 'Fictional'},
+    );
+    expect(InboxProjection(personal).recordFor(signal).movedDown, isTrue);
+
+    // A message the server gets after the tap raises it again.
+    signal.lastEvent = Event(
+      room: signal,
+      type: EventTypes.Message,
+      eventId: '\$after-tap',
+      senderId: _peer,
+      originServerTs: DateTime.utc(2026, 10, 19, 12, 5),
+      content: {'msgtype': MessageTypes.Text, 'body': 'Fictional'},
+    );
+    expect(InboxProjection(personal).recordFor(signal).movedDown, isFalse);
+
+    // A clock behind the newest message never moves the cutoff back.
+    expect(moveDownCutoff(stale, now: DateTime.utc(2026, 10, 19, 11)), stale);
   });
 
   test('Move down survives a different preview on a receiving device', () {

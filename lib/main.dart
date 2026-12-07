@@ -9,6 +9,7 @@ import 'dart:isolate';
 import 'dart:ui';
 
 import 'package:chatloom/config/app_config.dart';
+import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/media/media_access.dart';
 import 'package:chatloom/personal/media/open_file.dart';
 import 'package:chatloom/personal/media/stale_recordings.dart';
@@ -107,6 +108,14 @@ void main(List<String> args) => runZonedGuarded(() async {
   final store = await AppSettings.init();
   Logs().i('Welcome to ${AppSettings.applicationName.value} <3');
   PersonalPerformanceProbe.startupPhase('settings');
+  // Identifier-free timings log (docs/diagnostics-upload.md); a detached
+  // Android start is a push wake without UI.
+  DiagnosticsLog.install(
+    store: store,
+    headless:
+        PlatformInfos.isAndroid &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.detached,
+  );
 
   kEnableMatrixSdkBenchmarks = AppSettings.benchmarksInLogs.value;
 

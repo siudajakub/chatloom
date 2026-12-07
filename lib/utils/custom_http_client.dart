@@ -33,8 +33,17 @@ class CustomHttpClient {
       }
     }
 
-    return HttpClient(context: context);
+    return HttpClient(context: context)
+      // A connect to an unreachable address (a network that went away)
+      // otherwise waits for the OS TCP timeout, minutes on Android.
+      ..connectionTimeout = connectionTimeout
+      // Shorter than typical NAT and carrier mappings, so a pooled
+      // keep-alive socket is closed before the path behind it silently dies.
+      ..idleTimeout = idleTimeout;
   }
+
+  static const connectionTimeout = Duration(seconds: 15);
+  static const idleTimeout = Duration(seconds: 15);
 
   /// Upload progress is counted next to the socket, below the retry client
   /// (which buffers whole request bodies).

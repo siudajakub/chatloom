@@ -385,6 +385,8 @@ void main() {
     );
 
     setUp(() {
+      MobileSyncLifecycle.debugReset();
+      addTearDown(MobileSyncLifecycle.debugReset);
       applied = [];
       final client = _HangingClient();
       monitor = ConnectionStatusMonitor(
@@ -451,6 +453,39 @@ void main() {
         'synthetic-lifecycle off',
         'synthetic-lifecycle on catch-up',
       ]);
+    });
+
+    test('no hold while the policy already counts the app on screen', () {
+      final client = _HangingClient();
+      lifecycle([client]).seed(AppLifecycleState.resumed);
+      // A stale off-screen state read after the policy saw the app in front:
+      // nothing would ever release the hold.
+      expect(
+        MobileSyncLifecycle.holdWhileAway(client, AppLifecycleState.hidden),
+        isFalse,
+      );
+      expect(MobileSyncLifecycle.isHeld(client), isFalse);
+    });
+
+    test('a hold found while still on screen is released at once', () {
+      final client = _HangingClient();
+      // Held before any policy existed (restored during start-up) ...
+      expect(
+        MobileSyncLifecycle.holdWhileAway(client, AppLifecycleState.paused),
+        isTrue,
+      );
+      final phone = lifecycle([client])..seed(AppLifecycleState.resumed);
+      expect(applied, ['synthetic-lifecycle on catch-up']);
+      applied.clear();
+      // ... or held anyway while the policy says on screen: the next on-screen
+      // state (shade pulled, resumed again) starts it with a catch-up.
+      MobileSyncLifecycle.debugReset();
+      MobileSyncLifecycle.holdWhileAway(client, AppLifecycleState.paused);
+      phone.onLifecycle(AppLifecycleState.inactive);
+      expect(applied, ['synthetic-lifecycle on catch-up']);
+      expect(MobileSyncLifecycle.isHeld(client), isFalse);
+      phone.onLifecycle(AppLifecycleState.resumed);
+      expect(applied, ['synthetic-lifecycle on catch-up'], reason: 'once');
     });
 
     test('coming back also starts a loop held while the GUI was away', () {

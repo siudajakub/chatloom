@@ -100,6 +100,9 @@ jobs:
             $(security list-keychains -d user | tr -d '"')
           echo "CHATLOOM_MACOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
       - name: Build and verify release bundle
+        env:
+          # Diagnostics uploads go to the same gateway as Android pushes.
+          CHATLOOM_PUSH_GATEWAY: ${{ secrets.CHATLOOM_PUSH_GATEWAY }}
         run: python3 scripts/macos/build.py
       - name: Remove signing keychain
         if: always() && steps.signing.outputs.keychain != ''

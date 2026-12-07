@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -34,6 +34,7 @@ APP_ID = "pl.personal.chat"
 ENDPOINT = "/_matrix/push/v1/notify"
 REMINDER_ENDPOINT = "/internal/reminder"
 REGISTER_ENDPOINT = "/_personal/push/v1/register"
+DIAGNOSTICS_ENDPOINT = "/_personal/diagnostics/v1/upload"
 MAX_FCM_DATA_BYTES = 3500
 # Counters of requests that publish nothing are kept in memory and written at
 # most this often (or by the next publish transaction, or at shutdown).
@@ -45,11 +46,36 @@ MAX_DEVICES_PER_ACCOUNT = 8
 # FCM's own upper bound for android.ttl (28 days).
 MAX_FCM_TTL_SECONDS = 28 * 86400
 LOG = logging.getLogger("personal-push")
-PATH_NAMES = {ENDPOINT: "notify", REMINDER_ENDPOINT: "reminder", REGISTER_ENDPOINT: "register", "/healthz": "healthz"}
+PATH_NAMES = {ENDPOINT: "notify", REMINDER_ENDPOINT: "reminder", REGISTER_ENDPOINT: "register",
+              DIAGNOSTICS_ENDPOINT: "diagnostics", "/healthz": "healthz"}
 # Only fixed enum/count names ever reach logs or the stats table.
 _STAT_NAME = re.compile(r"[a-z0-9_.]{1,80}")
 _ENUM_VALUE = re.compile(r"[A-Za-z0-9_+./-]{1,64}")
 _UA_PRODUCT = re.compile(r"([A-Za-z0-9._-]{1,32})(?:/([A-Za-z0-9._-]{1,16}))?")
+# Diagnostics upload (docs/diagnostics-upload.md).
+DIAG_PLATFORMS = frozenset({"android", "macos", "linux", "ios", "windows", "web", "fuchsia"})
+DIAG_APP = re.compile(r"[0-9A-Za-z.+-]{1,32}")
+DIAG_INSTALL = re.compile(r"[0-9a-f]{32}")
+DIAG_BATCH = re.compile(r"[A-Za-z0-9_-]{22,64}")
+DIAG_KIND = re.compile(r"[a-z][a-z0-9_.]{0,47}")
+DIAG_KEY = re.compile(r"[a-z][a-z0-9_]{0,23}")
+DIAG_STRING = re.compile(r"[A-Za-z0-9_.:+-]{0,48}")
+DIAG_MAX_RECORDS = 1000
+DIAG_MAX_VALUES = 16
+DIAG_INT_LIMIT = 2 ** 53
+DIAG_UPLOADS_PER_HOUR = 120
+# Homeserver OpenID checks for diagnostics per minute, counted apart from the
+# registration budget (REGISTRATION_OPENID_PER_MINUTE) so uploads never use it up.
+DIAG_OPENID_PER_MINUTE = 10
+REGISTRATION_OPENID_PER_MINUTE = 20
+# Retry-After for a full diagnostics pool or a transient storage failure.
+DIAG_RETRY_SECONDS = 30
+DIAG_PRUNE_SECONDS = 3600
+DIAG_BATCH_KEEP_SECONDS = 7 * 86400
+# A device clock further off than this is not trusted to pick the day file.
+DIAG_FUTURE_SECONDS = 2 * 86400
+# Verified OpenID proofs: sha256(access_token) -> (owner, expiry).
+PROOF_CACHE_ENTRIES = 64
 
 
 class GatewayError(Exception):
@@ -191,6 +217,14 @@ class Config:
     registration_openid_server: str = "matrix.beeper.com"
     registration_openid_origin: str = "https://matrix.beeper.com"
     registration_allowed_users_sha256: tuple[str, ...] = ()
+    # Diagnostics upload: own body cap (the other endpoints keep max_body_bytes),
+    # day files kept this long and at most this many bytes in total.
+    diagnostics_max_body_bytes: int = 262144
+    diagnostics_retention_days: int = 30
+    diagnostics_max_total_bytes: int = 500 * 1024 * 1024
+    # Uploads in progress at once, apart from max_concurrency: a full pool
+    # answers 503 at once and never waits for (or holds) a push slot.
+    diagnostics_max_concurrency: int = 2
 
     @classmethod
     def load(cls, path: str | Path) -> Config:
@@ -226,6 +260,8 @@ class Config:
             ("max_concurrency", 1, 16), ("request_timeout_seconds", 1, 15),
             ("provider_timeout_seconds", 1, 15), ("dedup_seconds", 60, 604800),
             ("max_dedup_entries", 100, 100000), ("message_ttl_seconds", 60, MAX_FCM_TTL_SECONDS),
+            ("diagnostics_max_body_bytes", 1024, 1048576), ("diagnostics_retention_days", 1, 365),
+            ("diagnostics_max_total_bytes", 1048576, 64 * 1024 ** 3), ("diagnostics_max_concurrency", 1, 8),
         ):
             val = getattr(self, name)
             if type(val) is not int or not low <= val <= high:
@@ -576,6 +612,16 @@ class Gateway:
         self.inflight: set[str] = set()
         self.settled = threading.Condition(self.lock)
         self.registration_attempts = []
+        # Verified OpenID proofs (diagnostics only): sha256(token) -> (owner, expiry).
+        self.proof_lock = threading.Lock()
+        self.proof_cache: "OrderedDict[str, tuple[str, float]]" = OrderedDict()
+        # Diagnostics uploads never take the global lock: one lock of their own
+        # serializes the idempotency check, the day-file appends and pruning.
+        self.diag_lock = threading.Lock()
+        self.diag_uploads: dict[str, list[float]] = {}  # owner digest -> upload times
+        self.diag_last_prune = None
+        self.diag_slots = threading.BoundedSemaphore(config.diagnostics_max_concurrency)
+        self.diag_openid_attempts = []  # guarded by proof_lock, never by the global lock
         self.rate = {}  # only SHA-256 digests of registered tokens, bounded by config
         # Counters not yet written to the stats table (refused, unauthorized or
         # malformed requests). Never holds anything but fixed enum names.
@@ -600,6 +646,7 @@ class Gateway:
                        "pushkey TEXT NOT NULL UNIQUE, nonce TEXT NOT NULL, PRIMARY KEY (owner, app_id))")
             # Content-free counters: fixed enum names, counts and last-update time.
             db.execute("CREATE TABLE IF NOT EXISTS stats (name TEXT PRIMARY KEY, n INTEGER NOT NULL, last REAL NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS diag_batches (batch TEXT PRIMARY KEY, stored INT, dropped INT, received INT)")
             self.invalid_tokens = {r[0] for r in db.execute("SELECT digest FROM invalid")}
             # Only register() writes registrations; the snapshot is replaced (never
             # mutated) after each committed change, so classification needs no lock.
@@ -713,7 +760,27 @@ class Gateway:
         owner = packet["account_sha256"]
         if not isinstance(owner, str) or owner not in self.config.registration_allowed_users_sha256:
             raise GatewayError(403, "M_FORBIDDEN", reason="account")
-        proof = packet["openid"]
+        self._verify_openid(owner, packet["openid"])
+        token_digest = hashlib.sha256(reg.pushkey.encode()).hexdigest()
+        with self.lock:
+            with self.database() as db:
+                active, cleared = self._store_registration(db, owner, reg, token_digest, trace)
+            # Published only after the commit succeeded.
+            self.active = active
+            if cleared or token_digest in self.invalid_tokens:
+                # The app has just proved it holds this token: an earlier FCM
+                # UNREGISTERED/SENDER_ID_MISMATCH no longer applies.
+                self.invalid_tokens.discard(token_digest)
+                trace.count("invalid_cleared")
+        return {"registered": True}
+
+    def _verify_openid(self, owner, proof, *, diagnostics=False):
+        """Check a Matrix OpenID proof for `owner` (an allowed account digest)
+        on the operator-pinned origin. For `diagnostics`, a token verified
+        before is trusted again until its own expiry (at most 1 h) without
+        asking the homeserver (only its SHA-256 is kept, in memory), and
+        homeserver checks count against a budget of their own: uploads can
+        never use up registration's."""
         if (not isinstance(proof, dict) or set(proof) != {"access_token", "matrix_server_name", "token_type", "expires_in"}
                 or proof.get("matrix_server_name") != self.config.registration_openid_server
                 or proof.get("token_type") != "Bearer"
@@ -721,13 +788,31 @@ class Gateway:
                 or not isinstance(proof.get("access_token"), str)
                 or not 1 <= len(proof["access_token"]) <= 4096):
             raise GatewayError(403, "M_FORBIDDEN", reason="proof")
-        # Bounded global budget even when a caller forges proxy/client headers.
-        with self.lock:
+        digest = hashlib.sha256(proof["access_token"].encode()).hexdigest() if diagnostics else None
+        if digest is not None:
+            with self.proof_lock:
+                entry = self.proof_cache.get(digest)
+                if entry is not None and self.clock() < entry[1]:
+                    if entry[0] != owner:
+                        raise GatewayError(403, "M_FORBIDDEN", reason="openid_subject")
+                    return "cached"
+                if entry is not None:
+                    del self.proof_cache[digest]
+        # Bounded budget even when a caller forges proxy/client headers; one
+        # per endpoint family, so random diagnostics proofs cannot lock out
+        # registration.
+        if diagnostics:
+            lock, name, limit = self.proof_lock, "diag_openid_attempts", DIAG_OPENID_PER_MINUTE
+        else:
+            lock, name, limit = self.lock, "registration_attempts", REGISTRATION_OPENID_PER_MINUTE
+        with lock:
             now = self.clock()
-            self.registration_attempts = [at for at in self.registration_attempts if now - at < 60]
-            if len(self.registration_attempts) >= 20:
+            attempts = [at for at in getattr(self, name) if now - at < 60]
+            if len(attempts) >= limit:
+                setattr(self, name, attempts)
                 raise GatewayError(429, "M_LIMIT_EXCEEDED", 60, reason="rate_limited")
-            self.registration_attempts.append(now)
+            attempts.append(now)
+            setattr(self, name, attempts)
         try:
             status, _, raw = http_request(self.config.registration_openid_origin
                 + "/_matrix/federation/v1/openid/userinfo?"
@@ -746,18 +831,13 @@ class Gateway:
             raise
         except Exception:
             raise GatewayError(503, "M_UNAVAILABLE", 60, reason="openid_unavailable") from None
-        token_digest = hashlib.sha256(reg.pushkey.encode()).hexdigest()
-        with self.lock:
-            with self.database() as db:
-                active, cleared = self._store_registration(db, owner, reg, token_digest, trace)
-            # Published only after the commit succeeded.
-            self.active = active
-            if cleared or token_digest in self.invalid_tokens:
-                # The app has just proved it holds this token: an earlier FCM
-                # UNREGISTERED/SENDER_ID_MISMATCH no longer applies.
-                self.invalid_tokens.discard(token_digest)
-                trace.count("invalid_cleared")
-        return {"registered": True}
+        if digest is not None:
+            with self.proof_lock:
+                self.proof_cache[digest] = (owner, self.clock() + proof["expires_in"])
+                self.proof_cache.move_to_end(digest)
+                while len(self.proof_cache) > PROOF_CACHE_ENTRIES:
+                    self.proof_cache.popitem(last=False)
+        return "verified"
 
     def _store_registration(self, db, owner, reg, token_digest, trace):
         previous = db.execute("SELECT owner, app_id FROM registrations WHERE pushkey = ?", (reg.pushkey,)).fetchone()
@@ -811,6 +891,173 @@ class Gateway:
                 yield db
         finally:
             db.close()
+
+    # -- diagnostics upload -------------------------------------------------------
+
+    def diagnostics(self, packet, trace: RequestTrace | None = None):
+        trace = trace if trace is not None else RequestTrace("diagnostics")
+        try:
+            result = self._diagnostics(packet, trace)
+        except GatewayError as error:
+            self._failed(trace, error)
+            self.defer(trace)
+            raise
+        # Counters join the next flush: an upload never takes the global lock
+        # for its own accounting.
+        self.defer(trace)
+        return result
+
+    def _diagnostics(self, packet, trace):
+        if not self.config.registration_allowed_users_sha256:
+            raise GatewayError(503, "M_REGISTRATION_DISABLED", 300, reason="disabled")
+        if (not isinstance(packet, dict)
+                or set(packet) != {"account_sha256", "openid", "device", "batch", "records"}):
+            raise GatewayError(400, "M_BAD_JSON", reason="envelope")
+        device = packet["device"]
+        if (not isinstance(device, dict) or set(device) != {"platform", "app", "install"}
+                or device["platform"] not in DIAG_PLATFORMS
+                or not isinstance(device["app"], str) or not DIAG_APP.fullmatch(device["app"])
+                or not isinstance(device["install"], str) or not DIAG_INSTALL.fullmatch(device["install"])):
+            raise GatewayError(400, "M_BAD_JSON", reason="device")
+        batch = packet["batch"]
+        if not isinstance(batch, str) or not DIAG_BATCH.fullmatch(batch):
+            raise GatewayError(400, "M_BAD_JSON", reason="batch")
+        records = packet["records"]
+        if not isinstance(records, list) or len(records) > DIAG_MAX_RECORDS:
+            raise GatewayError(400, "M_BAD_JSON", reason="records")
+        trace.field("records", len(records))
+        trace.field("platform", device["platform"])
+        owner = packet["account_sha256"]
+        if not isinstance(owner, str) or owner not in self.config.registration_allowed_users_sha256:
+            raise GatewayError(403, "M_FORBIDDEN", reason="account")
+        trace.field("proof", self._verify_openid(owner, packet["openid"], diagnostics=True))
+        now = self.clock()
+        with self.diag_lock:
+            # Per verified account, after the proof: nobody else can use it up.
+            recent = [at for at in self.diag_uploads.get(owner, []) if now - at < 3600]
+            if len(recent) >= DIAG_UPLOADS_PER_HOUR:
+                self.diag_uploads[owner] = recent
+                retry = max(1, int(3600 - (now - recent[0])) + 1)
+                raise GatewayError(429, "M_LIMIT_EXCEEDED", retry, reason="account_rate")
+            recent.append(now)
+            self.diag_uploads[owner] = recent
+            try:
+                return self._diag_store(device, batch, records, now, trace)
+            except (sqlite3.Error, OSError):
+                # Transient (database locked, disk full, I/O): the client keeps
+                # the batch and retries; the failed attempt does not count
+                # against the account's hourly limit.
+                if now in recent:
+                    recent.remove(now)
+                raise GatewayError(503, "M_UNAVAILABLE", DIAG_RETRY_SECONDS, reason="storage") from None
+
+    def _diag_store(self, device, batch, records, now, trace):
+        """Under diag_lock: idempotency check, day-file appends, batch row and
+        hourly retention."""
+        with self.database() as db:
+            known = db.execute("SELECT stored, dropped FROM diag_batches WHERE batch = ?", (batch,)).fetchone()
+        if known is not None:
+            trace.field("stored", known[0])
+            trace.field("dropped", known[1])
+            trace.finish(200, "duplicate")
+            return {"stored": known[0], "dropped": known[1]}
+        received = int(now * 1000)
+        lines: dict[str, list[str]] = {}
+        dropped = 0
+        for record in records:
+            clean = diag_record(record)
+            if clean is None:
+                dropped += 1
+                continue
+            clean["rt"] = received
+            clean["p"] = device["platform"]
+            day = diag_day(clean["t"], now, self.config.diagnostics_retention_days)
+            lines.setdefault(day, []).append(json.dumps(clean, separators=(",", ":"), sort_keys=True))
+        stored = sum(len(day_lines) for day_lines in lines.values())
+        root = self._diag_root()
+        if lines:
+            directory = root / device["install"]
+            _private_dir(directory)
+            for day, day_lines in sorted(lines.items()):
+                _append_private(directory / f"{day}.jsonl", "".join(line + "\n" for line in day_lines))
+        self._diag_device(root, device, received)
+        with self.database() as db:
+            db.execute("INSERT OR IGNORE INTO diag_batches VALUES (?, ?, ?, ?)",
+                       (batch, stored, dropped, received))
+        trace.field("stored", stored)
+        trace.field("dropped", dropped)
+        if dropped:
+            trace.count("records.dropped", dropped)
+        if stored:
+            trace.count("records.stored", stored)
+        if self.diag_last_prune is None or now - self.diag_last_prune >= DIAG_PRUNE_SECONDS:
+            self.diag_last_prune = now
+            try:
+                trace.field("pruned", self._diag_prune(root, now))
+            except (sqlite3.Error, OSError):
+                # The batch is stored: a failed cleanup is retried next hour
+                # and never turns a stored upload into an error.
+                trace.count("prune_failed")
+        trace.finish(200, "stored")
+        return {"stored": stored, "dropped": dropped}
+
+    def _diag_root(self) -> Path:
+        root = Path(self.config.state_directory) / "diagnostics"
+        _private_dir(root)
+        return root
+
+    def _diag_device(self, root: Path, device, received: int):
+        """devices.json: install -> platform, app version, first and last seen (ms)."""
+        path = root / "devices.json"
+        devices = _read_devices(path)
+        entry = devices.get(device["install"])
+        first = entry.get("first") if isinstance(entry, dict) and type(entry.get("first")) is int else received
+        devices[device["install"]] = {"platform": device["platform"], "app": device["app"],
+                                      "first": first, "last": received}
+        _write_private_json(path, devices)
+
+    def _diag_prune(self, root: Path, now: float) -> int:
+        """Delete day files past retention, then the oldest days over the total
+        cap; forget idempotency keys after a week. Returns files removed."""
+        cutoff = (datetime.fromtimestamp(now, timezone.utc).date()
+                  - timedelta(days=self.config.diagnostics_retention_days)).isoformat()
+        files = []
+        removed = 0
+        for directory in root.iterdir():
+            if not directory.is_dir() or directory.is_symlink() or not DIAG_INSTALL.fullmatch(directory.name):
+                continue
+            for path in directory.iterdir():
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}\.jsonl", path.name) or path.is_symlink():
+                    continue
+                day = path.name[:10]
+                if day < cutoff:
+                    path.unlink(missing_ok=True)
+                    removed += 1
+                    continue
+                files.append((day, directory.name, path, path.stat().st_size))
+        total = sum(size for *_, size in files)
+        for day, _, path, size in sorted(files):
+            if total <= self.config.diagnostics_max_total_bytes:
+                break
+            path.unlink(missing_ok=True)
+            removed += 1
+            total -= size
+        for directory in root.iterdir():
+            if directory.is_dir() and not directory.is_symlink() and DIAG_INSTALL.fullmatch(directory.name):
+                try:
+                    directory.rmdir()  # only when empty
+                except OSError:
+                    pass
+        path = root / "devices.json"
+        devices = _read_devices(path)
+        keep_ms = int((now - self.config.diagnostics_retention_days * 86400) * 1000)
+        kept = {install: entry for install, entry in devices.items()
+                if isinstance(entry, dict) and type(entry.get("last")) is int and entry["last"] >= keep_ms}
+        if kept != devices:
+            _write_private_json(path, kept)
+        with self.database() as db:
+            db.execute("DELETE FROM diag_batches WHERE received < ?", (int((now - DIAG_BATCH_KEEP_SECONDS) * 1000),))
+        return removed
 
     # -- Matrix push gateway ----------------------------------------------------
 
@@ -1111,6 +1358,87 @@ class Gateway:
         return self._dispatch(trace, targets, {"personal_wake": "reminder"}, "high", conclude)
 
 
+
+def diag_record(record):
+    """A validated copy of one diagnostics record, or None (never logged)."""
+    if not isinstance(record, dict) or not {"t", "k"} <= set(record) or not set(record) <= {"t", "k", "v"}:
+        return None
+    stamp, kind = record["t"], record["k"]
+    if type(stamp) is not int or not 0 <= stamp <= DIAG_INT_LIMIT:
+        return None
+    if not isinstance(kind, str) or not DIAG_KIND.fullmatch(kind):
+        return None
+    clean = {"t": stamp, "k": kind}
+    if "v" in record:
+        values = record["v"]
+        if not isinstance(values, dict) or len(values) > DIAG_MAX_VALUES:
+            return None
+        for key, value in values.items():
+            if not isinstance(key, str) or not DIAG_KEY.fullmatch(key):
+                return None
+            if isinstance(value, bool):
+                continue
+            if type(value) is int:
+                if not -DIAG_INT_LIMIT <= value <= DIAG_INT_LIMIT:
+                    return None
+                continue
+            if isinstance(value, str) and DIAG_STRING.fullmatch(value):
+                continue
+            return None
+        clean["v"] = dict(values)
+    return clean
+
+
+def diag_day(stamp_ms: int, now: float, retention_days: int) -> str:
+    """UTC day file of a record; an absurd device clock uses the receive day."""
+    seconds = stamp_ms / 1000
+    if seconds > now + DIAG_FUTURE_SECONDS or seconds < now - retention_days * 86400:
+        seconds = now
+    return datetime.fromtimestamp(seconds, timezone.utc).date().isoformat()
+
+
+def _private_dir(path: Path):
+    if path.is_symlink():
+        raise OSError("diagnostics path is a symlink")
+    path.mkdir(mode=0o700, exist_ok=True)
+    if stat.S_IMODE(path.stat().st_mode) != 0o700:
+        path.chmod(0o700)
+
+
+def _append_private(path: Path, text: str):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        if stat.S_IMODE(os.fstat(fd).st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        data = text.encode()
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def _read_devices(path: Path) -> dict:
+    try:
+        with open(path, "rb") as file:
+            value = json.loads(file.read(4 * 1024 * 1024))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_private_json(path: Path, value):
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as file:
+            file.write(json.dumps(value, separators=(",", ":"), sort_keys=True).encode())
+            file.flush()
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(temporary, path)
+
+
 def read_stats(state_directory: str | Path) -> dict:
     """Read-only operator view: counters and table sizes, never secrets or IDs."""
     path = Path(state_directory) / "push_state.sqlite"
@@ -1212,15 +1540,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         trace = self.trace()
+        diag_slot = False
         try:
-            if self.path not in (ENDPOINT, REMINDER_ENDPOINT, REGISTER_ENDPOINT):
+            if self.path not in (ENDPOINT, REMINDER_ENDPOINT, REGISTER_ENDPOINT, DIAGNOSTICS_ENDPOINT):
                 raise GatewayError(404, "M_UNRECOGNIZED", reason="unknown_path")
+            config = self.server.gateway.config
+            if self.path == DIAGNOSTICS_ENDPOINT:
+                # Own small pool: a full one answers at once, and a running
+                # upload (body read, OpenID check) hands back its push slot.
+                if not self.server.gateway.diag_slots.acquire(blocking=False):
+                    raise GatewayError(503, "M_UNAVAILABLE", DIAG_RETRY_SECONDS, reason="diag_busy")
+                diag_slot = True
+                release = getattr(self.server, "release_slot", None)
+                if release is not None:
+                    release()
+            # Each path has its own cap: only the diagnostics upload is large.
+            cap = config.diagnostics_max_body_bytes if self.path == DIAGNOSTICS_ENDPOINT else config.max_body_bytes
             if self.headers.get("Transfer-Encoding") is not None:
                 raise GatewayError(400, "M_BAD_JSON", reason="te")
             length = self.headers.get("Content-Length")
             if length is None or not length.isdigit():
                 raise GatewayError(411, "M_BAD_JSON", reason="no_length")
-            if not 1 <= int(length) <= self.server.gateway.config.max_body_bytes:
+            if not 1 <= int(length) <= cap:
                 raise GatewayError(413, "M_TOO_LARGE", reason="too_large")
             if self.headers.get("Content-Type", "").split(";")[0].lower() != "application/json":
                 raise GatewayError(415, "M_BAD_JSON", reason="content_type")
@@ -1233,6 +1574,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise GatewayError(400, "M_BAD_JSON", reason="bad_json") from None
             if self.path == REGISTER_ENDPOINT:
                 result = self.server.gateway.register(packet, trace)
+            elif self.path == DIAGNOSTICS_ENDPOINT:
+                result = self.server.gateway.diagnostics(packet, trace)
             elif self.path == REMINDER_ENDPOINT:
                 result = self.server.gateway.reminder(packet, self.headers.get("Authorization"),
                                                       self.client_address[0], trace)
@@ -1248,6 +1591,8 @@ class Handler(BaseHTTPRequestHandler):
             LOG.error("request_failed")
             self.respond(trace, 503, {"errcode": "M_UNAVAILABLE"}, 60, reason="internal")
         finally:
+            if diag_slot:
+                self.server.gateway.diag_slots.release()
             self.finish_trace(trace)
 
     def do_PUT(self):
@@ -1284,6 +1629,8 @@ class Server(ThreadingHTTPServer):
     def __init__(self, gateway, address=None):
         self.gateway = gateway
         self.slots = threading.BoundedSemaphore(gateway.config.max_concurrency)
+        # Whether the current request thread still holds its slot (see release_slot).
+        self.held = threading.local()
         if gateway.config.bind == "::1":
             self.address_family = socket.AF_INET6
         if address is not None and address[0] not in ("127.0.0.1", "::1"):
@@ -1311,9 +1658,17 @@ class Server(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request, address):
+        self.held.slot = True
         try:
             super().process_request_thread(request, address)
         finally:
+            self.release_slot()
+
+    def release_slot(self):
+        """Give the calling request thread's push slot back early (diagnostics
+        runs on its own pool); safe to call more than once."""
+        if getattr(self.held, "slot", False):
+            self.held.slot = False
             self.slots.release()
 
     def service_actions(self):

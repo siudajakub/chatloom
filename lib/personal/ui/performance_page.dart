@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import 'package:chatloom/personal/diagnostics/diagnostics_section.dart';
 import 'package:chatloom/personal/performance_probe.dart';
 import 'package:chatloom/personal/ui/notion_settings_body.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -40,7 +41,9 @@ const performanceOperationNames = <String, String>{
 };
 
 /// Settings → Advanced → Performance: timings measured on this device since
-/// the app started. Durations and counts only; nothing leaves the device
+/// the app started. Durations and counts only. The Diagnostics section
+/// controls the identifier-free log sent to the owner's own push gateway
+/// (docs/diagnostics-upload.md); the summaries here stay on the device
 /// unless "Copy summary" is used.
 class PerformancePage extends StatefulWidget {
   const PerformancePage({super.key});
@@ -72,8 +75,10 @@ class _PerformancePageState extends State<PerformancePage> {
         children: [
           const Text(
             'Times measured on this device since ChatLoom started. Only '
-            'durations are kept, never names or messages, and nothing is sent.',
+            'durations are kept, never names or messages. Diagnostics below '
+            'go only to your own server.',
           ),
+          const DiagnosticsSection(),
           const NotionSettingsSection('Smoothness'),
           NotionSettingsToggle(
             title: 'Measure frame times',

@@ -106,7 +106,11 @@ def main():
             }) + '\n')
             return
         # Keep pub enabled to regenerate the real release plugin registrant.
-        run('flutter', 'build', 'macos', '--release', env=env)
+        # The push gateway also receives diagnostics uploads; automatic
+        # push setup itself stays Android-only (no FCM on macOS).
+        gateway = os.environ.get('CHATLOOM_PUSH_GATEWAY', '').strip()
+        defines = [f'--dart-define=CHATLOOM_PUSH_GATEWAY={gateway}'] if gateway else []
+        run('flutter', 'build', 'macos', '--release', *defines, env=env)
     finally:
         for path, content in originals.items():
             path.write_bytes(content)

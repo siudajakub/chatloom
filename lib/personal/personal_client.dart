@@ -6,6 +6,8 @@ import 'dart:math' as math;
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/conversation_activity.dart';
 import 'package:chatloom/personal/diagnostics.dart';
+import 'package:chatloom/personal/diagnostics/op_diagnostics.dart';
+import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/disappearing_state.dart';
 import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/journal_replay_batch.dart';
@@ -79,7 +81,11 @@ class PersonalClient extends ChangeNotifier {
       _notifiedContent = content;
       _notifiedState = state;
       _notifiedOther = other;
-      _lastChange = PersonalChange._(++_changeVersion, contentChanged, entities);
+      _lastChange = PersonalChange._(
+        ++_changeVersion,
+        contentChanged,
+        entities,
+      );
       _changes.add(_changeVersion);
       _changeDetails.add(_lastChange);
       super.notifyListeners();
@@ -336,6 +342,17 @@ class PersonalClient extends ChangeNotifier {
     for (final op in List.of(pending.values)) {
       if (!ready || _disposed) return;
       if (!isUnconfirmed(op, now: now)) continue;
+      if (_unconfirmedLogged.add(op.opId)) {
+        if (_unconfirmedLogged.length > 256) {
+          _unconfirmedLogged.remove(_unconfirmedLogged.first);
+        }
+        recordOpDiagnostics(
+          'unconfirmed',
+          op.kind,
+          op.entityId,
+          ageMs: now.difference(op.createdAt).inMilliseconds,
+        );
+      }
       if (approved && _resentAfterApproval(op)) {
         // The worker ignored this device until another device approved it:
         // its changes go out again even past the automatic limit.
@@ -528,6 +545,7 @@ class PersonalClient extends ChangeNotifier {
       clock: DateTime.now,
       onChanged: _replicaChanged,
       onEntityChanged: _entityChanged,
+      onOpEvent: recordOpDiagnostics,
     );
     // Seen markers and immediate media/text outboxes can grow independently
     // from private metadata. They are read by their owners on demand, rather
@@ -1299,6 +1317,7 @@ class PersonalClient extends ChangeNotifier {
       // Trusted without a `device.trust` result here (pinned in the worker's
       // configuration, or approved while this device was offline): the
       // changes the worker ignored go out again, as after an approval.
+      _logWorkerTrust();
       if (wasIgnored && !workerIgnoresThisDevice) {
         _approvedHere = true;
         // No result arrives to start a drain, so start one.
@@ -2431,6 +2450,24 @@ class PersonalClient extends ChangeNotifier {
   /// Set when a replay applied the approval of this device; the next drain
   /// sends its unconfirmed changes again.
   bool _approvedHere = false;
+
+  /// Diagnostics: unconfirmed ops already recorded, and the last recorded
+  /// worker trust of this device (null: nothing recorded yet).
+  final _unconfirmedLogged = <String>{};
+  bool? _trustLogged;
+
+  /// Diagnostics never break a replay: any error here is dropped.
+  void _logWorkerTrust() {
+    try {
+      final ignored = workerIgnoresThisDevice;
+      if (ignored == _trustLogged || (!ignored && _trustLogged == null)) {
+        return;
+      }
+      _trustLogged = ignored;
+      DiagnosticsLog.add('worker.trust', {'ignored': ignored});
+    } catch (_) {}
+  }
+
   final _approvalErrors = <String, String>{};
 
   /// Why the worker refused to approve [deviceId] last time, in words; null

@@ -249,9 +249,20 @@ Future<void> markInboxRowRead(
   }
 }
 
+/// The cutoff of a "Move down" made now: the later of the row's newest
+/// synced message and this device's clock. A device whose sync lags behind
+/// the server (or a merged person whose newest source differs per device)
+/// must not write a cutoff older than messages the other devices already
+/// show, or the row stays raised there. Only messages the server receives
+/// after the tap raise the row again.
+DateTime moveDownCutoff(DateTime activity, {DateTime? now}) {
+  final clock = now ?? DateTime.now();
+  return clock.isAfter(activity) ? clock : activity;
+}
+
 /// "Move down" of an unread inbox row: it sorts by time among the read
-/// chats until a message newer than [activity] (its current inbox time)
-/// arrives. Private synced metadata only: the chat stays unread and no
+/// chats until a message newer than [activity] (its cutoff, see
+/// [moveDownCutoff]) arrives. Private synced metadata only: the chat stays unread and no
 /// receipt or read marker is sent.
 Future<void> moveInboxRowDown(
   PersonalClient owner,
@@ -1079,7 +1090,7 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
         _runChange(
           personal,
           key,
-          () => moveInboxRowDown(personal, target, activity),
+          () => moveInboxRowDown(personal, target, moveDownCutoff(activity)),
           failure:
               'Couldn’t move the chat down. Check private sync and try again.',
           done: 'Moved down until the next message',

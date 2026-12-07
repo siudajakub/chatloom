@@ -1170,4 +1170,112 @@ void main() {
     expect(store.outbox.last['payload']['existingValue'], {'text': 'first'});
     expect(store.outbox.last['payload']['proposedValue'], {'text': 'second'});
   });
+  test('accept reports its outcome for the journal log', () {
+    expect(
+      engine.accept(
+        op('mv', 'metadata.put', 'moved-down:x', {
+          'value': {'at': 1},
+        }),
+      ),
+      'accepted',
+    );
+    expect(
+      engine.accept(
+        op('mv', 'metadata.put', 'moved-down:x', {
+          'value': {'at': 1},
+        }),
+      ),
+      'duplicate',
+    );
+    expect(
+      engine.accept(
+        op('mv2', 'metadata.put', 'moved-down:x', {
+          'value': {'at': 2},
+        }),
+      ),
+      'conflict',
+    );
+    expect(
+      engine.accept(op('x', 'surprise.kind', 'org:x', {})),
+      'unknown_kind',
+    );
+    expect(store.hasCommand('x'), isFalse);
+    expect(
+      engine.accept(op('stale', 'schedule.cancel', 'nothing', {}, revision: 3)),
+      'conflict',
+    );
+    expect(
+      engine.accept(op('missing', 'schedule.cancel', 'nothing', {})),
+      'rejected:not_found',
+    );
+  });
+  test('a refused metadata command publishes metadata.result, not a '
+      'schedule job conflict', () {
+    engine.accept(
+      op('put', 'metadata.put', 'org:a', {
+        'value': {'n': 1},
+      }),
+    );
+    expect(
+      engine.rejectInvalid(
+        op('bad', 'metadata.put', 'org:a', {
+          'value': {'n': 2},
+        }, revision: 1),
+        'invalid_command',
+      ),
+      'rejected:invalid_command',
+    );
+    final result = store.outboxEntry(stableId('result', 'bad'))!;
+    expect(result['kind'], 'metadata.result');
+    expect(result['entityId'], 'org:a');
+    expect(result['payload'], {
+      'state': 'conflict',
+      'revision': 1,
+      'deleted': false,
+      'existingValue': {'n': 1},
+      'acceptedOpId': 'bad',
+      'errorCode': 'invalid_command',
+    });
+    expect(store.jobs(), isEmpty);
+    expect(
+      engine.rejectInvalid(
+        op('bad', 'metadata.put', 'org:a', {}),
+        'invalid_command',
+      ),
+      'duplicate',
+    );
+    // Never stored before: revision 0 and no value.
+    engine.rejectInvalid(
+      op('src', 'metadata.put', 'summary-source:s:0', {'value': 'x'}),
+      'invalid_summary_source',
+    );
+    final source = store.outboxEntry(stableId('result', 'src'))!;
+    expect(source['kind'], 'metadata.result');
+    expect((source['payload'] as Map).containsKey('existingValue'), isFalse);
+    expect(source['payload']['revision'], 0);
+    engine.rejectInvalid(
+      op('rs', 'metadata.resync', 'resync', {}),
+      'invalid_resync',
+    );
+    expect(
+      store.outboxEntry(stableId('result', 'rs'))!['kind'],
+      'metadata.resync.result',
+    );
+  });
+  test('refusal result kinds follow the command family', () {
+    for (final (kind, result) in [
+      ('metadata.put', 'metadata.result'),
+      ('metadata.delete', 'metadata.result'),
+      ('metadata.resync', 'metadata.resync.result'),
+      ('summary.request', 'summary.result'),
+      ('dictation.request', 'dictation.result'),
+      ('transcript.request', 'transcript.result'),
+      ('reminder.create', 'reminder.result'),
+      ('schedule.create', 'schedule.result'),
+      ('worker.pairing', 'worker.pairing.result'),
+      ('device.trust', 'device.trust.result'),
+    ]) {
+      expect(WorkerEngine.rejectionKind(kind), result, reason: kind);
+    }
+  });
 }

@@ -9,6 +9,7 @@ import 'package:matrix/src/utils/cached_stream_controller.dart';
 import 'package:personal_core/personal_core.dart';
 import 'package:personal_worker/src/engine.dart';
 import 'package:personal_worker/src/journal.dart';
+import 'package:personal_worker/src/journal_op_log.dart';
 import 'package:personal_worker/src/journal_trust.dart';
 import 'package:personal_worker/src/ports.dart';
 import 'package:personal_worker/src/store.dart';
@@ -287,12 +288,14 @@ Event _command(
   String kind = 'metadata.put',
   String? entityId,
   Map<String, dynamic>? payload,
+  String? eventId,
+  DateTime? createdAt,
 }) {
   final content = PersonalOperation(
     opId: id,
     kind: kind,
     entityId: entityId ?? 'org:$id',
-    createdAt: _t0,
+    createdAt: createdAt ?? _t0,
     payload:
         payload ??
         {
@@ -301,7 +304,7 @@ Event _command(
   ).toJson().cast<String, dynamic>();
   final event = Event(
     room: room,
-    eventId: '\$$id',
+    eventId: eventId ?? '\$$id',
     type: personalEventType,
     senderId: _owner,
     originServerTs: _t0,
@@ -315,7 +318,7 @@ Event _command(
         'ciphertext': 'synthetic',
       },
       senderId: _owner,
-      eventId: '\$$id',
+      eventId: eventId ?? '\$$id',
       originServerTs: _t0,
     ),
   );
@@ -819,6 +822,207 @@ void main() {
       now = now.add(const Duration(seconds: 31));
       await journal.flush();
       expect(store.outboxIds, isEmpty);
+    });
+  });
+
+  group('journal op log', () {
+    late WorkerStore store;
+    late WorkerJournal journal;
+    late List<String> lines;
+    var now = _t0.add(const Duration(seconds: 2));
+    final phoneHash = JournalOpLog.deviceOf('PHONE');
+    setUp(() {
+      now = _t0.add(const Duration(seconds: 2));
+      lines = [];
+      store = WorkerStore(sqlite3.openInMemory());
+      journal = WorkerJournal(
+        client,
+        _roomId,
+        {'PHONE', 'WORKER'},
+        store,
+        WorkerEngine(store, _NoTransport(), _NoTranscriber(), clock: () => now),
+        clock: () => now,
+        log: lines.add,
+      );
+    });
+    tearDown(() => journal.dispose());
+
+    void expectContentFree() {
+      for (final line in lines) {
+        expect(line, startsWith('Journal op '));
+        for (final secret in [
+          _roomId,
+          _owner,
+          'PHONE',
+          'BRIDGE',
+          r'$',
+          'person-secret',
+          'session-',
+          'curve-',
+        ]) {
+          expect(line, isNot(contains(secret)), reason: line);
+        }
+      }
+    }
+
+    test('one line per accepted, conflicting, refused, duplicate, unknown '
+        'and malformed operation', () async {
+      final bad = _command(
+        client.room,
+        'malformed',
+        envelopeDevice: 'PHONE',
+        session: phone,
+      );
+      bad.content['schema'] = 99;
+      client.room.timeline.events.addAll(
+        [
+          _command(
+            client.room,
+            'move',
+            envelopeDevice: 'PHONE',
+            session: phone,
+            entityId: 'moved-down:person-secret',
+            payload: {
+              'value': {'at': 1},
+            },
+          ),
+          _command(
+            client.room,
+            'move',
+            eventId: r'$move-again',
+            envelopeDevice: 'PHONE',
+            session: phone,
+            entityId: 'moved-down:person-secret',
+          ),
+          _command(
+            client.room,
+            'move-stale',
+            envelopeDevice: 'PHONE',
+            session: phone,
+            entityId: 'moved-down:person-secret',
+          ),
+          _command(
+            client.room,
+            'bad-resync',
+            envelopeDevice: 'PHONE',
+            session: phone,
+            kind: 'metadata.resync',
+            entityId: 'Resync',
+            payload: {},
+          ),
+          _command(
+            client.room,
+            'novel',
+            envelopeDevice: 'PHONE',
+            session: phone,
+            kind: 'novel.kind',
+          ),
+          bad,
+        ].reversed,
+      );
+      await journal.start();
+      expect(lines, [
+        'Journal op accepted kind=metadata.put ns=moved-down '
+            'dev=$phoneHash age=2000',
+        'Journal op duplicate kind=metadata.put ns=moved-down '
+            'dev=$phoneHash age=2000',
+        'Journal op conflict kind=metadata.put ns=moved-down '
+            'dev=$phoneHash age=2000',
+        'Journal op rejected:invalid_resync kind=metadata.resync ns=- '
+            'dev=$phoneHash age=2000',
+        'Journal op unknown_kind kind=novel.kind ns=org '
+            'dev=$phoneHash age=2000',
+        'Journal op bad_schema kind=metadata.put ns=org '
+            'dev=$phoneHash age=2000',
+      ]);
+      expect(phoneHash, matches(RegExp(r'^[0-9a-f]{8}$')));
+      expectContentFree();
+    });
+
+    test(
+      'untrusted and undecryptable lines are rate limited per device',
+      () async {
+        client.device('BRIDGE', verified: false);
+        final bridge = _Session('session-bridge', 'curve-BRIDGE', 'ed-BRIDGE');
+        client.encryption.keyManager.sessions[bridge.sessionId] = bridge;
+        Event encrypted(String id) {
+          final late = _command(
+            client.room,
+            id,
+            envelopeDevice: 'PHONE',
+            session: null,
+            sessionId: 'session-late',
+          );
+          return Event(
+            room: client.room,
+            eventId: late.eventId,
+            type: EventTypes.Encrypted,
+            senderId: _owner,
+            originServerTs: _t0,
+            content: Map<String, dynamic>.from(late.originalSource!.content),
+          );
+        }
+
+        client.room.timeline.events.addAll([
+          _command(client.room, 'ok', envelopeDevice: 'PHONE', session: phone),
+          encrypted('late-2'),
+          encrypted('late-1'),
+          _command(
+            client.room,
+            'f2',
+            envelopeDevice: 'BRIDGE',
+            session: bridge,
+          ),
+          _command(
+            client.room,
+            'f1',
+            envelopeDevice: 'BRIDGE',
+            session: bridge,
+          ),
+        ]);
+        await journal.start();
+        final bridgeHash = JournalOpLog.deviceOf('BRIDGE');
+        expect(lines, [
+          'Journal op untrusted kind=metadata.put ns=org dev=$bridgeHash '
+              'age=2000',
+          'Journal op undecryptable kind=- ns=- dev=$phoneHash age=-',
+          'Journal op accepted kind=metadata.put ns=org dev=$phoneHash '
+              'age=2000',
+        ]);
+        // A minute later the next line reports what was held back.
+        now = now.add(JournalOpLog.window);
+        client.onTimelineEvent.add(encrypted('late-3'));
+        await Future<void>.delayed(Duration.zero);
+        await journal.reconcile();
+        expect(
+          lines.last,
+          'Journal op undecryptable kind=- ns=- dev=$phoneHash age=- '
+          'suppressed=1',
+        );
+        expectContentFree();
+      },
+    );
+
+    test('a parked result is logged with its kind and namespace', () async {
+      client.room.timeline.events.add(
+        _command(
+          client.room,
+          'move',
+          envelopeDevice: 'PHONE',
+          session: phone,
+          entityId: 'moved-down:person-secret',
+        ),
+      );
+      await journal.start();
+      lines.clear();
+      final id = stableId('result', 'move');
+      client.room.failures[id] = EventTooLarge(60000, 70000);
+      await journal.flush();
+      expect(lines, [
+        'Journal op parked:result_too_large kind=metadata.result '
+            'ns=moved-down dev=- age=0',
+      ]);
+      expectContentFree();
     });
   });
 }

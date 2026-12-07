@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';
 import 'engine.dart';
+import 'journal_op_log.dart';
 import 'journal_trust.dart';
 import 'ports.dart';
 import 'store.dart';
@@ -73,6 +74,9 @@ class WorkerJournal {
   final WorkerStore store;
   final WorkerEngine engine;
   final DateTime Function() clock;
+
+  /// One content-free line per handled operation (see [JournalOpLog]).
+  final JournalOpLog opLog;
   bool _busy = false;
   bool authenticatedDecryptionSeen = false;
 
@@ -105,7 +109,9 @@ class WorkerJournal {
     this.store,
     this.engine, {
     DateTime Function()? clock,
-  }) : clock = clock ?? DateTime.now;
+    WorkerLog? log,
+  }) : clock = clock ?? DateTime.now,
+       opLog = JournalOpLog(log: log, clock: clock);
 
   Future<Room> validate() async {
     final room = client.getRoomById(roomId);
@@ -332,6 +338,7 @@ class WorkerJournal {
           _held.putIfAbsent(event.eventId, () => event);
         }
         _requestKey(event);
+        opLog.op('undecryptable', deviceId: _deviceOf(event));
         continue;
       }
       if (event.type != personalEventType ||
@@ -339,26 +346,42 @@ class WorkerJournal {
           event.senderId != client.userID) {
         continue;
       }
+      // Results and heartbeats (the worker's own) are not operations.
+      final command = _commandKind(event);
       if (!trust.trusts(event)) {
-        if (_commandKind(event) && _untrusted.length < maxUntrusted) {
+        if (command && _untrusted.length < maxUntrusted) {
           _untrusted[event.eventId] = event;
         }
+        if (command) _logEvent('untrusted', event);
         continue;
       }
       authenticatedDecryptionSeen = true;
       PersonalOperation? op;
+      String outcome;
       try {
         op = PersonalOperation.fromJson(event.content);
         if (op.kind == deviceTrustKind) _approveDevice(op);
-        engine.accept(op);
+        outcome = engine.accept(op);
       } on WorkerFailure catch (e) {
-        if (op != null) {
-          engine.rejectInvalid(op, e.code);
-        }
+        outcome = op == null ? 'bad_schema' : engine.rejectInvalid(op, e.code);
       } catch (_) {
-        if (op != null) {
-          engine.rejectInvalid(op, 'invalid_command');
-        }
+        outcome = op == null
+            ? 'bad_schema'
+            : engine.rejectInvalid(op, 'invalid_command');
+      }
+      if (!command && (outcome == 'unknown_kind' || outcome == 'bad_schema')) {
+        continue;
+      }
+      if (op == null) {
+        _logEvent(outcome, event);
+      } else {
+        opLog.op(
+          outcome,
+          kind: op.kind,
+          entityId: op.entityId,
+          deviceId: _deviceOf(event),
+          createdAt: op.createdAt,
+        );
       }
     }
     _saveCheckpoint(newest);
@@ -396,6 +419,41 @@ class WorkerJournal {
       jsonEncode((approved..add(id)).toList()..sort()),
     );
     trustedDevices.add(id);
+  }
+
+  /// A line for [event] whose operation could not be read (or trusted):
+  /// kind, namespace and age only as far as the content shows them.
+  void _logEvent(String outcome, Event event) {
+    final created = event.content['createdAt'];
+    opLog.op(
+      outcome,
+      kind: event.content['kind'],
+      entityId: event.content['entityId'],
+      deviceId: _deviceOf(event),
+      createdAt: created is String ? DateTime.tryParse(created) : null,
+    );
+  }
+
+  /// The sending device of [event] by its envelope's sender key (or the
+  /// envelope's own device id); diagnostics only, it is not authenticated.
+  String? _deviceOf(Event event) {
+    final original = event.originalSource;
+    final envelope = original != null && original.type == EventTypes.Encrypted
+        ? original.content
+        : event.type == EventTypes.Encrypted
+        ? event.content
+        : null;
+    if (envelope == null) return null;
+    final key = envelope['sender_key'];
+    if (key is String) {
+      for (final device
+          in client.userDeviceKeys[client.userID]?.deviceKeys.values ??
+              const <DeviceKeys>[]) {
+        if (device.curve25519Key == key) return device.deviceId;
+      }
+    }
+    final id = envelope['device_id'];
+    return id is String ? id : null;
   }
 
   static bool _commandKind(Event event) {
@@ -539,10 +597,17 @@ class WorkerJournal {
   }
 
   void _park(String id, String code) {
+    final body = store.outboxEntry(id);
     store.parkOutbox(id, code, clock());
     _entryFailures.remove(id);
-    // Content-free: the reason code only.
-    stderr.writeln('Journal result parked: $code');
+    // Content-free: the reason code, result kind and namespace only.
+    final created = body?['createdAt'];
+    opLog.op(
+      'parked:${JournalOpLog.code(code)}',
+      kind: body?['kind'],
+      entityId: body?['entityId'],
+      createdAt: created is String ? DateTime.tryParse(created) : null,
+    );
   }
 
   /// A reason code when [failure] can never succeed for that entry.
