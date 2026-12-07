@@ -12,6 +12,7 @@ import 'package:chatloom/pages/chat/conversation_message_actions.dart';
 import 'package:chatloom/pages/chat/conversation_message_gestures.dart';
 import 'package:chatloom/pages/chat/conversation_message_menu.dart';
 import 'package:chatloom/pages/chat/conversation_motion.dart';
+import 'package:chatloom/pages/chat/events/story_reply_header.dart';
 import 'package:chatloom/pages/chat/matrix_conversation_grouping.dart';
 import 'package:chatloom/pages/chat/media_album.dart';
 import 'package:chatloom/personal/bridge_notices.dart';
@@ -28,6 +29,7 @@ import 'package:chatloom/personal/media/gallery_content.dart';
 import 'package:chatloom/personal/message_delivery.dart';
 import 'package:chatloom/personal/message_preview.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/story_reply.dart';
 import 'package:chatloom/personal/transcript_panel.dart';
 import 'package:chatloom/personal/ui/bridge_notice_line.dart';
 import 'package:chatloom/personal/ui/call_history_card.dart';
@@ -99,12 +101,18 @@ class Message extends StatelessWidget {
   /// draws the whole grid, a hidden member draws nothing (its row stays for
   /// list indexes and scroll targets); null for an ordinary message.
   final MediaAlbumSlot? album;
+
+  /// This row's place in an Instagram story reply (`StoryReplies`): the
+  /// reply draws the story card above its text, the card's own row draws
+  /// nothing; null for an ordinary message.
+  final StoryReplySlot? storyReply;
   final Widget? readerAvatars;
   final RoomReadReceipts? receiptSource;
 
   const Message(
     this.event, {
     this.album,
+    this.storyReply,
     this.readerAvatars,
     this.receiptSource,
     this.nextEvent,
@@ -164,6 +172,7 @@ class Message extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (album?.lead == false) return const SizedBox.shrink();
+    if (storyReply?.hidden == true) return const SizedBox.shrink();
     // A message the user is deleting draws as deleted at once, exactly as
     // it will once the server's redaction arrives (and after a restart).
     final event = deletedDisplayCopy(this.event);
@@ -186,6 +195,9 @@ class Message extends StatelessWidget {
       return StateMessage(event);
     }
     final display = event.getDisplayEvent(timeline);
+    // An Instagram story reply: the text without Instagram's snippet, which
+    // becomes the caption above the story thumbnail.
+    final story = kept == null ? StoryReply.of(display) : null;
     final notice = bridgeServiceNotice(display);
     if (notice is BridgeCallNotice && notice.network != 'Slack') {
       return CallHistoryCard(
@@ -452,7 +464,7 @@ class Message extends StatelessWidget {
             fontSize: AppConfig.messageFontSize,
           )
         : MessageContent(
-            display,
+            story?.displayCopy(display) ?? display,
             textColor: textColor,
             // Links in a coloured own bubble take its text colour (underlined),
             // like Messenger; elsewhere the accent.
@@ -541,6 +553,16 @@ class Message extends StatelessWidget {
                         captionBackdrop: metaBackdrop,
                         onOpen: scrollToEventId,
                       )
+                    : story != null
+                    ? StoryReplyHeader(
+                        lead: display,
+                        reply: story,
+                        card: storyReply?.card,
+                        outgoing: own,
+                        captionColor: statusColor,
+                        captionBackdrop: metaBackdrop,
+                        timeline: timeline,
+                      )
                     : null,
                 avatar: _SenderAvatar(event: event, onMention: onMention),
                 heading: !first
@@ -558,6 +580,7 @@ class Message extends StatelessWidget {
                     // A reply caption already names the sender.
                     : !own &&
                           !isReply &&
+                          story == null &&
                           !event.room.isDirectChatForDisplay &&
                           displayPrefs.senderNames
                     ? ConversationMetaChip(

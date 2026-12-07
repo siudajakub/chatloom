@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'package:chatloom/personal/bridge_notices.dart';
+import 'package:chatloom/personal/story_reply.dart';
 import 'package:matrix/matrix.dart';
 import 'conversation_grouping.dart';
 
@@ -23,7 +24,10 @@ ConversationGroupingItem conversationGroupingItem(
         event.redacted ||
         !_groupedEventTypes.contains(event.type) ||
         bridgeCallNotice(event) != null,
-    startsSeries: event.inReplyToEventId(includingFallback: false) != null,
+    // A reply, and an Instagram story reply with its story above it.
+    startsSeries:
+        event.inReplyToEventId(includingFallback: false) != null ||
+        StoryReply.isLead(event),
   );
 }
 

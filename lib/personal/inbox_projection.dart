@@ -7,6 +7,7 @@ import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/private_avatar.dart';
 import 'package:chatloom/personal/push_rule_mirror.dart';
+import 'package:chatloom/personal/story_card_tally.dart';
 import 'package:flutter/foundation.dart' show setEquals;
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';
@@ -385,10 +386,10 @@ class InboxProjection {
 
   int unreadCount(Room room) {
     final group = groupFor(room);
-    if (group == null) return room.notificationCount;
+    if (group == null) return storyAdjustedUnread(room);
     return activeSourcesOf(
       group,
-    ).fold(0, (count, r) => count + r.notificationCount);
+    ).fold(0, (count, r) => count + storyAdjustedUnread(r));
   }
 
   List<Room> rooms(
@@ -549,7 +550,7 @@ class InboxProjection {
       messageRequest: group == null && kinds.single.messageRequest,
       placement: placementFor(representative),
       unread: sourceRooms.any(personalRoomUnread),
-      unreadCount: sourceRooms.fold(0, (n, r) => n + r.notificationCount),
+      unreadCount: sourceRooms.fold(0, (n, r) => n + storyAdjustedUnread(r)),
       hasDraft: _hasDraft(entity, sourceRooms.map((r) => r.id)),
       unanswered: unanswered,
       movedDown: _movedDown(entity, lastEvents),

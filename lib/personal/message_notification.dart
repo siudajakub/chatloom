@@ -268,6 +268,7 @@ MessagingStyleInformation messagingStyle({
   Map<String, AndroidIcon<Object>> knownIcons = const {},
   MessagingStyleInformation? previous,
   int maxMessages = 6,
+  bool storyReply = false,
 }) {
   final sender = Person(name: senderName, key: senderKey, icon: senderIcon);
   final message = Message(preview, timestamp, sender);
@@ -277,7 +278,9 @@ MessagingStyleInformation messagingStyle({
           (m) =>
               !(m.text == message.text &&
                   m.timestamp.millisecondsSinceEpoch ==
-                      message.timestamp.millisecondsSinceEpoch),
+                      message.timestamp.millisecondsSinceEpoch) &&
+              // A story reply replaces its story card's line.
+              !(storyReply && _storyCardLine(m, senderKey, timestamp)),
         )
         .map(
           (m) => _withIcon(
@@ -304,6 +307,25 @@ MessagingStyleInformation messagingStyle({
         ? history.sublist(history.length - maxMessages)
         : history,
   );
+}
+
+/// Whether [previous] shows the story card line a story reply from
+/// [senderKey] at [timestamp] replaces (the bridge sends the card first,
+/// with the same timestamp): the reply's notification then updates the
+/// line silently instead of alerting a second time.
+bool absorbsStoryCardLine(
+  MessagingStyleInformation? previous,
+  String senderKey,
+  DateTime timestamp,
+) =>
+    previous?.messages?.any((m) => _storyCardLine(m, senderKey, timestamp)) ??
+    false;
+
+bool _storyCardLine(Message m, String senderKey, DateTime timestamp) {
+  // Exactly the same moment: another message of the same person a second
+  // earlier keeps its line.
+  return m.person?.key == senderKey &&
+      m.timestamp.millisecondsSinceEpoch == timestamp.millisecondsSinceEpoch;
 }
 
 /// Person keys of earlier messages whose icon Android did not return.

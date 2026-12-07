@@ -20,6 +20,7 @@ import 'package:chatloom/pages/chat/typing_indicators.dart';
 import 'package:chatloom/personal/delivery_ticks.dart';
 import 'package:chatloom/personal/media/media_prefetcher.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/story_reply.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/account_config.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/filtered_timeline_extension.dart';
@@ -427,6 +428,15 @@ class _ChatEventListState extends State<ChatEventList>
           event.eventId == controller.readMarkerEventId ||
           _hasFooterContent(event),
     );
+    // Instagram story replies: the reply draws its story card (one pass).
+    // A card that is part of an album stays where the album draws it.
+    final albumMembers = Set<Event>.identity()
+      ..addAll(albums.whereType<MediaAlbumSlot>().expand((a) => a.members));
+    final stories = StoryReplies.of(
+      events,
+      standalone: (event) =>
+          albumMembers.contains(event) || _hasFooterContent(event),
+    );
     final display = NotionDisplayPreferences.of(context);
     final threadId = controller.activeThreadId;
     final currentRoom = controller.room;
@@ -598,8 +608,11 @@ class _ChatEventListState extends State<ChatEventList>
               // A lead draws the whole album and groups with the message
               // older than it; hidden members keep an empty row.
               final nextEvent = i + 1 < events.length ? events[i + 1] : null;
+              final story = stories[i];
               final olderIndex = album != null && album.lead
                   ? i + album.olderIndexOffset
+                  : story != null && !story.hidden
+                  ? i + story.olderIndexOffset
                   : i + 1;
               final groupOlder = olderIndex < events.length
                   ? events[olderIndex]
@@ -645,6 +658,7 @@ class _ChatEventListState extends State<ChatEventList>
                       Message(
                         event,
                         album: album,
+                        storyReply: story,
                         receiptSource: threadReceipts,
                         readerAvatars:
                             seenBy != null && SeenByPositions.isAnchor(event)
@@ -774,6 +788,8 @@ int conversationUnreadCount(List<Event> rows, int markerRow) {
   for (var i = 0; i < markerRow && i < rows.length; i++) {
     final event = rows[i];
     if (event.senderId == event.room.client.userID) continue;
+    // A story card drawn by its reply counts once, with the reply.
+    if (StoryReplies.absorbed(rows, i)) continue;
     if (const {
       EventTypes.Message,
       EventTypes.Sticker,

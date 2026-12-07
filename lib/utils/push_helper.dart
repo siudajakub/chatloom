@@ -29,6 +29,7 @@ import 'package:chatloom/personal/push_rule_check.dart';
 import 'package:chatloom/personal/reminder_notification.dart';
 import 'package:chatloom/personal/round_video/telegram_media_protocol.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
+import 'package:chatloom/personal/story_reply.dart';
 import 'package:chatloom/utils/background_push_catch_up.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:chatloom/utils/mobile_sync_policy.dart';
@@ -1020,6 +1021,9 @@ Future<void> _showMessageNotification({
   );
   // The MessagingStyle line of this message (previews on, content shown).
   final line = text.detailed && PlatformInfos.isAndroid ? preview : null;
+  // An Instagram story reply replaces its story card's line, quietly.
+  final storyReply = StoryReply.isLead(event);
+  var absorbedCard = false;
   // Read the shown history, add this message, show: one push at a time per
   // notification, so concurrent pushes neither drop nor reorder lines.
   await NotificationThreads.serialize(id, () async {
@@ -1039,7 +1043,11 @@ Future<void> _showMessageNotification({
       } catch (_) {
         previous = null;
       }
+      absorbedCard =
+          storyReply &&
+          absorbsStoryCardLine(previous, senderKey, event.originServerTs);
       style = messagingStyle(
+        storyReply: storyReply,
         text: text,
         chatName: chatName,
         group: group,
@@ -1081,7 +1089,7 @@ Future<void> _showMessageNotification({
             largeIcon: avatars.chat,
             reply: _offersReply(replyRoom, previews: previews, test: test),
             quiet: quiet,
-            silent: silent,
+            silent: silent || absorbedCard,
           ),
           macOS: DarwinNotificationDetails(
             threadIdentifier: thread.threadIdentifier,

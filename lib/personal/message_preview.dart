@@ -35,6 +35,7 @@ import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/media/gallery_content.dart';
 import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/poll_notice.dart';
+import 'package:chatloom/personal/story_reply.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:matrix/matrix.dart';
@@ -139,9 +140,12 @@ String? _label(Event event) {
       return '* ${_body(event)}';
     case MessageTypes.Notice:
       // A bridge's own notice reads in ChatLoom's words (BR-08).
-      return bridgeServiceNotice(event)?.text ?? _body(event);
+      return bridgeServiceNotice(event)?.text ??
+          StoryReply.of(event)?.previewLabel ??
+          _body(event);
     case MessageTypes.Text:
-      return _body(event);
+      // "Replied to your story: text" (story card and reply are one message).
+      return StoryReply.of(event)?.previewLabel ?? _body(event);
     default:
       return null;
   }
