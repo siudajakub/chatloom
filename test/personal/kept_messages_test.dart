@@ -18,6 +18,8 @@ import 'package:chatloom/widgets/settings_switch_list_tile.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
+import 'package:personal_core/personal_core.dart'
+    show personalRoomMarker, personalSchemaVersion;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _owner = '@owner:example.invalid';
@@ -34,6 +36,14 @@ class _Client extends Client {
   _Client() : super('kept fixture', database: _NoDatabase());
   @override
   String get userID => _owner;
+}
+
+/// A client created before sign-in (`ClientManager.createClient`).
+class _LateClient extends Client {
+  _LateClient() : super('kept late fixture', database: _NoDatabase());
+  String? user;
+  @override
+  String? get userID => user;
 }
 
 class _MemoryStorage implements KeptMessagesStorage {
@@ -136,10 +146,12 @@ void main() {
     Map<String, Object?> content = const {},
     Event? edit,
     DateTime? at,
+    bool live = true,
   }) => RedactionCapture(
     room: room,
     original: original,
     latestEdit: edit,
+    live: live,
     redaction: Event(
       room: room,
       eventId: '\$r${sequence++}',
@@ -155,36 +167,71 @@ void main() {
       original..setRedactionEvent(by.redaction);
 
   group('what is kept', () {
-    test('off by default: nothing is kept, stored or announced', () async {
-      expect(AppSettings.keepDeletedMessages.value, isFalse);
-      expect(KeepDeletedOptions.fromSettings().enabled, isFalse);
-      options = KeepDeletedOptions.off;
-      var announced = 0;
-      kept.attach(client, onKept: (_, _) => announced++);
-      expect(client.onBeforeRedaction, isNull);
-      final original = message();
-      await kept.capture(capture(original));
-      expect(storage.writes, 0);
-      expect(announced, 0);
-      expect(kept.lookUp(redacted(original, capture(original))), isNull);
-    });
+    test(
+      'on by default (J 12-13); off keeps, stores, announces nothing',
+      () async {
+        expect(AppSettings.keepDeletedMessages.value, isTrue);
+        final defaults = KeepDeletedOptions.fromSettings();
+        expect(defaults.enabled, isTrue);
+        expect(defaults.byOthers, isTrue);
+        expect(defaults.own, isTrue);
+        expect(defaults.disappearing, isFalse);
+        options = KeepDeletedOptions.off;
+        var announced = 0;
+        kept.attach(client, onKept: (_, _) => announced++);
+        expect(client.onBeforeRedaction, isNull);
+        final original = message();
+        await kept.capture(capture(original));
+        expect(storage.writes, 0);
+        expect(announced, 0);
+        expect(kept.lookUp(redacted(original, capture(original))), isNull);
+      },
+    );
 
     test('another person\'s deletion: kept once, announced once', () async {
       var announced = 0;
       kept.attach(client, onKept: (_, k) => announced++);
       expect(client.onBeforeRedaction, isNotNull);
       final original = message(body: 'call me later');
-      final by = capture(original, at: DateTime.utc(2026, 10, 31, 11, 45));
+      final by = capture(original, at: DateTime.utc(2026, 10, 31, 11, 58));
       await kept.capture(by);
       await kept.capture(by);
       expect(storage.writes, 1);
       expect(announced, 1);
       final copy = kept.lookUp(redacted(original, by))!;
       expect(copy.content['body'], 'call me later');
-      expect(copy.deletedAt, DateTime.utc(2026, 10, 31, 11, 45));
+      expect(copy.deletedAt, DateTime.utc(2026, 10, 31, 11, 58));
       expect(copy.deletedBy, _anna);
       expect(copy.kind, DeletedKind.other);
       expect(personalPreviewLabel(original), isNot(contains('call me')));
+    });
+
+    test('old or paged deletions are kept but never announced', () async {
+      var announced = 0;
+      kept.attach(client, onKept: (_, _) => announced++);
+      // A catch-up after hours offline: live, but long ago.
+      final stale = message(body: 'from last night');
+      await kept.capture(
+        capture(stale, at: now.subtract(const Duration(hours: 8))),
+      );
+      // A sync gap paged later or a redacted copy: recent, but not live.
+      final paged = message(body: 'found on a history page');
+      await kept.capture(
+        capture(
+          paged,
+          at: now.subtract(const Duration(minutes: 1)),
+          live: false,
+        ),
+      );
+      expect(storage.writes, 2);
+      expect(kept.countFor(client), 2);
+      expect(announced, 0);
+      // Just now, from the forward sync: announced.
+      final fresh = message(body: 'just now');
+      await kept.capture(
+        capture(fresh, at: now.subtract(KeptMessages.alertMaxAge)),
+      );
+      expect(announced, 1);
     });
 
     test('own deletions only with their own switch, never announced', () async {
@@ -265,6 +312,35 @@ void main() {
       final quiet = capture(message(sender: _owner), redactor: _owner);
       MessageDeletions.markQuiet(room, quiet.redaction.eventId);
       expect(kept.keepable(quiet, all), isNull);
+    });
+
+    test('the private journal room never', () {
+      room.setState(
+        Event(
+          room: room,
+          type: personalRoomMarker,
+          stateKey: '',
+          content: {'schema': personalSchemaVersion},
+          eventId: r'$journal',
+          senderId: _owner,
+          originServerTs: DateTime.utc(2026),
+        ),
+      );
+      const all = KeepDeletedOptions(
+        enabled: true,
+        own: true,
+        disappearing: true,
+      );
+      expect(kept.keepable(capture(message()), all), isNull);
+    });
+
+    test('incognito changes nothing: keeping sends nothing', () async {
+      final previous = AppSettings.personalIncognito.value;
+      addTearDown(() => AppSettings.personalIncognito.setItem(previous));
+      for (final incognito in [true, false]) {
+        await AppSettings.personalIncognito.setItem(incognito);
+        expect(kept.keepable(capture(message()), options), isNotNull);
+      }
     });
 
     test('the newest edit is what was last seen', () {
@@ -424,6 +500,114 @@ void main() {
       expect(kept.countFor(client), 1);
     });
 
+    test('a copy taken while the store was closed is written later', () async {
+      var failing = true;
+      final closed = _FlakyStorage(storage, () => failing, writes: true);
+      kept = KeptMessages(storageFor: (_) => closed, optionsFor: () => options);
+      kept.attach(client);
+      final original = message(body: 'kept across restarts');
+      final by = capture(original);
+      await kept.capture(by);
+      expect(kept.lookUp(redacted(original, by)), isNotNull);
+      expect(storage.records, isEmpty);
+      // The store opens: the next load writes what only lived in memory.
+      failing = false;
+      kept.load(client);
+      await kept.debugReady(client);
+      final key = '${room.id}|${original.eventId}';
+      expect(storage.records.keys, [key]);
+      expect(
+        storage.records[key]!['content'],
+        containsPair('body', 'kept across restarts'),
+      );
+    });
+
+    test(
+      'attached before sign-in, it keeps once the account is known',
+      () async {
+        final fresh = _LateClient();
+        final freshRoom = Room(id: '!late:example.invalid', client: fresh)
+          ..membership = Membership.join;
+        fresh.rooms.add(freshRoom);
+        kept.attach(fresh);
+        expect(fresh.onBeforeRedaction, isNotNull);
+        fresh.user = _owner;
+        final original = Event(
+          room: freshRoom,
+          eventId: r'$late',
+          senderId: _anna,
+          type: EventTypes.Message,
+          originServerTs: DateTime.utc(2026, 10, 31, 11),
+          content: {'msgtype': 'm.text', 'body': 'early bird'},
+        );
+        await fresh.onBeforeRedaction!(
+          RedactionCapture(
+            room: freshRoom,
+            original: original,
+            redaction: Event(
+              room: freshRoom,
+              eventId: r'$lateRedaction',
+              senderId: _anna,
+              type: EventTypes.Redaction,
+              originServerTs: DateTime.utc(2026, 10, 31, 12),
+              content: {'redacts': r'$late'},
+              redacts: r'$late',
+            ),
+          ),
+        );
+        expect(kept.countFor(fresh), 1);
+        expect(storage.records, hasLength(1));
+        // A second attach (the GUI's, with the alert) keeps one of each.
+        var announced = 0;
+        kept.attach(fresh, onKept: (_, _) => announced++);
+        expect(kept.countFor(fresh), 1);
+        kept.debugReset(fresh);
+      },
+    );
+
+    test('leaving a chat deletes its kept messages', () async {
+      kept.attach(client);
+      final other = Room(id: '!other:example.invalid', client: client)
+        ..membership = Membership.join;
+      client.rooms.add(other);
+      await kept.capture(capture(message()));
+      await kept.capture(capture(message()));
+      final elsewhere = Event(
+        room: other,
+        eventId: r'$elsewhere',
+        senderId: _anna,
+        type: EventTypes.Message,
+        originServerTs: DateTime.utc(2026, 10, 31, 11),
+        content: {'msgtype': 'm.text', 'body': 'stays'},
+      );
+      await kept.capture(
+        RedactionCapture(
+          room: other,
+          original: elsewhere,
+          redaction: Event(
+            room: other,
+            eventId: r'$elsewhereRedaction',
+            senderId: _anna,
+            type: EventTypes.Redaction,
+            originServerTs: DateTime.utc(2026, 10, 31, 12),
+            content: {'redacts': r'$elsewhere'},
+            redacts: r'$elsewhere',
+          ),
+        ),
+      );
+      expect(kept.countFor(client), 3);
+      client.onSync.add(
+        SyncUpdate(
+          nextBatch: 'left',
+          rooms: RoomsUpdate(leave: {room.id: LeftRoomUpdate()}),
+        ),
+      );
+      await pumpEventQueue();
+      expect(kept.countFor(client), 1);
+      expect(storage.records.keys, ['${other.id}|\$elsewhere']);
+      kept.debugReset(client);
+    });
+
     test('"Clear kept messages" deletes everything of the account', () async {
       kept.attach(client);
       await kept.capture(capture(message()));
@@ -558,29 +742,28 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      expect(AppSettings.keepDeletedMessages.value, isTrue);
       expect(AppSettings.keepDeletedByOthers.value, isTrue);
-      expect(AppSettings.keepDeletedOwn.value, isFalse);
+      expect(AppSettings.keepDeletedOwn.value, isTrue);
       expect(AppSettings.keepDeletedDisappearing.value, isFalse);
       final master = find.byKey(const Key('settings_keep_deleted'));
       await tester.ensureVisible(master);
       expect(find.text('Keep deleted messages'), findsOneWidget);
       expect(find.textContaining('reached this device'), findsOneWidget);
       expect(find.text('Nothing is kept on this device'), findsOneWidget);
-      await tester.tap(master);
-      await tester.pumpAndSettle();
-      expect(AppSettings.keepDeletedMessages.value, isTrue);
-      for (final (key, setting) in [
-        ('settings_keep_deleted_own', AppSettings.keepDeletedOwn),
+      for (final (key, setting, value) in [
+        ('settings_keep_deleted_own', AppSettings.keepDeletedOwn, false),
         (
           'settings_keep_deleted_disappearing',
           AppSettings.keepDeletedDisappearing,
+          true,
         ),
       ]) {
         final row = find.byKey(Key(key));
         await tester.ensureVisible(row);
         await tester.tap(row);
         await tester.pumpAndSettle();
-        expect(setting.value, isTrue);
+        expect(setting.value, value);
       }
       final others = find.byWidgetPredicate(
         (w) =>
@@ -597,9 +780,12 @@ void main() {
 }
 
 class _FlakyStorage implements KeptMessagesStorage {
-  _FlakyStorage(this.inner, this.failing);
+  _FlakyStorage(this.inner, this.failing, {this.writes = false});
   final KeptMessagesStorage inner;
   final bool Function() failing;
+
+  /// Writes fail too while [failing] (the store is not open at all).
+  final bool writes;
   @override
   Future<Map<String, Map<String, dynamic>>> readAll() async {
     if (failing()) throw StateError('Encrypted storage is not open');
@@ -607,8 +793,11 @@ class _FlakyStorage implements KeptMessagesStorage {
   }
 
   @override
-  Future<void> write(String key, Map<String, dynamic> value) =>
-      inner.write(key, value);
+  Future<void> write(String key, Map<String, dynamic> value) async {
+    if (writes && failing()) throw StateError('Encrypted storage is not open');
+    await inner.write(key, value);
+  }
+
   @override
   Future<void> delete(String key) => inner.delete(key);
 }

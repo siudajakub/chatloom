@@ -1402,7 +1402,17 @@ class _MergedChatPageState extends State<_MergedChatView>
         newest[event.room.id] = event;
       }
     }
-    for (final event in newest.values) {
+    for (final seen in newest.values) {
+      // The newest row of a source on its live timeline: the marker goes to
+      // its newest event of any type (a reaction the server counts is no
+      // row), see [sourceReadTarget].
+      final timeline = timelines[seen.room.id];
+      final event = sourceReadTarget(
+        seen,
+        newestRow: _rows.firstWhereOrNull((row) => row.room.id == seen.room.id),
+        loaded: timeline?.events ?? const [],
+        live: timeline != null && timeline.allowNewEvent,
+      );
       final old = viewed[event.room.id];
       if (old == null || event.originServerTs.isAfter(old.originServerTs)) {
         viewed[event.room.id] = event;
@@ -2801,13 +2811,15 @@ class _MergedChatPageState extends State<_MergedChatView>
             replyTo: reply,
             isCurrent: stillCurrent,
           ),
-          preflight: (context, files, caption) => mergedAttachmentPreflight(
-            context,
-            room: room,
-            replyTo: reply,
-            files: files,
-            caption: caption,
-          ),
+          preflight: (context, files, caption, compressTo) =>
+              mergedAttachmentPreflight(
+                context,
+                room: room,
+                replyTo: reply,
+                files: files,
+                caption: caption,
+                compressTo: compressTo,
+              ),
           onAccepted: (id, at) {
             if (!mounted) return;
             _rememberAccepted(

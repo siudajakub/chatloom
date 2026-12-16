@@ -8,6 +8,7 @@ import 'dart:typed_data';
 import 'package:chatloom/personal/media/cancellable_download.dart';
 import 'package:chatloom/personal/media/encrypted_media_cache.dart';
 import 'package:chatloom/personal/media/protected_matrix_database.dart';
+import 'package:chatloom/personal/media/shared_media_alias.dart';
 import 'package:chatloom/personal/media/video_file_cache.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -849,6 +850,177 @@ void main() {
         reason:
             'clear serializes real cache writes; late cleanup must not delete a newer retry',
       );
+    });
+  });
+
+  group('one shared video, several uploads', () {
+    final factory = sqlite.createDatabaseFactoryFfi(noIsolate: true);
+    late sqlite.Database sql;
+    late _ProtectedDatabase database;
+    late _Transport transport;
+    late Client client;
+    const story =
+        'https://www.instagram.com/stories/fixture.user/3100000000000000001/';
+    final shadows = <Uri>[];
+
+    setUp(() async {
+      sql = await factory.openDatabase(
+        '${temp.path}/alias-cache.sqlite',
+        options: sqlite.OpenDatabaseOptions(
+          onConfigure: (db) => db.execute(
+            "PRAGMA key = '${base64UrlEncode(List<int>.filled(32, 7))}'",
+          ),
+        ),
+      );
+      final media = EncryptedMediaCache(sql, now: () => now);
+      await media.initialize();
+      database = _ProtectedDatabase(media);
+      transport = _Transport(_bytes(1024, 0x5a));
+      client = Client(
+        'shared video alias',
+        database: database,
+        httpClient: transport,
+      )..setUserId('@fixture:example.invalid');
+      shadows.clear();
+      // The fixture "decrypts" by the copy's own ciphertext, like the SDK
+      // with the copy's key and hash.
+      SharedMediaCopy.debugShadow = (copy, event) {
+        shadows.add(copy.mxc);
+        return _EncryptedVideo(
+          event.room,
+          ciphertext: (event as _EncryptedVideo).ciphertext,
+          extra: {'file': copy.file, 'external_url': story},
+        );
+      };
+    });
+
+    tearDown(() async {
+      SharedMediaCopy.debugShadow = null;
+      await sql.close();
+    });
+
+    Room room(String id, String network) {
+      final room = Room(id: id, client: client);
+      room.setState(
+        Event(
+          room: room,
+          type: 'm.bridge',
+          stateKey: 'fixture',
+          eventId: '\$bridge',
+          senderId: '@bot:example.invalid',
+          originServerTs: DateTime.utc(2026),
+          content: {
+            'protocol': {'id': network},
+          },
+        ),
+      );
+      return room;
+    }
+
+    _EncryptedVideo reply(Room room, String upload) => _EncryptedVideo(
+      room,
+      ciphertext: transport.body,
+      extra: {
+        'external_url': story,
+        'file': {
+          'url': 'mxc://example.invalid/$upload',
+          'v': 'v2',
+          'iv': 'iv-$upload',
+          'key': {
+            'k': 'k-$upload',
+            'key_ops': ['decrypt'],
+          },
+          'hashes': {'sha256': 'h-$upload'},
+        },
+      },
+    );
+
+    Future<MatrixFile> download(Event event, VideoFileCache cache) =>
+        downloadAttachmentCancellable(
+          event,
+          token: MediaDownloadToken(),
+          videoCache: () async => cache,
+        );
+
+    test('replies from different people download the story once', () async {
+      final cache = await open();
+      final first = await download(
+        reply(room('!anna:example.invalid', 'instagram'), 'a'),
+        cache,
+      );
+      expect(transport.requests, 1);
+      for (final (id, upload) in [
+        ('!ben:example.invalid', 'b'),
+        ('!cleo:example.invalid', 'c'),
+      ]) {
+        final again = await download(
+          reply(room(id, 'instagram'), upload),
+          cache,
+        );
+        expect(again.bytes, first.bytes);
+      }
+      expect(transport.requests, 1, reason: 'one transfer for three replies');
+      expect(shadows, [
+        Uri.parse('mxc://example.invalid/a'),
+        Uri.parse('mxc://example.invalid/a'),
+      ]);
+      expect(
+        names(cache.directory).where((n) => n.endsWith('.enc')),
+        hasLength(1),
+        reason: 'one ciphertext on disk',
+      );
+    });
+
+    test(
+      'an evicted copy is downloaded once more and becomes the copy',
+      () async {
+        final cache = await open();
+        final a = reply(room('!anna:example.invalid', 'instagram'), 'a');
+        await download(a, cache);
+        await cache.remove(
+          VideoFileCache.keyFor(client.userID!, a.attachmentMxcUrl!),
+          reel: true,
+        );
+        await download(
+          reply(room('!ben:example.invalid', 'instagram'), 'b'),
+          cache,
+        );
+        expect(transport.requests, 2);
+        await download(
+          reply(room('!cleo:example.invalid', 'instagram'), 'c'),
+          cache,
+        );
+        expect(transport.requests, 2);
+        expect(shadows, [Uri.parse('mxc://example.invalid/b')]);
+      },
+    );
+
+    test('a different video under the same link is downloaded', () async {
+      final cache = await open();
+      final planted = reply(room('!mallory:example.invalid', 'messenger'), 'm')
+        ..content['info'] = {'mimetype': 'video/mp4', 'size': 4096};
+      await download(planted, cache);
+      // Same network and link, but the real share announces other bytes.
+      await download(
+        reply(room('!ben:example.invalid', 'messenger'), 'b'),
+        cache,
+      );
+      expect(transport.requests, 2);
+      expect(shadows, isEmpty);
+    });
+
+    test('rooms outside Meta bridges never share', () async {
+      final cache = await open();
+      await download(
+        reply(room('!anna:example.invalid', 'instagram'), 'a'),
+        cache,
+      );
+      await download(
+        reply(room('!tg:example.invalid', 'telegram'), 't'),
+        cache,
+      );
+      expect(transport.requests, 2);
+      expect(shadows, isEmpty);
     });
   });
 }

@@ -39,15 +39,17 @@ enum AppSettings<T> {
   hideRedactedEvents<bool>('chat.fluffy.hideRedactedEvents', false),
 
   /// "Keep deleted messages" (J 2026-10-31): a device-local copy of a
-  /// message taken just before a deletion syncs (`KeptMessages`). Off by
-  /// default; the three below only apply while it is on.
-  keepDeletedMessages<bool>('pl.personal.chat.keep_deleted', false),
+  /// message taken just before a deletion syncs (`KeptMessages`). On by
+  /// default since J asked to see every deleted message's content
+  /// (2026-12-13); the three below only apply while it is on.
+  keepDeletedMessages<bool>('pl.personal.chat.keep_deleted', true),
 
   /// Keep messages another person (or a network admin) deleted.
   keepDeletedByOthers<bool>('pl.personal.chat.keep_deleted.others', true),
 
-  /// Keep messages the user deleted (here or in a network's own app).
-  keepDeletedOwn<bool>('pl.personal.chat.keep_deleted.own', false),
+  /// Keep messages the user deleted (here or in a network's own app); on
+  /// by default since 2026-12-13 ("You deleted this" with the content).
+  keepDeletedOwn<bool>('pl.personal.chat.keep_deleted.own', true),
 
   /// Keep view-once and disappearing messages: an explicit opt-in that
   /// overrides the default of never keeping them.

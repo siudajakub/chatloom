@@ -9,6 +9,7 @@ import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/personal/composer_commands.dart';
 import 'package:chatloom/personal/conversation_activity.dart';
 import 'package:chatloom/personal/diagnostics.dart';
+import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/performance_probe.dart';
 import 'package:chatloom/personal/performance_probe_client.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -174,6 +175,11 @@ abstract class ClientManager {
     client.syncPresence = PresenceType.offline;
     PersonalPrivacy.bind(client);
     ConversationActivityReceipts.start(client);
+    // "Keep deleted messages" before the first sync: a cold start's
+    // catch-up and the Android background-fetch process (no GUI, which
+    // attaches the deletion alert later) would otherwise store deletions
+    // without a copy.
+    KeptMessages.instance.attach(client);
     return client;
   }
 

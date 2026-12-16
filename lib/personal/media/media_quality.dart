@@ -101,10 +101,67 @@ abstract final class MediaQuality {
   static const videoHdSkipBitrate = 6500 * 1000;
 }
 
+/// The numbers one send compresses its photos and videos with: a global
+/// [MediaProfile], or a network's preset from `NetworkMediaProfiles`
+/// (`lib/personal/share/network_media_profile.dart`) clamped to what the
+/// chat's bridge declares.
+///
+/// The photo JPEG quality follows the long side ([MediaProfile.ofPhotoMaxSide]):
+/// the SDK hands the resizer only that number, and Retry keeps only it.
+abstract interface class MediaPreset {
+  /// A short name for logs and tests (`standard`, `messenger-hd`).
+  String get label;
+  int get photoMaxSide;
+  int get photoJpegQuality;
+  int get videoMaxSide;
+  int get videoBitrate;
+  int get videoSkipBitrate;
+  int get videoMaxFps;
+  int get videoAudioBitrate;
+
+  /// The audio bitrate a re-encode forces; null passes the audio through.
+  int? get videoAudioOverride;
+
+  /// The most one video may weigh on this network (bytes): a larger source
+  /// is re-encoded to fit; null leaves only the server's upload limit.
+  int? get videoMaxBytes;
+
+  /// HD "original": an upright JPEG within [photoMaxSide] goes out with its
+  /// own bytes (metadata stripped), however large per pixel.
+  bool get photoOriginal;
+}
+
+/// The photo target handed to the SDK, which carries one integer (the
+/// "max dimension") to the resizer and stores it for Retry. A network
+/// preset packs its JPEG quality (and the original flag) above the side;
+/// a plain side (< 65536, older sends, other callers) keeps the quality
+/// band of [MediaProfile.ofPhotoMaxSide].
+abstract final class PhotoTarget {
+  static const _shift = 0x10000;
+
+  /// Quality value meaning "keep the original JPEG" ([MediaPreset.photoOriginal]).
+  static const original = 127;
+
+  static int pack(MediaPreset preset) {
+    final band = MediaProfile.ofPhotoMaxSide(
+      preset.photoMaxSide,
+    ).photoJpegQuality;
+    final quality = preset.photoOriginal ? original : preset.photoJpegQuality;
+    if (quality == band) return preset.photoMaxSide;
+    return preset.photoMaxSide + quality.clamp(1, original) * _shift;
+  }
+
+  /// The long side and the JPEG quality (null: by band) of [maxDimension].
+  static (int side, int? quality) unpack(int maxDimension) {
+    if (maxDimension < _shift) return (maxDimension, null);
+    return (maxDimension % _shift, maxDimension ~/ _shift);
+  }
+}
+
 /// How strongly one send compresses its photos and videos. There is no
 /// "uncompressed" profile: the original file is sent as a document through
 /// the attach menu's "File" entry instead.
-enum MediaProfile {
+enum MediaProfile implements MediaPreset {
   /// Smaller photos and 480p video, selected deliberately for this send.
   economy(
     photoMaxSide: MediaQuality.photoEconomyMaxSide,
@@ -140,15 +197,30 @@ enum MediaProfile {
     required this.videoSkipBitrate,
   });
 
+  @override
   final int photoMaxSide;
+  @override
   final int photoJpegQuality;
+  @override
   final int videoMaxSide;
+  @override
   final int videoBitrate;
+  @override
   final int videoSkipBitrate;
 
+  @override
   int get videoMaxFps => MediaQuality.videoMaxFps;
+  @override
   int get videoAudioBitrate =>
       this == economy ? 96000 : MediaQuality.videoAudioBitrate;
+  @override
+  int? get videoAudioOverride => this == economy ? videoAudioBitrate : null;
+  @override
+  int? get videoMaxBytes => null;
+  @override
+  String get label => name;
+  @override
+  bool get photoOriginal => false;
 
   /// The profile a photo send used, from the long side it was given. The
   /// SDK hands the resizer only this number (and the outbox stores only
@@ -212,6 +284,10 @@ class PhotoPlan {
     bool hasAlpha = false,
     bool animated = false,
     int? orientation,
+
+    /// A network preset's JPEG quality ([PhotoTarget.unpack]);
+    /// [PhotoTarget.original] keeps an upright JPEG that needs no shrinking.
+    int? jpegQuality,
   }) {
     final longSide = math.max(width, height);
     final scale = longSide <= maxSide ? 1.0 : maxSide / longSide;
@@ -219,12 +295,14 @@ class PhotoPlan {
     final h = math.max(1, (height * scale).round());
     final shrink = scale < 1;
     final thumbnail = maxSide <= MediaQuality.thumbnailMaxSide;
-    final economy =
-        !thumbnail &&
-        MediaProfile.ofPhotoMaxSide(maxSide) == MediaProfile.economy;
-    final jpegQuality = thumbnail
+    final keepOriginal = !thumbnail && jpegQuality == PhotoTarget.original;
+    final quality = thumbnail
         ? MediaQuality.thumbnailJpegQuality
-        : MediaProfile.ofPhotoMaxSide(maxSide).photoJpegQuality;
+        : keepOriginal
+        ? 90
+        : jpegQuality ?? MediaProfile.ofPhotoMaxSide(maxSide).photoJpegQuality;
+    final economy =
+        !thumbnail && quality <= MediaQuality.photoEconomyJpegQuality;
     if (animated) return PhotoPlan._(PhotoAction.keep, width, height);
     final alpha =
         hasAlpha ||
@@ -244,15 +322,15 @@ class PhotoPlan {
                 (economy ? 0.25 : MediaQuality.efficientBytesPerPixel);
     switch (format) {
       case PhotoFormat.jpeg:
-        if (!shrink && upright && efficient) {
+        if (!shrink && upright && (efficient || keepOriginal)) {
           return PhotoPlan._(PhotoAction.keep, width, height);
         }
-        return PhotoPlan._(PhotoAction.jpeg, w, h, quality: jpegQuality);
+        return PhotoPlan._(PhotoAction.jpeg, w, h, quality: quality);
       case PhotoFormat.webp:
         if (!shrink && efficient) {
           return PhotoPlan._(PhotoAction.keep, width, height);
         }
-        return PhotoPlan._(PhotoAction.jpeg, w, h, quality: jpegQuality);
+        return PhotoPlan._(PhotoAction.jpeg, w, h, quality: quality);
       case PhotoFormat.png:
         if (!shrink &&
             (thumbnail ||
@@ -267,14 +345,14 @@ class PhotoPlan {
           w,
           h,
           quality: thumbnail
-              ? jpegQuality
+              ? quality
               : (economy ? 80 : MediaQuality.screenshotJpegQuality),
           fullChroma: !thumbnail,
         );
       case PhotoFormat.gif:
       case PhotoFormat.heif:
       case PhotoFormat.other:
-        return PhotoPlan._(PhotoAction.jpeg, w, h, quality: jpegQuality);
+        return PhotoPlan._(PhotoAction.jpeg, w, h, quality: quality);
     }
   }
 
@@ -295,8 +373,8 @@ class VideoPlan {
   /// Frame-rate cap (frames above it are dropped).
   int get fps => MediaQuality.videoMaxFps;
 
-  /// The profile this plan was made for.
-  final MediaProfile profile;
+  /// The profile (or network preset) this plan was made for.
+  final MediaPreset profile;
 
   /// Whole megabytes (the plugin's unit): the bitrate solver lands at
   /// about [MediaQuality.videoBitrate] for the clip's duration.
@@ -314,7 +392,9 @@ class VideoPlan {
 
   /// [width] × [height] are the stored frame (`MediaInfo.width/height`,
   /// before [rotation]); [bitrate] in bit/s; [bytes] the file size;
-  /// [profile] the send's quality (720p by default, 1080p for HD).
+  /// [profile] the send's quality (720p by default, 1080p for HD, or a
+  /// network's preset). A source over the preset's
+  /// [MediaPreset.videoMaxBytes] is never kept and the target fits it.
   factory VideoPlan.decide({
     required int? width,
     required int? height,
@@ -323,7 +403,7 @@ class VideoPlan {
     int? bitrate,
     double? frameRate,
     String? mimeType,
-    MediaProfile profile = MediaProfile.standard,
+    MediaPreset profile = MediaProfile.standard,
   }) {
     if (width == null || height == null || width <= 0 || height <= 0) {
       // Nothing to plan with: the compressor's own defaults would guess.
@@ -338,17 +418,29 @@ class VideoPlan {
         mimeType == 'video/mp4' ||
         mimeType == 'video/x-m4v';
     final fpsOk = frameRate == null || frameRate <= MediaQuality.videoSkipFps;
-    if (bytes <= MediaQuality.videoSmallBytes && mp4 && fpsOk) return keep;
+    final cap = profile.videoMaxBytes;
+    final fits = cap == null || bytes <= cap;
+    if (bytes <= MediaQuality.videoSmallBytes && mp4 && fpsOk && fits) {
+      return keep;
+    }
     if (longSide <= profile.videoMaxSide &&
         fpsOk &&
         mp4 &&
+        fits &&
         rate != null &&
         rate <= profile.videoSkipBitrate) {
       return keep;
     }
-    final scale = longSide <= profile.videoMaxSide
-        ? 1.0
-        : profile.videoMaxSide / longSide;
+    // A size cap leaves too little per second for the full resolution:
+    // 720p looks better than a starved 1080p (Telegram's ladder).
+    var maxSide = profile.videoMaxSide;
+    if (cap != null && seconds > 0) {
+      final fitRate = cap * 0.96 * 8 / seconds - profile.videoAudioBitrate;
+      if (fitRate < 1200 * 1000 && maxSide > MediaQuality.videoMaxSide) {
+        maxSide = MediaQuality.videoMaxSide;
+      }
+    }
+    final scale = longSide <= maxSide ? 1.0 : maxSide / longSide;
     int even(double v) => math.max(2, (v / 2).round() * 2);
     final w = even(width * scale);
     final h = even(height * scale);
@@ -359,6 +451,11 @@ class VideoPlan {
     // Never ask for more than the source holds (a very short or lean clip).
     final sourceMb = (bytes / 1e6).ceil();
     if (target > sourceMb) target = math.max(1, sourceMb);
+    // Nor more than the network takes (whole MB, rounded down; the encoder
+    // lands slightly under its target).
+    if (cap != null) {
+      target = math.max(1, math.min(target, (cap * 0.96) ~/ 1000000));
+    }
     return VideoPlan._(
       skip: false,
       width: w,
@@ -371,7 +468,7 @@ class VideoPlan {
   @override
   String toString() => skip
       ? 'VideoPlan(skip)'
-      : 'VideoPlan(${profile.name} ${width}x$height ${fps}fps ${targetSizeMb}MB)';
+      : 'VideoPlan(${profile.label} ${width}x$height ${fps}fps ${targetSizeMb}MB)';
 }
 
 /// The size receivers lay a video out with: the stored frame turned by

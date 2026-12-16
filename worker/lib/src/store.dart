@@ -281,10 +281,11 @@ class WorkerStore {
   /// at most [limit] (oldest ids first): the state `metadata.resync`
   /// publishes again.
   List<({String id, int revision, bool deleted, Object? value})>
-  metadataRowsWithPrefix(String prefix, {int limit = 2000}) => [
+  metadataRowsWithPrefix(String prefix, {int limit = 2000, String? after}) => [
     for (final row in db.select(
-      'SELECT * FROM metadata WHERE substr(id,1,?)=? ORDER BY id LIMIT ?',
-      [prefix.length, prefix, limit],
+      'SELECT * FROM metadata WHERE substr(id,1,?)=? AND id > ? '
+      'ORDER BY id LIMIT ?',
+      [prefix.length, prefix, after ?? '', limit],
     ))
       (
         id: row['id'] as String,

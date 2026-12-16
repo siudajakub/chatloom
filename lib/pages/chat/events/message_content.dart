@@ -210,7 +210,8 @@ class MessageContent extends StatelessWidget {
     final album = this.album;
     if (album != null && album.length > 1) {
       final grid = MediaAlbumGrid(
-        events: album,
+        // An HD replacement (WhatsApp) is an edit of the first photo.
+        events: [for (final item in album) item.getDisplayEvent(timeline)],
         borderRadius: borderRadius,
         timelineFor: (_) => timeline,
       );
@@ -589,9 +590,10 @@ class MessageContent extends StatelessWidget {
   }
 }
 
-/// The placeholder of a deleted message: "Message deleted", "You deleted
-/// this message", "Message disappeared" or "Deleted by {name}" (see
-/// [deletedLabel]), muted and italic after its icon.
+/// The placeholder of a deleted message whose content was not kept: "Anna
+/// deleted this message", "You deleted this message", "Message disappeared",
+/// "Deleted by {name}" or "Message deleted" (see [deletedLabel]), muted and
+/// italic after its icon.
 class RedactionWidget extends StatelessWidget {
   const RedactionWidget({
     super.key,
@@ -619,9 +621,17 @@ class RedactionWidget extends StatelessWidget {
       );
     }
 
-    // Only "Deleted by {name}" needs a name that may not be loaded yet.
+    // "Deleted by {name}" and a group member's "{name} deleted this
+    // message" need a name that may not be loaded yet (a group bubble loads
+    // its sender anyway; a direct chat names its other person at once).
     final redaction = event.redactedBecause;
-    final needsName = deletionOf(event).kind == DeletedKind.byOther;
+    final info = deletionOf(event);
+    final needsName =
+        info.kind == DeletedKind.byOther ||
+        (info.kind == DeletedKind.other &&
+            info.by == null &&
+            redaction?.senderId == event.senderId &&
+            !event.room.isDirectChat);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onInfoTab == null ? null : () => onInfoTab!(event),

@@ -645,8 +645,14 @@ class WorkerEngine {
   /// persons differed between devices). The results name no accepted
   /// command, so every device applies them as foreign state at their
   /// revision, which never overrides newer state or an unsent local edit.
+  ///
+  /// At most [maxResyncRows] rows per command, in prefix order. A cut answer
+  /// says so (`truncated`, plus the id to continue after as `next`); the
+  /// device asks again with `after` and the prefixes from `next` on.
+  /// Devices before wave 17 ignore both fields.
   void _resync(PersonalOperation op) {
     final requested = op.payload['prefixes'];
+    final after = op.payload['after'];
     if (op.entityId != 'resync' ||
         requested is! List ||
         requested.isEmpty ||
@@ -657,16 +663,26 @@ class WorkerEngine {
               prefix.length < 2 ||
               prefix.length > 64 ||
               !prefix.endsWith(':'),
-        )) {
+        ) ||
+        (after != null && (after is! String || after.length > 512))) {
       throw const WorkerFailure('invalid_resync');
     }
+    final prefixes = requested.cast<String>().toSet().toList();
     var count = 0;
-    for (final prefix in requested.cast<String>().toSet()) {
+    String? next;
+    for (var i = 0; i < prefixes.length; i++) {
+      final prefix = prefixes[i];
+      final room = maxResyncRows - count;
+      // One row more than fits tells whether this prefix was cut.
       final rows = store.metadataRowsWithPrefix(
         prefix,
-        limit: maxResyncRows - count,
+        limit: room + 1,
+        after: i == 0 && after is String && after.startsWith(prefix)
+            ? after
+            : null,
       );
-      for (final row in rows) {
+      final taken = rows.length > room ? rows.sublist(0, room) : rows;
+      for (final row in taken) {
         final result = PersonalOperation(
           opId: stableId('result', '${op.opId}:${row.id}'),
           kind: 'metadata.result',
@@ -683,12 +699,18 @@ class WorkerEngine {
         );
         store.enqueue(result.opId, result.toJson());
       }
-      count += rows.length;
-      if (count >= maxResyncRows) break;
+      count += taken.length;
+      if (rows.length > room) {
+        // Every id under a prefix sorts after the prefix itself.
+        next = taken.isEmpty ? prefix : taken.last.id;
+        break;
+      }
     }
     _publish(op, 'metadata.resync.result', {
       'state': 'done',
       'count': count,
+      'truncated': next != null,
+      'next': ?next,
       'revision': 0,
       'acceptedOpId': op.opId,
     });

@@ -168,6 +168,67 @@ void main() {
     },
   );
 
+  testWidgets('a rebuilt copy of an edited photo keeps its download', (
+    tester,
+  ) async {
+    // getDisplayEvent makes a new Event per build for an edited message
+    // (WhatsApp sends the HD version of a photo as an edit).
+    final transport = _StalledMediaTransport();
+    final client = _RemoteClient(transport);
+    final original = _sticker(client, mimetype: 'image/jpeg');
+    Event copy({String? url}) {
+      final json = original.toJson();
+      if (url != null) {
+        json['content'] = {
+          ...json['content'] as Map<String, Object?>,
+          'url': url,
+        };
+      }
+      return Event.fromJson(json, original.room);
+    }
+
+    Widget image(Event event) => MxcImage(event: event, width: 64, height: 64);
+    for (var build = 0; build < 5; build++) {
+      await _pump(tester, image(copy()));
+      await tester.pump();
+    }
+    expect(transport.requests, 1);
+    expect(transport.aborts, 0);
+    // Another file (the HD version arrived) is a new picture.
+    await _pump(tester, image(copy(url: 'mxc://example.invalid/hd')));
+    await tester.pump();
+    expect(transport.aborts, 1);
+    expect(transport.requests, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'a photo from a disappearing chat downloads without a disk copy',
+    (tester) async {
+      final transport = _StalledMediaTransport();
+      final client = _RemoteClient(transport);
+      final json = _sticker(client, mimetype: 'image/jpeg').toJson();
+      json['content'] = {
+        ...json['content'] as Map<String, Object?>,
+        'com.beeper.disappearing_timer': {
+          'type': 'after_send',
+          'timer': 604800000,
+        },
+      };
+      // Storing it would reach an unimplemented fixture method and fail.
+      final room = Room(id: '!timed:example.invalid', client: client);
+      await _pump(
+        tester,
+        MxcImage(event: Event.fromJson(json, room), width: 64, height: 64),
+      );
+      await tester.pump();
+      expect(transport.requests, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'scanner reopen retries once and an old reply cannot remove its flight',
     (tester) async {
@@ -298,6 +359,40 @@ void main() {
       reason: 'late discovery must not start expired transfer',
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a brief server error keeps loading, a lasting one is marked', (
+    tester,
+  ) async {
+    final transport = _StatusMediaTransport(503);
+    await _pump(
+      tester,
+      MxcImage(
+        client: _RemoteClient(transport),
+        uri: Uri.parse('mxc://example.invalid/photo'),
+        width: 64,
+        height: 64,
+      ),
+    );
+    Future<void> settle() async {
+      for (var i = 0; i < 4; i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 1));
+      }
+    }
+
+    await settle();
+    expect(transport.requests, hasLength(1));
+    expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await settle();
+    expect(transport.requests, hasLength(2));
+    expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
+    await tester.pump(const Duration(seconds: 4));
+    await settle();
+    expect(transport.requests, hasLength(3));
+    expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(

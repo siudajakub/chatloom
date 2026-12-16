@@ -26,6 +26,7 @@ import 'package:flutter_linkify/flutter_linkify.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
+import 'package:personal_core/personal_core.dart' show RoundMediaPolicy;
 
 import '../../../utils/matrix_sdk_extensions/event_extension.dart';
 import '../../../widgets/chatloom_app.dart';
@@ -368,6 +369,9 @@ class AudioPlayerState extends State<AudioPlayerWidget>
         cancelled: () => request != matrix.audioRequestGeneration || !mounted,
       );
       matrixFile = await event.downloadAndDecryptAttachment(
+        cacheAttachment: !RoundMediaPolicy.fromContent(
+          event.content,
+        ).disappearing,
         onDownloadProgress: fileSize != null && fileSize > 0
             ? (progress) {
                 final progressPercentage = progress / fileSize;

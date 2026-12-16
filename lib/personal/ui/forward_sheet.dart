@@ -12,6 +12,8 @@ import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/person_location.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
+import 'package:chatloom/personal/share/share_choices.dart';
+import 'package:chatloom/personal/share/share_route.dart';
 import 'package:chatloom/personal/ui/notion_network_filter.dart';
 import 'package:chatloom/personal/ui/notion_network_selector.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -214,8 +216,14 @@ Map<String, Object?> forwardableContent(Map<String, Object?> content) {
   return copy;
 }
 
-/// Why [room] cannot take [items], in the network's words, or null.
+/// Why [room] cannot take [items], in the network's words, or null: a
+/// signed-out network never takes anything, and a bridge may refuse the
+/// kind of message or file.
 String? forwardUnavailableReason(Room room, List<ShareItem> items) {
+  final signedOut = signedOutReason(room);
+  if (signedOut != null) return signedOut;
+  final files = shareUnavailableReason(room, items);
+  if (files != null) return files;
   for (final item in items) {
     if (item is! ContentShareItem) continue;
     final content = item.value;
@@ -254,11 +262,24 @@ String? forwardUnavailableReason(Room room, List<ShareItem> items) {
   return null;
 }
 
+/// A share target picked in the share sheet: the chat (for a merged person,
+/// the network) and the HD choice for its photos and videos.
+class ShareSelection {
+  final ForwardTarget target;
+  final Room room;
+  final bool hd;
+  const ShareSelection(this.target, this.room, {this.hd = false});
+
+  @override
+  String toString() => 'ShareSelection(hd: $hd)';
+}
+
 /// Forward or share [items] (Telegram's share sheet): the inbox's chats,
 /// recents first, search, several recipients, sent in place with progress
 /// per chat, a short confirmation, and the user stays where they are.
 /// Files (from another app) need the send dialog of the chosen chat: then
-/// one chat is picked and opened with them.
+/// one chat is picked, with its network (a merged person) and HD, and
+/// opened with them.
 Future<void> showForwardSheet(
   BuildContext context, {
   required List<ShareItem> items,
@@ -268,26 +289,47 @@ Future<void> showForwardSheet(
   final personal = PersonalClient.of(client);
   final files = items.any((item) => item is FileShareItem);
   final router = GoRouter.of(context);
-  final chosen = await showNotionSheet<ForwardTarget>(
+  final chosen = await showNotionSheet<Object>(
     context: context,
     title: title ?? (files ? 'Share' : 'Forward'),
     builder: (context) => ForwardSheet(
       personal: personal,
       multiple: !files,
+      chooseRoute: files,
+      offerHd: items.any(_isPhotoOrVideo),
       unavailableReason: (room) => forwardUnavailableReason(room, items),
       send: files ? null : (context, room) => _sendItems(context, room, items),
-      actionLabel: files ? 'Open chat' : null,
+      actionLabel: files ? 'Next' : null,
     ),
   );
-  if (chosen == null) return;
-  final room = chosen.rooms.first;
-  final group = chosen.group;
+  if (chosen is! ShareSelection) return;
+  final room = chosen.room;
+  final group = chosen.target.group;
+  unawaited(
+    ShareChoices.of(personal).remember(
+      chosen.target.entityId,
+      ShareChoice(
+        roomId: group == null ? null : room.id,
+        hd: chosen.hd,
+        at: DateTime.now(),
+      ),
+    ),
+  );
   router.go(
     group == null
         ? '/rooms/${room.id}'
         : personSourceChatLocation(group.id, room.id),
-    extra: items,
+    extra: [
+      ...items,
+      ShareQualityItem(hd: chosen.hd),
+    ],
   );
+}
+
+bool _isPhotoOrVideo(ShareItem item) {
+  if (item is! FileShareItem) return false;
+  final feature = shareFeatureOf(shareMimeOf(item));
+  return feature == BridgeFeature.image || feature == BridgeFeature.video;
 }
 
 /// Per room and item, the transaction of the last attempt: Try again sends
@@ -345,10 +387,18 @@ enum _RowState { idle, sending, sent, failed }
 
 /// The picker itself (data + callbacks): [send] forwards to one room and
 /// returns an error sentence or null; without it the sheet returns the
-/// chosen target ([multiple] must be false then).
+/// chosen target ([multiple] must be false then), or with [chooseRoute] a
+/// [ShareSelection].
 class ForwardSheet extends StatefulWidget {
   final PersonalClient personal;
   final bool multiple;
+
+  /// Share mode: a picked chat shows its networks (a merged person; only
+  /// those that can deliver are selectable, the last one used preselected)
+  /// and, with [offerHd], the HD toggle (remembered per chat); Next
+  /// returns a [ShareSelection].
+  final bool chooseRoute;
+  final bool offerHd;
   final Future<String?> Function(BuildContext context, Room room)? send;
   final String? Function(Room room)? unavailableReason;
   final bool Function(Room room)? accepts;
@@ -361,6 +411,8 @@ class ForwardSheet extends StatefulWidget {
     super.key,
     required this.personal,
     this.multiple = true,
+    this.chooseRoute = false,
+    this.offerHd = false,
     this.send,
     this.unavailableReason,
     this.accepts,
@@ -384,8 +436,12 @@ class _ForwardSheetState extends State<ForwardSheet> {
   final _selected = <String>[];
   final _states = <String, _RowState>{};
   final _errors = <String, String>{};
-  final _reasons = <String, String?>{};
-  final _rooms = <String, Room?>{};
+  final _plans = <String, ShareRoutePlan>{};
+
+  /// Share mode: the network picked for a target (else its preselection).
+  final _routes = <String, Room>{};
+  late final ShareChoices _choices = ShareChoices.of(widget.personal);
+  bool? _hd;
   String _query = '';
   bool _busy = false;
 
@@ -393,6 +449,13 @@ class _ForwardSheetState extends State<ForwardSheet> {
   void initState() {
     super.initState();
     unawaited(_loadNames());
+    if (widget.chooseRoute) {
+      unawaited(
+        _choices.load().then((_) {
+          if (mounted) setState(_plans.clear);
+        }),
+      );
+    }
   }
 
   /// A chat without its own name is named after its members, which the SDK
@@ -422,6 +485,7 @@ class _ForwardSheetState extends State<ForwardSheet> {
     }
     setState(() {
       _targets = forwardTargets(widget.personal, accepts: widget.accepts);
+      _plans.clear();
     });
   }
 
@@ -431,23 +495,43 @@ class _ForwardSheetState extends State<ForwardSheet> {
     super.dispose();
   }
 
-  /// The room [target] sends through: the first that takes the message.
-  Room? _roomFor(ForwardTarget target) {
-    if (_rooms.containsKey(target.entityId)) return _rooms[target.entityId];
-    final check = widget.unavailableReason;
-    Room? room;
-    String? reason;
-    for (final candidate in target.rooms) {
-      final why = check?.call(candidate);
-      if (why == null) {
-        room = candidate;
-        reason = null;
-        break;
-      }
-      reason ??= why;
-    }
-    _reasons[target.entityId] = room == null ? reason : null;
-    return _rooms[target.entityId] = room;
+  /// Which of [target]'s chats can take the message, best first; the last
+  /// network shared to is preselected in share mode.
+  ShareRoutePlan _plan(ForwardTarget target) =>
+      _plans[target.entityId] ??= planShareRoute(
+        target.rooms,
+        blockedReason: (room) => widget.unavailableReason?.call(room),
+        warning: widget.chooseRoute ? networkWarning : null,
+        lastRoomId: widget.chooseRoute
+            ? _choices.cached(target.entityId)?.roomId
+            : null,
+      );
+
+  /// The room [target] sends through: the picked network, else the first
+  /// chat that takes the message; null when none can.
+  Room? _roomFor(ForwardTarget target) =>
+      _routes[target.entityId] ?? _plan(target).preselected?.room;
+
+  String? _reasonFor(ForwardTarget target) => _plan(target).blockedReason;
+
+  ForwardTarget? get _picked => widget.chooseRoute
+      ? _targets.where((t) => _selected.contains(t.entityId)).firstOrNull
+      : null;
+
+  bool get _hdOn {
+    final picked = _picked;
+    return _hd ??
+        (picked != null && (_choices.cached(picked.entityId)?.hd ?? false));
+  }
+
+  /// Share mode: Next.
+  void _confirm() {
+    final target = _picked;
+    final room = target == null ? null : _roomFor(target);
+    if (target == null || room == null) return;
+    Navigator.of(
+      context,
+    ).pop(ShareSelection(target, room, hd: widget.offerHd && _hdOn));
   }
 
   List<ForwardTarget> get _visible => _query.trim().isEmpty
@@ -458,8 +542,23 @@ class _ForwardSheetState extends State<ForwardSheet> {
     if (_busy) return;
     final state = _states[target.entityId];
     if (state == _RowState.sent || state == _RowState.sending) return;
-    if (_roomFor(target) == null) return;
+    final room = _roomFor(target);
+    if (room == null) return;
     if (!widget.multiple) {
+      if (widget.chooseRoute) {
+        // Nothing to choose: straight on, as before.
+        if (!widget.offerHd && !_plan(target).hasChoice) {
+          Navigator.of(context).pop(ShareSelection(target, room));
+          return;
+        }
+        setState(() {
+          _selected
+            ..clear()
+            ..add(target.entityId);
+          _hd = null;
+        });
+        return;
+      }
       if (widget.send == null) {
         Navigator.of(context).pop(target);
         return;
@@ -505,7 +604,7 @@ class _ForwardSheetState extends State<ForwardSheet> {
       final room = _roomFor(target);
       String? error;
       if (room == null) {
-        error = _reasons[target.entityId] ?? 'This chat cannot take it.';
+        error = _reasonFor(target) ?? 'This chat cannot take it.';
       } else {
         // A dismissed sheet stops before the next chat (its trust
         // question needs the sheet); sends already started finish.
@@ -560,6 +659,7 @@ class _ForwardSheetState extends State<ForwardSheet> {
     );
     final visible = _visible;
     final showButton = widget.multiple && widget.send != null;
+    final picked = _picked;
     return Padding(
       padding: EdgeInsets.only(bottom: media.viewInsets.bottom),
       child: SizedBox(
@@ -598,12 +698,12 @@ class _ForwardSheetState extends State<ForwardSheet> {
                         return _TargetRow(
                           key: ValueKey(target.entityId),
                           target: target,
-                          multiple: widget.multiple,
+                          multiple: widget.multiple || widget.chooseRoute,
                           selected: _selected.contains(target.entityId),
                           state: _states[target.entityId] ?? _RowState.idle,
                           error: _errors[target.entityId],
                           unavailable: room == null
-                              ? _reasons[target.entityId] ??
+                              ? _reasonFor(target) ??
                                     'This chat cannot take it.'
                               : null,
                           avatar: personalConversationAvatar(
@@ -621,6 +721,33 @@ class _ForwardSheetState extends State<ForwardSheet> {
                       },
                     ),
             ),
+            if (widget.chooseRoute) ...[
+              NotionSizeReveal(
+                visible: picked != null,
+                child: picked == null
+                    ? const SizedBox.shrink()
+                    : ShareRoutePanel(
+                        key: ValueKey(('share-route', picked.entityId)),
+                        plan: _plan(picked),
+                        room: _roomFor(picked),
+                        offerHd: widget.offerHd,
+                        hd: _hdOn,
+                        onRoom: (room) =>
+                            setState(() => _routes[picked.entityId] = room),
+                        onHd: (value) => setState(() => _hd = value),
+                      ),
+              ),
+              const SizedBox(height: NotionSpace.sm),
+              NotionButton.primary(
+                key: const ValueKey('share-next'),
+                label: widget.actionLabel ?? 'Next',
+                icon: Icons.arrow_forward_rounded,
+                expand: true,
+                onPressed: picked == null || _roomFor(picked) == null
+                    ? null
+                    : _confirm,
+              ),
+            ],
             if (showButton) ...[
               const SizedBox(height: NotionSpace.sm),
               NotionButton.primary(
@@ -635,6 +762,75 @@ class _ForwardSheetState extends State<ForwardSheet> {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Share mode, under the list: the picked chat's networks (a merged
+/// person) and the HD toggle.
+class ShareRoutePanel extends StatelessWidget {
+  final ShareRoutePlan plan;
+  final Room? room;
+  final bool offerHd;
+  final bool hd;
+  final ValueChanged<Room> onRoom;
+  final ValueChanged<bool> onHd;
+
+  const ShareRoutePanel({
+    super.key,
+    required this.plan,
+    required this.room,
+    required this.offerHd,
+    required this.hd,
+    required this.onRoom,
+    required this.onHd,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final options = plan.options;
+    final labels = [for (final option in options) option.label];
+    final label = options
+        .where((o) => o.room.id == room?.id)
+        .firstOrNull
+        ?.label;
+    final network = label == null || label == 'Other' ? null : label;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (options.length > 1) ...[
+          const NotionSectionHeader(
+            title: 'Send via',
+            padding: EdgeInsets.only(
+              top: NotionSpace.sm,
+              bottom: NotionSpace.xxs,
+            ),
+          ),
+          for (final option in options)
+            NotionChoiceRow(
+              key: ValueKey(('share-network', option.room.id)),
+              // Two chats on one network (two accounts) by their names.
+              title: labels.where((l) => l == option.label).length > 1
+                  ? '${option.label} · ${option.room.getLocalizedDisplayname()}'
+                  : option.label,
+              subtitle: option.blocked ?? option.warning,
+              selected: option.room.id == room?.id,
+              onTap: option.deliverable ? () => onRoom(option.room) : null,
+            ),
+        ],
+        if (offerHd)
+          NotionListRow(
+            key: const ValueKey('share-hd'),
+            leading: Icon(hd ? Icons.hd_rounded : Icons.hd_outlined),
+            title: 'HD',
+            subtitle: hd
+                ? 'Best quality ${network ?? 'the network'} keeps · larger files'
+                : 'Compressed for ${network ?? 'the network'} · smaller files',
+            trailing: Switch.adaptive(value: hd, onChanged: onHd),
+            onTap: () => onHd(!hd),
+          ),
+      ],
     );
   }
 }

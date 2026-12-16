@@ -296,7 +296,11 @@ class _InlineLoopVideoState extends State<InlineLoopVideo>
   Future<VideoPlayerController> _createPlayer(int generation) async {
     final custom = InlineLoopVideo.debugCreatePlayer;
     if (custom != null) return custom(widget.event);
-    final file = await widget.event.downloadAndDecryptAttachment();
+    final file = await widget.event.downloadAndDecryptAttachment(
+      cacheAttachment: !RoundMediaPolicy.fromContent(
+        widget.event.content,
+      ).disappearing,
+    );
     if (generation != _generation) throw StateError('superseded');
     final options = VideoPlayerOptions(mixWithOthers: true);
     if (kIsWeb) {

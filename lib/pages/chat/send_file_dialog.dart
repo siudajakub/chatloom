@@ -20,6 +20,7 @@ import 'package:chatloom/personal/media/media_access.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
 import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/media/photo_encoder.dart';
+import 'package:chatloom/personal/share/network_media_profile.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/matrix_file_extension.dart';
 import 'package:chatloom/utils/other_party_can_receive.dart';
@@ -65,18 +66,25 @@ class FrozenAttachmentContext {
   }
 }
 
+/// Checks the selection against the destination before anything is shown
+/// in the chat. [compressTo] is the preset photos and videos are compressed
+/// with on the way (null: sent as files, unchanged), so limits are checked
+/// against what is actually sent.
+typedef AttachmentPreflight =
+    Future<bool> Function(
+      BuildContext context,
+      List<XFile> files,
+      String caption,
+      MediaPreset? compressTo,
+    );
+
 /// Where a send preview's attachments go: the room with the reply, guard,
 /// destination checks and accepted-event callback that belong to it.
 class AttachmentDestination {
   final Room room;
   final Event? replyTo;
   final FrozenAttachmentContext? composeContext;
-  final Future<bool> Function(
-    BuildContext context,
-    List<XFile> files,
-    String caption,
-  )?
-  preflight;
+  final AttachmentPreflight? preflight;
   final void Function(String eventId, DateTime acceptedAt)? onAccepted;
 
   const AttachmentDestination({
@@ -211,6 +219,10 @@ class SendFileDialog extends StatefulWidget {
   final String initialCaption;
   final FrozenAttachmentContext? composeContext;
 
+  /// The HD toggle's state when the preview opens (the share sheet's
+  /// choice); off otherwise.
+  final bool initialHd;
+
   /// The attach menu's "File" entry (Telegram's "Send as file", MD-02):
   /// photos and videos go out as documents with their original bytes,
   /// unchanged. Every other entry (gallery, camera, paste, drag and drop,
@@ -222,12 +234,7 @@ class SendFileDialog extends StatefulWidget {
   /// source. Throw [PersonalCapabilityUnavailable] to keep the dialog open
   /// with that reason; return false to stay open silently (the user backed
   /// out of a follow-up question).
-  final Future<bool> Function(
-    BuildContext context,
-    List<XFile> files,
-    String caption,
-  )?
-  preflight;
+  final AttachmentPreflight? preflight;
 
   /// Each attachment's accepted event ID (a merged chat keeps the newest
   /// outgoing message as its routing anchor).
@@ -246,6 +253,7 @@ class SendFileDialog extends StatefulWidget {
     this.replyTo,
     this.initialCaption = '',
     this.composeContext,
+    this.initialHd = false,
     this.sendAsFiles = false,
     this.preflight,
     this.onAccepted,
@@ -291,8 +299,9 @@ class _Item {
 }
 
 class SendFileDialogState extends State<SendFileDialog> {
-  /// The "HD" chip: this send only, off every time the preview opens.
-  bool hd = false;
+  /// The "HD" chip: this send only, off when the preview opens (unless the
+  /// share sheet turned it on).
+  late bool hd = widget.initialHd;
   bool economy = false;
 
   MediaProfile get _profile => hd
@@ -300,6 +309,10 @@ class SendFileDialogState extends State<SendFileDialog> {
       : economy
       ? MediaProfile.economy
       : MediaProfile.standard;
+
+  /// [_profile] for the destination's network, within what its bridge
+  /// declares (`NetworkMediaProfiles`).
+  MediaPreset get _preset => NetworkMediaProfiles.presetFor(_to.room, _profile);
   bool _sending = false;
   int _accepted = 0;
   String? _problem;
@@ -583,15 +596,21 @@ class SendFileDialogState extends State<SendFileDialog> {
       final preflight = _to.preflight;
       if (preflight != null) {
         final files = _files.skip(_accepted).toList();
-        if (!await preflight(context, files, label) || !mounted) return;
+        final compressTo = widget.sendAsFiles ? null : _preset;
+        if (!await preflight(context, files, label, compressTo) || !mounted) {
+          return;
+        }
         _to.composeContext?.validate();
       }
       final proceed = await showTrustUserInRoomDialog(context, _to.room);
       if (!mounted || !proceed) return;
       _to.composeContext?.validate();
-      if (!_to.room.otherPartyCanReceiveMessages) {
-        throw OtherPartyCanNotReceiveMessages();
-      }
+      // After the member list and device keys are loaded: a chat opened by a
+      // share right after start would otherwise read "nobody".
+      final reachable = await _to.room.confirmOtherPartyCanReceive();
+      if (!mounted) return;
+      _to.composeContext?.validate();
+      if (!reachable) throw OtherPartyCanNotReceiveMessages();
       // Cached by the SDK (days); a network fetch only on first use.
       final clientConfig = await _to.room.client.getConfig();
       if (!mounted) return;
@@ -637,7 +656,7 @@ class SendFileDialogState extends State<SendFileDialog> {
           );
           final job = VideoPrepareJob();
           final shrink = size > minSizeToCompress;
-          final profile = _profile;
+          final profile = _preset;
           // An edited video's render lives until its bytes were read; a
           // failed preparation keeps it for Retry (the next start sweeps it).
           // Handed over to the send once its ticket exists (below).
@@ -697,12 +716,15 @@ class SendFileDialogState extends State<SendFileDialog> {
           file,
           txid: _transactionIds[i],
           inReplyTo: _to.replyTo,
-          // The long side also selects the JPEG quality (Economy q72,
-          // standard q80, HD q85) and
-          // is stored with the bubble, so Retry keeps the same profile.
+          // The long side with the network's JPEG quality packed above it
+          // (PhotoTarget; plain sides keep Economy q72, standard q80, HD
+          // q85); stored with the bubble, so Retry keeps the same preset.
           shrinkImageMaxDimension:
               !widget.sendAsFiles && file is MatrixImageFile
-              ? _profile.photoMaxSide
+              ? (PlatformInfos.supportsCustomImageResizer
+                    ? PhotoTarget.pack(_preset)
+                    // The SDK's own resizer reads a plain side only.
+                    : _preset.photoMaxSide)
               : null,
           extraContent: extra.isEmpty ? null : extra,
           threadRootEventId: widget.threadRootEventId,

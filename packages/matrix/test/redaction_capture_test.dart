@@ -96,6 +96,7 @@ void main() {
           expect(capture.original.body, 'original text');
           expect(capture.redaction.eventId, r'$redaction');
           expect(capture.latestEdit, isNull);
+          expect(capture.live, isTrue);
           // Nothing has applied the redaction yet.
           final stored = await client.database.getEventById(r'$secret', room);
           expect(stored!.redacted, isFalse);
@@ -137,6 +138,105 @@ void main() {
         containsPair('body', 'third'),
       );
     });
+
+    test('a redaction on a history page is captured too', () async {
+      await sync('one', [message(r'$paged', 'paged text')]);
+      final room = client.getRoomById(roomId)!;
+      final seen = <String>[];
+      client.onBeforeRedaction = (capture) async {
+        expect(capture.original.body, 'paged text');
+        expect(capture.live, isFalse);
+        seen.add(capture.redaction.eventId);
+      };
+      // A gap the sync skipped, paged later (Room.requestHistory).
+      await client.handleSync(
+        SyncUpdate(
+          nextBatch: '',
+          rooms: RoomsUpdate(
+            join: {
+              roomId: JoinedRoomUpdate(
+                timeline: TimelineUpdate(
+                  events: [redaction(r'$gap', r'$paged')],
+                ),
+              ),
+            },
+          ),
+        ),
+        direction: Direction.b,
+      );
+      expect(seen, [r'$gap']);
+      expect(
+        (await client.database.getEventById(r'$paged', room))!.redacted,
+        isTrue,
+      );
+    });
+
+    MatrixEvent serverRedacted(String id, {String by = alice}) => MatrixEvent(
+      type: EventTypes.Message,
+      content: {},
+      senderId: alice,
+      eventId: id,
+      originServerTs: DateTime.fromMillisecondsSinceEpoch(1000),
+      unsigned: {
+        'redacted_because': {
+          'type': EventTypes.Redaction,
+          'event_id': r'$because',
+          'sender': by,
+          'origin_server_ts': 4000,
+          'redacts': id,
+          'content': {'redacts': id},
+        },
+      },
+    );
+
+    test(
+      'a redacted server copy of an intact stored message is captured',
+      () async {
+        await sync('one', [message(r'$kept', 'stored text')]);
+        final room = client.getRoomById(roomId)!;
+        RedactionCapture? captured;
+        client.onBeforeRedaction = (capture) async {
+          // Still intact when the hook runs.
+          final stored = await client.database.getEventById(r'$kept', room);
+          expect(stored!.body, 'stored text');
+          captured = capture;
+        };
+        await client.handleSync(
+          SyncUpdate(
+            nextBatch: '',
+            rooms: RoomsUpdate(
+              join: {
+                roomId: JoinedRoomUpdate(
+                  timeline: TimelineUpdate(
+                    events: [serverRedacted(r'$kept', by: '@bob:example.com')],
+                  ),
+                ),
+              },
+            ),
+          ),
+          direction: Direction.b,
+        );
+        expect(captured, isNotNull);
+        expect(captured!.live, isFalse);
+        expect(captured!.original.body, 'stored text');
+        expect(captured!.redaction.eventId, r'$because');
+        expect(captured!.redaction.senderId, '@bob:example.com');
+        expect(
+          captured!.redaction.originServerTs,
+          DateTime.fromMillisecondsSinceEpoch(4000),
+        );
+        // The server copy then replaces it as upstream.
+        expect(
+          (await client.database.getEventById(r'$kept', room))!.redacted,
+          isTrue,
+        );
+        // Once redacted, a copy arriving again is not handed over.
+        var calls = 0;
+        client.onBeforeRedaction = (_) async => calls++;
+        await sync('two', [serverRedacted(r'$kept')]);
+        expect(calls, 0);
+      },
+    );
 
     test(
       'nothing is read without a hook; errors never stop the sync',

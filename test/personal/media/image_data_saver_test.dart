@@ -4,8 +4,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:chatloom/config/setting_keys.dart';
+import 'package:chatloom/personal/media/unmetered_network.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
 import 'package:chatloom/widgets/mxc_image.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -82,7 +84,60 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await AppSettings.init(loadWebConfigFile: false);
   });
-  setUp(() async => AppSettings.personalDataSaver.setItem(true));
+  setUp(() async {
+    UnmeteredNetwork.debugAvailable = false;
+    await AppSettings.personalDataSaver.setItem(true);
+  });
+  tearDown(() => UnmeteredNetwork.debugAvailable = false);
+
+  test('only Wi-Fi or Ethernet without cellular counts as unmetered', () {
+    expect(UnmeteredNetwork.isUnmetered([ConnectivityResult.wifi]), isTrue);
+    expect(
+      UnmeteredNetwork.isUnmetered([
+        ConnectivityResult.wifi,
+        ConnectivityResult.vpn,
+      ]),
+      isTrue,
+    );
+    expect(UnmeteredNetwork.isUnmetered([ConnectivityResult.ethernet]), isTrue);
+    expect(
+      UnmeteredNetwork.isUnmetered([
+        ConnectivityResult.wifi,
+        ConnectivityResult.mobile,
+      ]),
+      isFalse,
+    );
+    expect(UnmeteredNetwork.isUnmetered([ConnectivityResult.mobile]), isFalse);
+    expect(UnmeteredNetwork.isUnmetered(const []), isFalse);
+  });
+
+  for (final size in [null, 4 * 1024 * 1024]) {
+    testWidgets('original size $size held on mobile data loads on Wi-Fi', (
+      tester,
+    ) async {
+      var requests = 0;
+      final client = _Client(
+        _Database(),
+        MockClient((_) async {
+          requests++;
+          return http.Response.bytes(_pixel, 200);
+        }),
+      );
+      await tester.pumpWidget(
+        _app(
+          MxcImage(event: _event(client, size: size), width: 250, height: 200),
+        ),
+      );
+      await _settleNetwork(tester);
+      expect(requests, 0);
+      UnmeteredNetwork.debugAvailable = true;
+      await _settleNetwork(tester);
+      expect(requests, 1);
+      expect(find.byType(Image), findsOneWidget);
+      expect(find.text('Load image'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   for (final size in [null, 4 * 1024 * 1024]) {
     testWidgets('original size $size waits for tap, then loads once', (

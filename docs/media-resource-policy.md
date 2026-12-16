@@ -33,7 +33,10 @@ Wi-Fi-only choices are preserved; its default is now on.
 Data saver defaults on. An image preview without a separate thumbnail waits
 for a tap when its original exceeds 2 MiB or has unknown size. Encrypted URI
 previews and missing server thumbnails also wait before fetching an unknown
-original. Available cached bytes remain usable. Opening the image viewer is
+original. On Wi-Fi or Ethernet (without a cellular transport beside it) the
+limit is 16 MiB and unknown sizes load too, because bridged photos often have
+no thumbnail; a photo held back on mobile data loads when Wi-Fi returns.
+Available cached bytes remain usable. Opening the image viewer is
 an explicit request for the original. Automatic image-original transfers are
 bounded while streaming, so misleading size metadata cannot bypass the cap.
 Image transfers have a 64 MiB safety cap. Scanner downloads keep the SDK's
@@ -62,6 +65,9 @@ of larger videos. Music is excluded. Failed and cancelled transfers count
 received bytes and back off before retrying. A delivered HTTP chunk can
 cross the cap before cancellation. These budgets exclude protocol overhead;
 connection type does not prove that Wi-Fi is unmetered.
+
+Media in a chat with disappearing messages opens as usual but is not written
+to the disk cache, saved, forwarded or transcribed.
 
 ## Storage
 

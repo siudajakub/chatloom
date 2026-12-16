@@ -321,3 +321,23 @@ messages"):
   (outside transactions). Upstream pinned every key of `events` and
   `room_members` after the first `forgetRoom`/`getUsers` and grew it with
   each write. Regression: `test/box_cache_bound_test.dart`.
+
+### 2026-12-13 — redaction capture covers history pages and redacted copies
+
+`Client.onBeforeRedaction` (2026-10-31) only saw `m.room.redaction` events
+of the live sync timeline. A deletion that reached the database another way
+was never handed over, so "Keep deleted messages" missed it:
+
+- a redaction on a history page (`EventUpdateType.history`: a sync gap that
+  came back `limited` and is paged when the chat opens, a jump into history);
+- the server's already redacted copy of a message (`unsigned.redacted_because`)
+  that `storeEventUpdate` writes over an intact stored copy, live or paged.
+
+`_handleRoomEvents` now also hands those over (`_captureRedactedCopy` builds
+the redaction from `redacted_because`; its `redacts` must name the event).
+The rest is unchanged: only a stored, intact message is read, an already
+redacted one is skipped, the hook still runs before preview, database and
+timelines change, and nothing is read without a hook.
+`RedactionCapture.live` is true only for a redaction of the forward sync (the
+app keeps the others but does not announce them). Regression:
+`test/redaction_capture_test.dart` (history redaction, redacted server copy).

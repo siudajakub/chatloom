@@ -1288,6 +1288,7 @@ class TelegramRoundService extends ChangeNotifier
         event.eventId.startsWith(r'$') &&
         VoicePlayback.isVoice(event) &&
         !RoundMediaPolicy.fromContent(event.content).isTimeLimited &&
+        !RoundMediaPolicy.fromContent(event.content).disappearing &&
         TelegramRoomBinding.of(event.room)
                 ?.capabilities(event.room)
                 .extension

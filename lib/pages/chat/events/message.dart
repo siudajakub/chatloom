@@ -16,6 +16,7 @@ import 'package:chatloom/pages/chat/events/story_reply_header.dart';
 import 'package:chatloom/pages/chat/matrix_conversation_grouping.dart';
 import 'package:chatloom/pages/chat/media_album.dart';
 import 'package:chatloom/personal/bridge_notices.dart';
+import 'package:chatloom/personal/call_summary.dart';
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/deleted_messages.dart';
 import 'package:chatloom/personal/delivery_ticks.dart';
@@ -198,10 +199,12 @@ class Message extends StatelessWidget {
     // An Instagram story reply: the text without Instagram's snippet, which
     // becomes the caption above the story thumbnail.
     final story = kept == null ? StoryReply.of(display) : null;
-    final notice = bridgeServiceNotice(display);
+    // Bridge call entries and native Matrix call invites: one call row.
+    final notice = matrixCallNotice(display) ?? bridgeServiceNotice(display);
     if (notice is BridgeCallNotice && notice.network != 'Slack') {
       return CallHistoryCard(
         call: notice,
+        event: display,
         time: event.originServerTs.localizedTimeOfDay(context),
         source: sourceLabel,
       );

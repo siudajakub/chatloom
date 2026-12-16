@@ -1394,4 +1394,28 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
   });
+
+  group('discord (legacy bridge)', () {
+    test('the bridge chat sign-in command is login-qr', () {
+      expect(bridgeLoginCommand('discord'), 'login-qr');
+      expect(bridgeLoginCommand('discordgo'), 'login-qr');
+      expect(bridgeLoginCommand('telegram'), 'login');
+      expect(bridgeLoginCommand(null), 'login');
+    });
+
+    test('a self-hosted sh-discord from the account API is Discord', () {
+      final bridges = beeperBridgesFromWhoami({
+        'user': {
+          'bridges': {
+            'sh-discord': {
+              'bridgeState': {'bridgeType': 'discord'},
+            },
+          },
+        },
+      });
+      expect(bridges.single.botId, '@sh-discordbot:beeper.local');
+      expect(bridges.single.network, 'discord');
+      expect(bridges.single.label, 'Discord');
+    });
+  });
 }

@@ -163,13 +163,14 @@ void main() {
     );
     await tester.pumpWidget(app(message(deleted, timeline)));
     await tester.pumpAndSettle();
-    expect(find.text('Message deleted'), findsOneWidget);
+    // Never received intact here: only who deleted it.
+    expect(find.text('Anna deleted this message'), findsOneWidget);
     expect(find.byIcon(Icons.block), findsOneWidget);
     expect(find.textContaining('Redacted'), findsNothing);
     expect(find.textContaining('secret'), findsNothing);
     expect(find.byType(MessageReactions), findsNothing);
     expect(find.text('(edited)'), findsNothing);
-    final label = tester.widget<Text>(find.text('Message deleted'));
+    final label = tester.widget<Text>(find.text('Anna deleted this message'));
     expect(label.style?.fontStyle, FontStyle.italic);
   });
 
@@ -212,15 +213,15 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Message deleted'), findsOneWidget);
+    expect(find.text('Anna deleted a message'), findsOneWidget);
     expect(find.byIcon(deletedMessageIcon(DeletedKind.other)), findsOneWidget);
     expect(
-      tester.widget<Text>(find.text('Message deleted')).style?.fontStyle,
+      tester.widget<Text>(find.text('Anna deleted a message')).style?.fontStyle,
       FontStyle.italic,
     );
   });
 
-  testWidgets('a kept message shows its text dimmed with a Deleted chip', (
+  testWidgets('a kept message shows its text dimmed, who deleted it, when', (
     tester,
   ) async {
     final storage = _MemoryStorage();
@@ -258,8 +259,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(KeptMessageContent), findsOneWidget);
     expect(find.text('the text she deleted'), findsOneWidget);
-    expect(find.text('Deleted'), findsOneWidget);
-    expect(find.text('Message deleted'), findsNothing);
+    // "Deleted by Anna · 4:50 PM" (12 or 24 hour clock, local zone).
+    final deletedAt = DateTime.utc(2026, 10, 16, 16, 50).toLocal();
+    final minute = deletedAt.minute.toString().padLeft(2, '0');
+    final chip = find.textContaining('Deleted by Anna · ');
+    expect(chip, findsOneWidget);
+    expect(tester.widget<Text>(chip).data, contains(':$minute'));
+    expect(find.textContaining('deleted this message'), findsNothing);
+    final dimmed = tester.widget<Text>(find.text('the text she deleted'));
+    expect(dimmed.style?.color?.a, lessThan(.7));
     await tester.tap(find.text('the text she deleted'));
     // Past a possible double-tap window of the bubble.
     await tester.pump(const Duration(milliseconds: 500));
@@ -321,6 +329,43 @@ void main() {
     expect(player.event.redacted, isFalse);
     expect(find.byType(MarkListenedButton), findsNothing);
     expect(find.byType(TranscriptPanel), findsNothing);
-    expect(find.text('Deleted'), findsOneWidget);
+    expect(find.textContaining('Deleted by Anna'), findsOneWidget);
+  });
+
+  testWidgets('an own kept deletion says "You deleted this"', (tester) async {
+    final storage = _MemoryStorage();
+    final kept = KeptMessages.instance;
+    final previousStorage = kept.storageFor;
+    final previousOptions = kept.optionsFor;
+    kept
+      ..storageFor = ((_) => storage)
+      ..optionsFor = () => const KeepDeletedOptions(enabled: true, own: true);
+    addTearDown(() {
+      kept
+        ..storageFor = previousStorage
+        ..optionsFor = previousOptions;
+    });
+    final original = room.message(r'$own', 'my words', outgoing: true);
+    final redaction = Event(
+      room: room,
+      eventId: r'$ownRedaction',
+      senderId: client.userID,
+      type: EventTypes.Redaction,
+      originServerTs: DateTime.utc(2026, 10, 16, 16, 55),
+      content: {'redacts': r'$own'},
+      redacts: r'$own',
+    );
+    await tester.runAsync(
+      () => kept.capture(
+        RedactionCapture(room: room, redaction: redaction, original: original),
+      ),
+    );
+    original.setRedactionEvent(redaction);
+    final timeline = timelineOf([original]);
+    await tester.pumpWidget(app(message(original, timeline)));
+    await tester.pumpAndSettle();
+    expect(find.text('my words'), findsOneWidget);
+    expect(find.textContaining('You deleted this'), findsOneWidget);
+    expect(find.textContaining('Deleted by'), findsNothing);
   });
 }

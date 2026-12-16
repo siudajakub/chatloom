@@ -79,7 +79,7 @@ extension PrepareVideo on XFile {
     required bool compress,
     required int maxUploadSize,
     VideoPrepareJob? job,
-    MediaProfile profile = MediaProfile.standard,
+    MediaPreset profile = MediaProfile.standard,
   }) {
     final run = _videoTail.then(
       (_) => _prepareVideo(compress, maxUploadSize, job, profile),
@@ -92,7 +92,7 @@ extension PrepareVideo on XFile {
     bool compress,
     int maxUploadSize,
     VideoPrepareJob? job,
-    MediaProfile profile,
+    MediaPreset profile,
   ) async {
     if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
     final native =
@@ -201,9 +201,10 @@ extension PrepareVideo on XFile {
         videoQuality: VideoQuality.medium,
         android: AndroidConfig(isSharedStorage: false),
         ios: IOSConfig(saveInGallery: false),
-        audio: plan.profile == MediaProfile.economy
-            ? AudioConfig(bitrate: plan.profile.videoAudioBitrate)
-            : null,
+        audio: switch (plan.profile.videoAudioOverride) {
+          final bitrate? => AudioConfig(bitrate: bitrate),
+          null => null,
+        },
         // A lean source would otherwise fail; the plan already decided.
         isMinBitrateCheckEnabled: false,
         video: Video(

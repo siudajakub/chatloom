@@ -10,7 +10,9 @@ import 'dart:typed_data';
 
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/config/themes.dart';
+import 'package:chatloom/personal/media/media_diagnostics.dart';
 import 'package:chatloom/personal/media/protected_matrix_database.dart';
+import 'package:chatloom/personal/media/unmetered_network.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/bounded_byte_cache.dart';
 import 'package:chatloom/utils/client_download_content_extension.dart';
@@ -318,7 +320,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       var consumers = 0;
       late final _EventFlight shared;
       final scanner = client.contentScannerConfig != null;
-      final deadline = Timer(const Duration(seconds: 30), () {
+      final deadline = Timer(_transferDeadline(event, thumbnail), () {
         if (!abort.isCompleted) abort.complete();
         if (!done.isCompleted) {
           done.completeError(TimeoutException('Media download timed out'));
@@ -350,6 +352,9 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
           Future<MatrixFile>.sync(
             () => event.downloadAndDecryptAttachment(
               getThumbnail: thumbnail,
+              cacheAttachment: !RoundMediaPolicy.fromContent(
+                event.content,
+              ).disappearing,
               downloadCallback: scanner
                   ? null
                   : (uri) {
@@ -401,16 +406,26 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
 
   Uint8List? _imageData;
   static const _maxAutomaticOriginalBytes = 2 * 1024 * 1024;
+  static const _maxUnmeteredOriginalBytes = 16 * 1024 * 1024;
   static const _maxImageBytes = 64 * 1024 * 1024;
   bool _deferred = false;
+  bool _decodeFailureLogged = false;
   bool _allowOriginal = false;
   MediaReadCancellation? _uriCancellation;
 
   int get _imageTransferLimit => widget.isThumbnail && !_allowOriginal
-      ? (AppSettings.personalDataSaver.value
+      ? (UnmeteredNetwork.available.value
+            ? _maxUnmeteredOriginalBytes
+            : AppSettings.personalDataSaver.value
             ? _maxAutomaticOriginalBytes
             : 8 * 1024 * 1024)
       : _maxImageBytes;
+
+  /// Data saver holds large originals back, except on Wi-Fi or Ethernet:
+  /// bridges such as WhatsApp send photos without a thumbnail, so there the
+  /// message would stay an empty tile for no benefit.
+  static bool get _savingData =>
+      AppSettings.personalDataSaver.value && !UnmeteredNetwork.available.value;
 
   MediaReadCancellation get _uriRead =>
       _uriCancellation ??= MediaReadCancellation();
@@ -431,8 +446,16 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
           event.attachmentOrThumbnailMxcUrl(getThumbnail: true) ==
               event.attachmentMxcUrl) &&
       !_allowOriginal &&
-      AppSettings.personalDataSaver.value &&
+      _savingData &&
       event.messageType == MessageTypes.Image;
+
+  /// 30 s, longer for a large original: a photo of several MB on a slow link
+  /// would otherwise be cut off and started over on every retry.
+  static Duration _transferDeadline(Event event, bool thumbnail) {
+    final size = thumbnail ? null : event.infoMap['size'];
+    final extra = size is int && size > 0 ? size ~/ (128 * 1024) : 0;
+    return Duration(seconds: 30 + min(extra, 150));
+  }
 
   bool _deferOriginal(Event event, bool thumbnail) {
     if (!_automaticOriginal(event, thumbnail)) return false;
@@ -452,6 +475,10 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
   /// Recoverable failure: show a static fallback while retries continue in
   /// the background, instead of leaving the first-load spinner on screen.
   bool _retrying = false;
+  static const _quietRetries = 2;
+
+  /// A transfer that ran into its deadline has already kept the user waiting.
+  bool _stalled = false;
 
   /// Bytes came from the memory cache before the first frame: render them
   /// directly, without the placeholder cross-fade.
@@ -528,6 +555,25 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       _dependencyAccount != null &&
       (widget.uri != null || widget.event != null) &&
       _dependencyAccount != _accountOf(_client());
+
+  /// Whether [a] and [b] show the same attachment. An edited message (a
+  /// WhatsApp HD photo replaces the first one by an edit) gets a new [Event]
+  /// from `getDisplayEvent` on every row build; treating each copy as another
+  /// picture aborted its download and started over, so it never appeared in
+  /// a busy chat.
+  static bool _sameMedia(Event? a, Event? b) {
+    if (identical(a, b)) return true;
+    if (a == null || b == null) return false;
+    return a.eventId == b.eventId &&
+        identical(a.room, b.room) &&
+        a.redacted == b.redacted &&
+        a.status.isSent == b.status.isSent &&
+        a.messageType == b.messageType &&
+        a.attachmentMxcUrl == b.attachmentMxcUrl &&
+        a.thumbnailMxcUrl == b.thumbnailMxcUrl &&
+        RoundMediaPolicy.fromContent(a.content).canPlay ==
+            RoundMediaPolicy.fromContent(b.content).canPlay;
+  }
 
   static bool _isRound(Event event) =>
       RoundVideoDescriptor.fromContent(event.content) != null;
@@ -716,10 +762,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
         client,
         await client.downloadMxcCached(
           uri,
-          allowNetwork:
-              !widget.isThumbnail ||
-              _allowOriginal ||
-              !AppSettings.personalDataSaver.value,
+          allowNetwork: !widget.isThumbnail || _allowOriginal || !_savingData,
           maxBytes: _imageTransferLimit,
           cancellation: _uriRead,
         ),
@@ -779,7 +822,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
         Logs().d('Thumbnail unavailable, loading original', e);
         remoteData = await client.downloadMxcCached(
           uri,
-          allowNetwork: _allowOriginal || !AppSettings.personalDataSaver.value,
+          allowNetwork: _allowOriginal || !_savingData,
           maxBytes: _imageTransferLimit,
           cancellation: _uriRead,
         );
@@ -827,6 +870,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
         return;
       }
       Logs().d('Unsupported media for an image: ${event.attachmentMimetype}');
+      _logFailure(generation, const FormatException());
       _fail(generation);
     }
   }
@@ -860,9 +904,11 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       }
     } on MediaDownloadDeferred catch (_) {
       if (mounted && generation == _generation) {
+        _logFailure(generation, const MediaDownloadDeferred());
         setState(() => _deferred = true);
       }
-    } on MediaDownloadLimitExceeded catch (_) {
+    } on MediaDownloadLimitExceeded catch (e) {
+      _logFailure(generation, e);
       if (mounted &&
           generation == _generation &&
           widget.isThumbnail &&
@@ -871,17 +917,23 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       } else {
         _fail(generation);
       }
-    } on IOException catch (_) {
+    } on IOException catch (e) {
+      _logRetry(generation, e);
       _scheduleRetry(generation);
-    } on http.ClientException catch (_) {
+    } on http.ClientException catch (e) {
+      _logRetry(generation, e);
       _scheduleRetry(generation);
-    } on TimeoutException catch (_) {
+    } on TimeoutException catch (e) {
+      _logRetry(generation, e);
+      _stalled = true;
       _scheduleRetry(generation);
     } on MatrixException catch (e) {
       Logs().d('Unable to load image', e);
       if (_retriable(e)) {
+        _logRetry(generation, e);
         _scheduleRetry(generation);
       } else {
+        _logFailure(generation, e);
         _fail(generation);
       }
     } catch (e) {
@@ -889,10 +941,23 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       // A static fallback replaces the loader instead of an unhandled
       // asynchronous exception or retrying protected media.
       Logs().d('Unable to load image', e);
+      _logFailure(generation, e);
       _fail(generation);
     } finally {
       if (generation == _generation) _loading = false;
     }
+  }
+
+  void _logFailure(int generation, Object error) {
+    final event = widget.event;
+    if (event != null && mounted && generation == _generation) {
+      logMediaFailure(event, error);
+    }
+  }
+
+  /// Only the first of a series of automatic retries is worth a record.
+  void _logRetry(int generation, Object error) {
+    if (_failures == 0) _logFailure(generation, error);
   }
 
   void _scheduleRetry(int generation) {
@@ -911,6 +976,12 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
     _retryTimer = Timer(delay, _tryLoad);
   }
 
+  /// A photo held back on mobile data loads once Wi-Fi is there.
+  void _onNetworkChanged() {
+    if (!mounted || !_deferred || !UnmeteredNetwork.available.value) return;
+    setState(_resetImage);
+  }
+
   void _resetImage() {
     _uriCancellation?.cancel();
     _uriCancellation = null;
@@ -925,8 +996,10 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
     _loading = false;
     _failures = 0;
     _failed = false;
+    _stalled = false;
     _retrying = false;
     _deferred = false;
+    _decodeFailureLogged = false;
     _allowOriginal = false;
     _imageData = null;
     _lottie = null;
@@ -968,6 +1041,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    UnmeteredNetwork.available.addListener(_onNetworkChanged);
     // didChangeDependencies (always called next) resolves the cache or
     // schedules the load.
   }
@@ -1015,7 +1089,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.uri != widget.uri ||
         _accountChanged ||
-        oldWidget.event != widget.event ||
+        !_sameMedia(oldWidget.event, widget.event) ||
         oldWidget.client != widget.client ||
         oldWidget.cacheKey != widget.cacheKey ||
         oldWidget.cacheName != widget.cacheName ||
@@ -1052,6 +1126,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
     _releaseEvent();
     _retryTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    UnmeteredNetwork.available.removeListener(_onNetworkChanged);
     super.dispose();
   }
 
@@ -1124,6 +1199,10 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       StackTrace? stackTrace,
     ) {
       Logs().d('Unable to render mxc image', error, stackTrace);
+      if (hasData && !_decodeFailureLogged) {
+        _decodeFailureLogged = true;
+        _logFailure(_generation, error);
+      }
       _report(MxcImageLoad.failed);
       if (widget.usePlaceholderOnError && widget.placeholder != null) {
         return widget.placeholder!(context);
@@ -1197,7 +1276,13 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
         ),
       );
     }
-    if ((_failed || _retrying || blocked) && !hasData) {
+    // The first retries still count as loading: a brief server or network
+    // hiccup must not look like a broken photo.
+    final broken =
+        _failed ||
+        blocked ||
+        (_retrying && (_stalled || _failures > _quietRetries));
+    if (broken && !hasData) {
       // Static: the caller's placeholder (with a broken-image mark unless it
       // asked for the placeholder alone) or the broken-image tile.
       final custom = widget.placeholder;

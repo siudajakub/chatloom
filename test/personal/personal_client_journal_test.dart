@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import 'dart:async';
 import 'dart:math';
 
 import 'package:chatloom/personal/personal_client.dart';
@@ -116,10 +117,18 @@ class _KeyManager implements KeyManager {
   Future<SessionKey?> loadInboundGroupSession(
     String roomId,
     String sessionId,
-  ) async => _sessions[sessionId];
+  ) async {
+    final gate = _keyGate;
+    if (gate != null) await gate.future;
+    return _sessions[sessionId];
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+/// Holds every session lookup (a replay pass's trust capture) while set.
+Completer<void>? _keyGate;
 
 class _Encryption implements Encryption {
   @override
@@ -243,6 +252,8 @@ class _Journal implements Room {
   final eventReads = <String>[];
   int participantReads = 0;
   final keys = CachedStreamController<String>();
+  // Holds the /members request ([PersonalClient] validation) while set.
+  Completer<void>? participantsGate;
 
   _PagedTimeline get timeline => timelines.last;
 
@@ -259,7 +270,10 @@ class _Journal implements Room {
         );
       case #requestParticipants:
         participantReads++;
-        return Future<List<User>>.value([]);
+        final gate = participantsGate;
+        return gate == null
+            ? Future<List<User>>.value([])
+            : gate.future.then((_) => <User>[]);
       case #getParticipants:
         return <User>[];
       case #setPushRuleState:
@@ -433,6 +447,7 @@ void main() {
   setUp(() {
     _sessions.clear();
     _plaintexts.clear();
+    _keyGate = null;
     client = _Client()..verify(_workerKey);
   });
   tearDown(() => client.onSync.close());
@@ -568,6 +583,313 @@ void main() {
     expect(personal.values['org:gap'], {'n': 60});
     expect(timeline.requests, greaterThan(before));
     expect(store.watermark?.eventId, r'$hb-83');
+  });
+
+  test('a limited sync delivered the SDK way (events first, gap cleared at '
+      'the end of the sync) still applies the results in the gap', () async {
+    // The SDK hands a sync's journal events to the live timeline while it
+    // applies the response, and drops the events before the gap only when
+    // it announces the sync at its end. Wave 17 production journal: results
+    // inside such gaps were never applied (devices sent stale revisions).
+    final store = _Store();
+    final journal = _Journal();
+    journal.history.add(_create(journal));
+    for (var i = 1; i <= 50; i++) {
+      journal.history.add(_heartbeat(journal, 'hb-$i', _min(i)));
+    }
+    final personal = _start(client, store, journal);
+    addTearDown(personal.dispose);
+    await personal.load();
+    final timeline = journal.timeline;
+    client.onSyncStatus.add(SyncStatusUpdate(SyncStatus.processing));
+    journal.history.addAll([
+      for (var i = 51; i <= 80; i++)
+        i == 60
+            ? _metadata(journal, 'gap-result', _min(i), 'org:gap', 60)
+            : _heartbeat(journal, 'hb-$i', _min(i)),
+    ]);
+    final fresh = [
+      for (var i = 81; i <= 83; i++) _heartbeat(journal, 'hb-$i', _min(i)),
+    ];
+    for (final event in fresh) {
+      timeline.deliver(event);
+    }
+    // The rest of the sync response is still being applied.
+    await _idle();
+    timeline.events.removeWhere(
+      (event) => !fresh.any((e) => e.eventId == event.eventId),
+    );
+    client.onSync.add(
+      SyncUpdate(
+        nextBatch: 'limited',
+        rooms: RoomsUpdate(
+          join: {
+            journal.id: JoinedRoomUpdate(
+              timeline: TimelineUpdate(limited: true, events: fresh),
+            ),
+          },
+        ),
+      ),
+    );
+    client.onSyncStatus.add(SyncStatusUpdate(SyncStatus.finished));
+    await _idle();
+    expect(personal.values['org:gap'], {'n': 60});
+    expect(store.watermark?.eventId, r'$hb-83');
+  });
+
+  /// The SDK's order for a `limited` journal sync: "processing", the
+  /// response's new events in the live timeline, then (at the end) the gap
+  /// cleared and onSync. [inWindow] runs while the response is unannounced.
+  Future<void> limitedSync(
+    _Journal journal, {
+    required int from,
+    required int resultAt,
+    required int to,
+    required Future<void> Function() inWindow,
+  }) async {
+    final timeline = journal.timeline;
+    client.onSyncStatus.add(SyncStatusUpdate(SyncStatus.processing));
+    await _idle();
+    journal.history.addAll([
+      for (var i = from; i < to - 2; i++)
+        i == resultAt
+            ? _metadata(journal, 'gap-result', _min(i), 'org:gap', resultAt)
+            : _heartbeat(journal, 'hb-$i', _min(i)),
+    ]);
+    final fresh = [
+      for (var i = to - 2; i <= to; i++) _heartbeat(journal, 'hb-$i', _min(i)),
+    ];
+    for (final event in fresh) {
+      timeline.deliver(event);
+    }
+    await inWindow();
+    await _idle();
+    timeline.events.removeWhere(
+      (event) => !fresh.any((e) => e.eventId == event.eventId),
+    );
+    client.onSync.add(
+      SyncUpdate(
+        nextBatch: 'limited-$to',
+        rooms: RoomsUpdate(
+          join: {
+            journal.id: JoinedRoomUpdate(
+              timeline: TimelineUpdate(limited: true, events: fresh),
+            ),
+          },
+        ),
+      ),
+    );
+    client.onSyncStatus.add(SyncStatusUpdate(SyncStatus.finished));
+    await _idle();
+  }
+
+  test('M1: a replay queued behind a running pass waits for the gap to be '
+      'announced', () async {
+    final store = _Store();
+    final journal = _Journal();
+    journal.history.add(_create(journal));
+    for (var i = 1; i <= 50; i++) {
+      journal.history.add(_heartbeat(journal, 'hb-$i', _min(i)));
+    }
+    final personal = _start(client, store, journal);
+    addTearDown(personal.dispose);
+    await personal.load();
+    // A pass starts before the sync (a heartbeat) and is still capturing
+    // trust when a second update queues another pass ([_replayAgain]).
+    _keyGate = Completer<void>();
+    final hb51 = _heartbeat(journal, 'hb-51', _min(51));
+    journal.history.add(hb51);
+    journal.timeline.deliver(hb51);
+    await _idle();
+    final hb52 = _heartbeat(journal, 'hb-52', _min(52));
+    journal.history.add(hb52);
+    journal.timeline.deliver(hb52);
+    await _idle();
+    await limitedSync(
+      journal,
+      from: 53,
+      resultAt: 60,
+      to: 83,
+      inWindow: () async {
+        _keyGate!.complete();
+        _keyGate = null;
+        await _idle();
+        expect(
+          store.watermark?.eventId,
+          isNot(r'$hb-83'),
+          reason: 'The queued pass must not skip the gap',
+        );
+      },
+    );
+    expect(personal.problem, isNull);
+    expect(personal.values['org:gap'], {'n': 60});
+    expect(store.watermark?.eventId, r'$hb-83');
+  });
+
+  test('M1: a sync still validating when the next limited response is '
+      'processed replays only after it is announced', () async {
+    final store = _Store();
+    final journal = _Journal();
+    journal.history.add(_create(journal));
+    for (var i = 1; i <= 50; i++) {
+      journal.history.add(_heartbeat(journal, 'hb-$i', _min(i)));
+    }
+    final personal = _start(client, store, journal);
+    addTearDown(personal.dispose);
+    await personal.load();
+    // A journal sync whose /members request is slow.
+    journal.participantsGate = Completer<void>();
+    client.onSync.add(
+      SyncUpdate(
+        nextBatch: 'touch',
+        rooms: RoomsUpdate(join: {journal.id: JoinedRoomUpdate()}),
+      ),
+    );
+    await _idle();
+    await limitedSync(
+      journal,
+      from: 51,
+      resultAt: 60,
+      to: 83,
+      inWindow: () async {
+        journal.participantsGate!.complete();
+        journal.participantsGate = null;
+        await _idle();
+        expect(store.watermark?.eventId, isNot(r'$hb-83'));
+      },
+    );
+    expect(personal.problem, isNull);
+    expect(personal.values['org:gap'], {'n': 60});
+    expect(store.watermark?.eventId, r'$hb-83');
+  });
+
+  test('M1: a room key arriving while a limited response is processed '
+      'replays only after it is announced', () async {
+    const phone = 'synthetic-phone-key';
+    client.verify(phone);
+    final store = _Store();
+    final journal = _Journal();
+    journal.history
+      ..add(_create(journal))
+      ..add(
+        _undecrypted(
+          journal,
+          'utd',
+          _min(1),
+          senderKey: phone,
+          session: _sessionOf(phone),
+        ),
+      );
+    for (var i = 2; i <= 300; i++) {
+      journal.history.add(_heartbeat(journal, 'hb-$i', _min(i)));
+    }
+    final first = _start(client, store, journal);
+    await first.load();
+    first.dispose();
+    final personal = _start(client, store, journal);
+    addTearDown(personal.dispose);
+    await personal.load();
+    expect(store.watermark?.held, [r'$utd']);
+    _plaintexts[r'$utd'] = _metadata(
+      journal,
+      'utd',
+      _min(1),
+      'org:utd',
+      9,
+      senderKey: phone,
+      decrypted: false,
+    );
+    _sessionFor(phone);
+    await limitedSync(
+      journal,
+      from: 301,
+      resultAt: 310,
+      to: 333,
+      inWindow: () async {
+        journal.keys.add(_sessionOf(phone));
+        await _idle();
+        expect(store.watermark?.eventId, isNot(r'$hb-333'));
+      },
+    );
+    expect(personal.problem, isNull);
+    expect(personal.values['org:gap'], {'n': 310});
+    expect(personal.values['org:utd'], {'n': 9});
+    expect(store.watermark?.eventId, r'$hb-333');
+  });
+
+  test('M1: an SDK update (local echo, empty nextBatch) announced while a '
+      'real limited response waits does not reopen replays', () async {
+    final store = _Store();
+    final journal = _Journal();
+    journal.history.add(_create(journal));
+    for (var i = 1; i <= 50; i++) {
+      journal.history.add(_heartbeat(journal, 'hb-$i', _min(i)));
+    }
+    final personal = _start(client, store, journal);
+    addTearDown(personal.dispose);
+    await personal.load();
+    await limitedSync(
+      journal,
+      from: 51,
+      resultAt: 60,
+      to: 83,
+      inWindow: () async {
+        // A fake sync of the SDK (a journal publication's local echo) is
+        // announced while the real response is processed.
+        client.onSync.add(
+          SyncUpdate(
+            nextBatch: '',
+            rooms: RoomsUpdate(
+              join: {
+                journal.id: JoinedRoomUpdate(
+                  timeline: TimelineUpdate(events: const []),
+                ),
+              },
+            ),
+          ),
+        );
+        await _idle();
+        expect(store.watermark?.eventId, isNot(r'$hb-83'));
+      },
+    );
+    expect(personal.problem, isNull);
+    expect(personal.values['org:gap'], {'n': 60});
+    expect(store.watermark?.eventId, r'$hb-83');
+  });
+
+  test('M1: replays started by onSync itself are not deferred while the SDK '
+      'still reports processing', () async {
+    final store = _Store();
+    final journal = _Journal();
+    journal.history.add(_create(journal));
+    for (var i = 1; i <= 50; i++) {
+      journal.history.add(_heartbeat(journal, 'hb-$i', _min(i)));
+    }
+    final personal = _start(client, store, journal);
+    addTearDown(personal.dispose);
+    await personal.load();
+    client.onSyncStatus.add(SyncStatusUpdate(SyncStatus.processing));
+    await _idle();
+    final result = _metadata(journal, 'live', _min(51), 'org:live', 51);
+    journal.history.add(result);
+    journal.timeline.deliver(result);
+    client.onSync.add(
+      SyncUpdate(
+        nextBatch: 'plain',
+        rooms: RoomsUpdate(
+          join: {
+            journal.id: JoinedRoomUpdate(
+              timeline: TimelineUpdate(events: [result]),
+            ),
+          },
+        ),
+      ),
+    );
+    // The transaction has not committed yet: the status is still
+    // "processing", but the response is announced.
+    await _idle();
+    expect(personal.values['org:live'], {'n': 51});
+    expect(store.watermark?.eventId, r'$live');
   });
 
   test('a long-running journal timeline stays bounded after replays, '
@@ -1124,11 +1446,16 @@ void main() {
             .toList();
         expect(asked, hasLength(1));
         expect(asked.single.entityId, PersonalClient.resyncEntity);
+        expect(asked.single.payload['prefixes'], PersonalClient.resyncPrefixes);
         expect(asked.single.payload['prefixes'], [
           'person:',
           'person-prefs:',
           'moved-down:',
+          'org:',
+          'nickname:',
+          'network-policy:',
         ]);
+        expect(store.records.values.any((r) => r['scope'] == 2), isTrue);
         // While it waits, another request is not staged.
         expect(await personal.requestMetadataResync(), isFalse);
         expect(
@@ -1141,6 +1468,190 @@ void main() {
         );
       },
     );
+
+    test('a resync whose answer was lost days ago goes out again and no '
+        'longer blocks the extended one', () async {
+      final store = _Store();
+      final journal = _Journal();
+      final stuck = PersonalOperation(
+        opId: 'stuck-resync',
+        kind: 'metadata.resync',
+        entityId: PersonalClient.resyncEntity,
+        createdAt: DateTime.now().toUtc().subtract(const Duration(days: 9)),
+        payload: {
+          'prefixes': ['person:', 'person-prefs:'],
+        },
+      );
+      store.records['account:${client.userID}:replica:'
+          '${PersonalClient.resyncEntity}'] = {
+        'revision': 0,
+        'generation': 0,
+        'commands': {stuck.opId: stuck.toJson()},
+        'attempted': [stuck.opId],
+        'attemptedAt': {
+          stuck.opId: DateTime.now()
+              .subtract(const Duration(days: 9))
+              .millisecondsSinceEpoch,
+        },
+        'appliedResults': <String>[],
+      };
+      journal.history
+        ..add(_create(journal))
+        ..add(liveHeartbeat(journal, {'metadataResync': 1}));
+      final personal = _start(client, store, journal);
+      addTearDown(personal.dispose);
+      await personal.load();
+      await _idle();
+      PersonalOperation waiting() => personal.pending.values.singleWhere(
+        (op) => op.kind == 'metadata.resync',
+      );
+      final resent = waiting();
+      expect(resent.opId, isNot(stuck.opId));
+      expect(resent.payload['prefixes'], ['person:', 'person-prefs:']);
+
+      journal.timeline.deliver(
+        _op(
+          journal,
+          'late-answer',
+          DateTime.now().toUtc(),
+          PersonalClient.resyncResultKind,
+          entity: PersonalClient.resyncEntity,
+          payload: {
+            'state': 'done',
+            'revision': 0,
+            'count': 3,
+            'truncated': false,
+            'acceptedOpId': resent.opId,
+          },
+        ),
+      );
+      await _idle();
+      expect(waiting().payload['prefixes'], PersonalClient.resyncPrefixes);
+    });
+
+    group('m3: a cut resync answer', () {
+      late _Store store;
+      late _Journal journal;
+      late PersonalClient personal;
+      var answers = 0;
+      setUp(() async {
+        store = _Store();
+        journal = _Journal();
+        journal.history
+          ..add(_create(journal))
+          ..add(liveHeartbeat(journal, {'metadataResync': 1}));
+        personal = _start(client, store, journal);
+        addTearDown(personal.dispose);
+        await personal.load();
+        await _idle();
+      });
+      PersonalOperation? asked() => personal.pending.values
+          .where((op) => op.kind == 'metadata.resync')
+          .firstOrNull;
+      Map<String, dynamic>? marker() => store.records.values
+          .where((record) => record['scope'] == PersonalClient.resyncScope)
+          .firstOrNull;
+      Future<void> answer(Map<String, dynamic> payload) async {
+        final request = asked()!;
+        journal.timeline.deliver(
+          _op(
+            journal,
+            'resync-answer-${answers++}',
+            DateTime.now().toUtc(),
+            PersonalClient.resyncResultKind,
+            entity: PersonalClient.resyncEntity,
+            payload: {
+              'state': 'done',
+              'revision': 0,
+              'acceptedOpId': request.opId,
+              ...payload,
+            },
+          ),
+        );
+        await _idle();
+      }
+
+      test('from an older worker is asked again one prefix at a time, and '
+          'only a whole answer marks it done', () async {
+        expect(asked()!.payload['prefixes'], PersonalClient.resyncPrefixes);
+        await answer({'count': PersonalClient.maxResyncRows});
+        expect(marker()!['complete'], isFalse);
+        for (final prefix in PersonalClient.resyncPrefixes) {
+          expect(asked()!.payload['prefixes'], [prefix]);
+          expect(marker()!['complete'], isFalse);
+          await answer({'count': 3});
+        }
+        expect(asked(), isNull);
+        expect(marker()!['complete'], isTrue);
+        expect(marker()!['remaining'], isEmpty);
+      });
+
+      test('from an older worker: a single prefix it still cuts is taken as '
+          'it came, not asked again every few hours', () async {
+        await answer({'count': PersonalClient.maxResyncRows});
+        // The first prefix alone is still cut; the rest fit.
+        expect(asked()!.payload['prefixes'], [
+          PersonalClient.resyncPrefixes.first,
+        ]);
+        await answer({'count': PersonalClient.maxResyncRows});
+        for (final prefix in PersonalClient.resyncPrefixes.skip(1)) {
+          expect(asked()!.payload['prefixes'], [prefix]);
+          await answer({'count': 3});
+        }
+        expect(asked(), isNull);
+        expect(marker()!['complete'], isTrue);
+        // A later start, past the old retry interval, asks nothing.
+        marker()!['at'] = DateTime.now()
+            .subtract(const Duration(days: 1))
+            .millisecondsSinceEpoch;
+        // (The first client stays registered for its own teardown.)
+        final again = _start(client, store, journal);
+        addTearDown(again.dispose);
+        await again.load();
+        await _idle();
+        expect(again.canResyncMetadata, isTrue);
+        expect(
+          again.pending.values.where((op) => op.kind == 'metadata.resync'),
+          isEmpty,
+        );
+      });
+
+      test('that names where it stopped continues from there', () async {
+        await answer({
+          'count': PersonalClient.maxResyncRows,
+          'truncated': true,
+          'next': 'org:fixture-1999',
+        });
+        final again = asked()!;
+        expect(again.payload['prefixes'], [
+          'org:',
+          'nickname:',
+          'network-policy:',
+        ]);
+        expect(again.payload['after'], 'org:fixture-1999');
+        expect(marker()!['complete'], isFalse);
+        await answer({'count': 12, 'truncated': false});
+        expect(asked(), isNull);
+        expect(marker()!['complete'], isTrue);
+      });
+
+      test('a whole answer is not asked again', () async {
+        await answer({'count': 40, 'truncated': false});
+        expect(asked(), isNull);
+        expect(marker()!['complete'], isTrue);
+        journal.timeline.deliver(
+          _op(
+            journal,
+            'hb-later',
+            DateTime.now().toUtc(),
+            'worker.heartbeat',
+            payload: {'healthy': true, 'verified': true, 'metadataResync': 1},
+          ),
+        );
+        await _idle();
+        expect(asked(), isNull);
+      });
+    });
 
     test('an older worker is never asked', () async {
       final store = _Store();
@@ -1434,6 +1945,114 @@ void main() {
       );
       expect(resent.opId, isNot(stuck.opId));
       expect(resent.payload['value'], {'until': 1});
+    });
+
+    test('a metadata change keeps retrying past the old limit, spaced '
+        'by a growing backoff', () async {
+      Map<String, dynamic> stuckRecord(
+        PersonalOperation op,
+        Duration since,
+        int reissues,
+      ) => {
+        'revision': 0,
+        'generation': 0,
+        'commands': {op.opId: op.toJson()},
+        'attempted': [op.opId],
+        'attemptedAt': {
+          op.opId: DateTime.now().subtract(since).millisecondsSinceEpoch,
+        },
+        'reissues': reissues,
+        'metadataInFlight': op.opId,
+        'localValue': op.payload['value'],
+        'appliedResults': <String>[],
+      };
+      PersonalOperation stuck(String id, String entity) => PersonalOperation(
+        opId: id,
+        kind: 'metadata.put',
+        entityId: entity,
+        createdAt: DateTime.now().toUtc().subtract(const Duration(hours: 4)),
+        payload: {
+          'value': {'until': 1},
+        },
+      );
+      final store = _Store();
+      final journal = _Journal();
+      final due = stuck('due', 'moved-down:due');
+      final early = stuck('early', 'moved-down:early');
+      // Past the old automatic limit, published 3 h ago: 20 min wait, due.
+      store.records['account:${client.userID}:replica:moved-down:due'] =
+          stuckRecord(due, const Duration(hours: 3), 2);
+      // Third re-issue waits 40 min; only 30 have passed.
+      store.records['account:${client.userID}:replica:moved-down:early'] =
+          stuckRecord(early, const Duration(minutes: 30), 3);
+      journal.history
+        ..add(_create(journal))
+        ..add(liveHeartbeat(journal, const {}));
+      final personal = _start(client, store, journal);
+      addTearDown(personal.dispose);
+      await personal.load();
+      await _idle();
+      final resent = personal.pending.values.singleWhere(
+        (op) => op.entityId == 'moved-down:due',
+      );
+      expect(resent.opId, isNot(due.opId));
+      expect(resent.payload['value'], {'until': 1});
+      expect(
+        personal.pending.values
+            .singleWhere((op) => op.entityId == 'moved-down:early')
+            .opId,
+        early.opId,
+      );
+      expect(personal.reissueBackoff(early), const Duration(minutes: 40));
+    });
+
+    test('m1: many stuck changes are re-issued a few per drain, the rest '
+        'on later drains', () async {
+      final store = _Store();
+      final journal = _Journal();
+      const count = PersonalClient.maxReissuesPerDrain + 5;
+      final stuck = <String>[];
+      for (var i = 0; i < count; i++) {
+        final op = PersonalOperation(
+          opId: 'stuck-$i',
+          kind: 'metadata.put',
+          entityId: 'moved-down:stuck-$i',
+          createdAt: DateTime.now().toUtc().subtract(const Duration(hours: 4)),
+          payload: {
+            'value': {'until': 1, 'at': 1},
+          },
+        );
+        stuck.add(op.opId);
+        store.records['account:${client.userID}:replica:${op.entityId}'] = {
+          'revision': 0,
+          'generation': 0,
+          'commands': {op.opId: op.toJson()},
+          'attempted': [op.opId],
+          'attemptedAt': {
+            op.opId: DateTime.now()
+                .subtract(const Duration(hours: 3))
+                .millisecondsSinceEpoch,
+          },
+          'metadataInFlight': op.opId,
+          'localValue': op.payload['value'],
+          'appliedResults': <String>[],
+        };
+      }
+      journal.history
+        ..add(_create(journal))
+        ..add(liveHeartbeat(journal, const {}));
+      final personal = _start(client, store, journal);
+      addTearDown(personal.dispose);
+      await personal.load();
+      await _idle();
+      int resent() => personal.pending.values
+          .where((op) => !stuck.contains(op.opId))
+          .length;
+      expect(resent(), PersonalClient.maxReissuesPerDrain);
+      // The next drain (the next sync) sends the rest.
+      await personal.stagePending();
+      await _idle();
+      expect(resent(), count);
     });
   });
 

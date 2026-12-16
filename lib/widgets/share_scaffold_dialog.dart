@@ -24,3 +24,10 @@ class FileShareItem extends ShareItem {
   final XFile value;
   FileShareItem(this.value);
 }
+
+/// How the shared photos and videos go out (the share sheet's HD toggle);
+/// not a message itself.
+class ShareQualityItem extends ShareItem {
+  final bool hd;
+  ShareQualityItem({required this.hd});
+}

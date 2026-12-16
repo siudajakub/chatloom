@@ -145,14 +145,42 @@ void main() {
       );
     });
 
-    test('somebody else deleting their own message names nobody', () {
-      // Bridges redact as the author's ghost: never "Redacted by Anna".
+    test('somebody else deleting their own message is named (J 12-13)', () {
+      // Bridges redact as the author's ghost: the author is the deleter.
       final label = deletedLabel(_message(dm, _anna, redactor: _anna));
-      expect(label, 'Message deleted');
-      expect(label, isNot(contains('Anna')));
+      expect(label, 'Anna deleted this message');
+      expect(deletionOf(_message(dm, _anna, redactor: _anna)), (
+        kind: DeletedKind.other,
+        by: 'Anna',
+      ));
       expect(
         deletedLabel(_message(groupRoom, _anna, redactor: _anna)),
-        'Message deleted',
+        'Anna deleted this message',
+      );
+    });
+
+    test('an unknown deleter is not named by account id', () {
+      const stranger = '@telegram_999:bridge.invalid';
+      final label = deletedLabel(
+        _message(groupRoom, stranger, redactor: stranger),
+      );
+      expect(label, 'Message deleted');
+      expect(label, isNot(contains('telegram')));
+    });
+
+    test('a direct chat names its other person without a member', () {
+      const partner = '@telegram_400:bridge.invalid';
+      final room = Room(
+        id: '!dm2:example.invalid',
+        client: client,
+        membership: Membership.join,
+      );
+      client.rooms.add(room);
+      _state(room, EventTypes.RoomName, {'name': 'Zoe'}, '');
+      client.direct[partner] = [room.id];
+      expect(
+        deletedLabel(_message(room, partner, redactor: partner)),
+        'Zoe deleted this message',
       );
     });
 
@@ -196,7 +224,7 @@ void main() {
             redaction: {'com.beeper.view_limited': true},
           ),
         ),
-        'Message deleted',
+        'Anna deleted this message',
       );
     });
 
@@ -229,23 +257,32 @@ void main() {
     test('the SDK fallback (MatrixLocals) uses the same words', () {
       final locals = MatrixLocals(englishL10n);
       final other = _message(dm, _anna, redactor: _anna);
-      expect(locals.removedBy(other.redactedBecause!), 'Message deleted');
-      final own = _message(dm, _owner, redactor: _owner);
       expect(
-        own.calcLocalizedBodyFallback(locals),
-        'You deleted this message',
+        locals.removedBy(other.redactedBecause!),
+        'Anna deleted this message',
       );
-      expect(locals.redactedAnEvent(own.redactedBecause!), isNot(contains('redact')));
+      final byBot = _message(groupRoom, _anna, redactor: _bot);
+      expect(locals.removedBy(byBot.redactedBecause!), 'Message deleted');
+      final own = _message(dm, _owner, redactor: _owner);
+      expect(own.calcLocalizedBodyFallback(locals), 'You deleted this message');
+      expect(
+        locals.redactedAnEvent(own.redactedBecause!),
+        isNot(contains('redact')),
+      );
     });
   });
 
   group('previews', () {
-    test('never the old text and never a "You: " prefix', () {
+    test('who deleted, never the old text, never a "You: " prefix', () {
       final own = _message(dm, _owner, redactor: _owner);
-      expect(personalEventPreview(own), 'You deleted this message');
+      expect(personalEventPreview(own), 'You deleted a message');
       final other = _message(groupRoom, _anna, redactor: _anna);
-      expect(personalEventPreview(other), 'Message deleted');
-      expect(personalPreviewLabel(other), 'Message deleted');
+      expect(personalEventPreview(other), 'Anna deleted a message');
+      expect(personalPreviewLabel(other), 'Anna deleted a message');
+      final admin = _message(groupRoom, _anna, redactor: _bob);
+      expect(personalEventPreview(admin), 'Bob deleted a message');
+      final byBot = _message(groupRoom, _anna, redactor: _bot);
+      expect(personalEventPreview(byBot), 'Message deleted');
       for (final event in [own, other]) {
         expect(personalEventPreview(event), isNot(contains('secret')));
       }
@@ -255,10 +292,10 @@ void main() {
       final last = _message(dm, _owner, body: 'meet at 6');
       expect(personalEventPreview(last), 'You: meet at 6');
       MessageDeletions.debugMarkDeleting(last);
-      expect(personalEventPreview(last), 'You deleted this message');
+      expect(personalEventPreview(last), 'You deleted a message');
       expect(
         personalPreview(last, own: true, group: false),
-        'You deleted this message',
+        'You deleted a message',
       );
     });
 

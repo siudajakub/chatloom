@@ -917,7 +917,8 @@ class _NetworkDetailPageState extends State<NetworkDetailPage>
           message: inApp != null
               ? '$reason Tap Sign in to connect again.'
               : signIn && canSignIn
-              ? '$reason Tap Sign in, then send “login” in the bridge chat.'
+              ? '$reason Tap Sign in, then send '
+                    '“${bridgeLoginCommand(_network)}” in the bridge chat.'
               : reason,
           actionLabel: !canSignIn
               ? null
@@ -1233,7 +1234,9 @@ class _NetworkDetailPageState extends State<NetworkDetailPage>
             key: const ValueKey('network-bridge-bot'),
             leading: const Icon(Icons.terminal_outlined),
             title: 'Open bridge chat',
-            subtitle: 'Sign in by sending “login” to the bridge bot',
+            subtitle:
+                'Sign in by sending “${bridgeLoginCommand(_network)}” to the '
+                'bridge bot',
             onTap: _openingBot ? null : () => _openBotChat(bot),
           ),
         Padding(

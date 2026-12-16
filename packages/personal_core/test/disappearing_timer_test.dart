@@ -77,7 +77,7 @@ void main() {
   });
 
   group('RoundMediaPolicy.fromContent', () {
-    test('a disappearing message is time limited and not transcribable', () {
+    test('disappearing media opens but is never kept or sent on', () {
       for (final extra in [
         {
           beeperDisappearingTimerKey: {'type': 'after_read', 'timer': 60000},
@@ -90,13 +90,27 @@ void main() {
         },
       ]) {
         final policy = RoundMediaPolicy.fromContent(_audio(extra));
-        expect(policy.isTimeLimited, isTrue);
+        expect(policy.disappearing, isTrue);
+        expect(policy.isTimeLimited, isFalse);
         expect(policy.malformed, isFalse);
-        expect(policy.canPlay, isFalse);
+        expect(policy.canPlay, isTrue);
         expect(policy.canPersist, isFalse);
+        expect(policy.canExport, isFalse);
+        expect(policy.canForward, isFalse);
         expect(policy.canTranscribe, isFalse);
-        expect(policy.placeholderReason, 'limitedMediaUnavailable');
+        expect(policy.placeholderReason, isNull);
       }
+    });
+
+    test('view-once stays closed inside a disappearing chat', () {
+      final policy = RoundMediaPolicy.fromContent(
+        _audio({
+          beeperDisappearingTimerKey: {'type': 'after_send', 'timer': 1000},
+          'com.beeper.view_once': true,
+        }),
+      );
+      expect(policy.canPlay, isFalse);
+      expect(policy.placeholderReason, 'limitedMediaUnavailable');
     });
 
     test('a malformed timer is limited and flagged', () {

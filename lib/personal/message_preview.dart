@@ -18,18 +18,22 @@
 /// "Video: caption"; voice → "Voice message"; other audio → "Audio"; file →
 /// "File" / "File: caption"; location → "Location"; poll → "Poll: question";
 /// gallery (MSC4274) → "Album" / "Album: caption";
-/// emote → "* text"; text/notice → the plain body. "You: " prefixes every
+/// emote → "* text"; call (bridged or native) → "Missed voice call", "Video
+/// call · 3 min", "Voice call · No answer" ([callSummary]), no prefix;
+/// text/notice → the plain body. "You: " prefixes every
 /// type for own messages (account or own bridge ghost, see
 /// [OwnSenderResolver]); other senders get "`<name>`: " in groups and no prefix
 /// in DMs. A deleted message (also one the user is deleting right now) reads
-/// "Message deleted", "You deleted this message", ... ([deletedLabel]) with no
-/// prefix and never its old text. Undecryptable, state and unknown events keep
-/// the SDK's localized fallback without an extra prefix.
+/// "Anna deleted a message", "You deleted a message", "Message deleted", ...
+/// ([deletedPreviewText]) with no prefix, and its old text only when Keep
+/// deleted messages kept it ("Anna deleted: …"). Undecryptable, state and
+/// unknown events keep the SDK's localized fallback without an extra prefix.
 library;
 
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/personal/bridge_notices.dart';
 import 'package:chatloom/personal/bridge_timeline.dart';
+import 'package:chatloom/personal/call_summary.dart';
 import 'package:chatloom/personal/deleted_messages.dart';
 import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/media/gallery_content.dart';
@@ -107,6 +111,9 @@ String? _label(Event event) {
   }
   if (pollResponseTypes.contains(event.type)) return 'Voted in a poll';
   if (pollEndTypes.contains(event.type)) return 'Poll ended';
+  if (matrixCallNotice(event) case final call?) {
+    return bridgeNoticePreview(event, call);
+  }
   if (event.type != EventTypes.Message) return null;
   switch (event.messageType) {
     case MessageTypes.Sticker:
@@ -140,7 +147,10 @@ String? _label(Event event) {
       return '* ${_body(event)}';
     case MessageTypes.Notice:
       // A bridge's own notice reads in ChatLoom's words (BR-08).
-      return bridgeServiceNotice(event)?.text ??
+      return switch (bridgeServiceNotice(event)) {
+            final notice? => bridgeNoticePreview(event, notice),
+            null => null,
+          } ??
           StoryReply.of(event)?.previewLabel ??
           _body(event);
     case MessageTypes.Text:
@@ -255,18 +265,24 @@ String _fallback(Event event, MatrixLocalizations i18n) =>
             ),
           );
 
-/// A deleted message's preview: its kept text marked "Deleted: …" (Keep
-/// deleted messages), otherwise "Message deleted", "You deleted this
-/// message", ...
+/// A deleted message's preview, saying who deleted it: with its kept text
+/// "Anna deleted: …" (Keep deleted messages), otherwise "Anna deleted a
+/// message", "You deleted a message", "Message deleted", ...
 String _deletedPreview(Event event, MatrixLocalizations? i18n) {
   final l10n = _l10nOf(i18n);
   final kept = KeptMessages.of(event);
   if (kept != null) {
     final copy = kept.toEvent(event.room);
     final label = _label(copy) ?? _fallback(copy, i18n ?? _defaultI18n);
-    return l10n.deletedMessagePreview(label);
+    final info = keptDeletionOf(
+      room: event.room,
+      kind: kept.kind,
+      deletedBy: kept.deletedBy,
+      authorId: kept.senderId,
+    );
+    return deletedPreviewText(info, l10n, kept: label);
   }
-  return deletedLabel(event, l10n: l10n);
+  return deletedPreviewText(deletionOf(event), l10n);
 }
 
 /// Label only ("Sticker", "Photo: caption", message text, "Message
@@ -291,8 +307,9 @@ String personalPreview(
 }) {
   // "You deleted this message" already says who; never a "You: " prefix.
   if (isDeletedForDisplay(event)) return _deletedPreview(event, i18n);
-  final notice = bridgeServiceNotice(event);
-  if (notice != null) return notice.text;
+  // Calls say who called with their own words, never a "You: " prefix.
+  final notice = matrixCallNotice(event) ?? bridgeServiceNotice(event);
+  if (notice != null) return bridgeNoticePreview(event, notice);
   final label = _label(event);
   if (label == null) return _fallback(event, i18n ?? _defaultI18n);
   if (own) return 'You: $label';

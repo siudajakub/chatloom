@@ -54,6 +54,8 @@ import 'package:chatloom/personal/performance_probe.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/personal_hub.dart' show RoomPersonalButton;
 import 'package:chatloom/personal/privacy.dart';
+import 'package:chatloom/personal/read_targets.dart'
+    show chatReadMarkerTarget, newestSeenRow;
 import 'package:chatloom/personal/round_video/round_availability.dart';
 import 'package:chatloom/personal/round_video/round_capture_controller.dart';
 import 'package:chatloom/personal/round_video/telegram_media_protocol.dart';
@@ -675,45 +677,57 @@ class ChatController extends State<ChatPageWithRoom>
     );
   }
 
+  /// Items shared or forwarded into this chat (the share sheet opened it).
+  /// Text and message content are sent at once; files open the send
+  /// preview (with the share sheet's HD choice), which checks recipients and
+  /// trust itself before anything is sent.
   Future<void> _shareItems() async {
     final shareItems = widget.shareItems;
     if (shareItems == null || shareItems.isEmpty) return;
     final frozen = _captureAttachmentContext();
-    if (!room.otherPartyCanReceiveMessages) {
-      // The themed snackbar (dock tone, hairline), not a translucent red
-      // block over the chat.
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(L10n.of(context).otherPartyNotLoggedIn),
-          showCloseIcon: true,
-        ),
-      );
-      return;
-    }
-    final proceed = await showTrustUserInRoomDialog(context, frozen.room);
-    if (!mounted || !proceed) return;
-    try {
-      frozen.validate();
-    } catch (_) {
-      return;
-    }
-    for (final item in shareItems) {
-      if (item is FileShareItem) continue;
-      // The bubble shows the send; a refusal the SDK rethrows is explained.
-      if (item is TextShareItem) {
-        unawaited(
-          // Shared text is a message, never a command.
-          frozen.room
-              .sendTextEvent(item.value, parseCommands: false)
-              .then<void>((_) {}, onError: _reportSendFailure),
+    final messages = shareItems
+        .where((item) => item is TextShareItem || item is ContentShareItem)
+        .toList();
+    if (messages.isNotEmpty) {
+      // Only after the member list and device keys are loaded: right after
+      // start the synchronous check reads "nobody" for a bridged chat.
+      final reachable = await frozen.room.confirmOtherPartyCanReceive();
+      if (!mounted) return;
+      if (!reachable) {
+        // The themed snackbar (dock tone, hairline), not a translucent red
+        // block over the chat.
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(L10n.of(context).otherPartyNotLoggedIn),
+            showCloseIcon: true,
+          ),
         );
+        return;
       }
-      if (item is ContentShareItem) {
-        unawaited(
-          frozen.room
-              .sendEvent(item.value.copy())
-              .then<void>((_) {}, onError: _reportSendFailure),
-        );
+      final proceed = await showTrustUserInRoomDialog(context, frozen.room);
+      if (!mounted || !proceed) return;
+      try {
+        frozen.validate();
+      } catch (_) {
+        return;
+      }
+      for (final item in messages) {
+        // The bubble shows the send; a refusal the SDK rethrows is explained.
+        if (item is TextShareItem) {
+          unawaited(
+            // Shared text is a message, never a command.
+            frozen.room
+                .sendTextEvent(item.value, parseCommands: false)
+                .then<void>((_) {}, onError: _reportSendFailure),
+          );
+        }
+        if (item is ContentShareItem) {
+          unawaited(
+            frozen.room
+                .sendEvent(item.value.copy())
+                .then<void>((_) {}, onError: _reportSendFailure),
+          );
+        }
       }
     }
     final files = shareItems
@@ -721,7 +735,8 @@ class ChatController extends State<ChatPageWithRoom>
         .map((item) => item.value)
         .toList();
     if (files.isEmpty) return;
-    await _pickAttachments(() async => files);
+    final hd = shareItems.whereType<ShareQualityItem>().lastOrNull?.hd ?? false;
+    await _pickAttachments(() async => files, hd: hd);
   }
 
   KeyEventResult _customEnterKeyHandling(FocusNode node, KeyEvent evt) {
@@ -1950,30 +1965,21 @@ class ChatController extends State<ChatPageWithRoom>
     // We do not set read marker if timeline is empty
     if (timeline == null || timeline.events.isEmpty) return;
 
-    eventId ??= timeline.events.firstWhereOrNull((event) {
-      if (isTelegramMediaControl(event.type)) return false;
-      if (event.eventId == room.lastEvent?.eventId) return true;
-      if (room.client.pushruleEvaluator.match(event).notify) {
-        return true;
-      }
-      final original = event.originalSource;
-      if (original != null &&
-          room.client.pushruleEvaluator
-              .match(Event.fromMatrixEvent(original, room))
-              .notify) {
-        return true;
-      }
-      return false;
-    })?.eventId;
-
-    if (setOnLatestEvent && (room.hasNewMessages || room.isUnread)) {
-      eventId ??= timeline.events
-          .firstWhereOrNull(
-            (event) =>
-                !isTelegramMediaControl(event.type) && event.isVisibleInGui,
-          )
-          ?.eventId;
-    }
+    // At the live bottom of a chat the server counts unread: the newest
+    // server event of any type, so a newer reaction, edit or call event
+    // cannot keep the chat unread (see [chatReadMarkerTarget]).
+    eventId ??= chatReadMarkerTarget(
+      room,
+      timeline.events,
+      notifies: (event) {
+        if (room.client.pushruleEvaluator.match(event).notify) return true;
+        final original = event.originalSource;
+        return original != null &&
+            room.client.pushruleEvaluator
+                .match(Event.fromMatrixEvent(original, room))
+                .notify;
+      },
+    );
     if (timeline.events.any(
       (event) => event.eventId == eventId && isTelegramMediaControl(event.type),
     ))
@@ -2003,6 +2009,11 @@ class ChatController extends State<ChatPageWithRoom>
         scrollController.hasClients &&
         scrollController.position.pixels <= 1) {
       final seenEventId = eventId;
+      // The reopen position stays on a row: the marker itself may be on a
+      // newer reaction or edit ([chatReadMarkerTarget]).
+      final seenRowId = setOnLatestEvent
+          ? newestSeenRow(timeline.events)?.eventId ?? eventId
+          : eventId;
       final seenRoom = room;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted ||
@@ -2026,9 +2037,9 @@ class ChatController extends State<ChatPageWithRoom>
             live.allowNewEvent) {
           SeenPositions.instance.record(
             seenRoom,
-            seenEventId,
+            seenRowId,
             originServerTs: live.events
-                .firstWhereOrNull((e) => e.eventId == seenEventId)
+                .firstWhereOrNull((e) => e.eventId == seenRowId)
                 ?.originServerTs,
           );
         }
@@ -2528,6 +2539,7 @@ class ChatController extends State<ChatPageWithRoom>
   Future<void> _pickAttachments(
     Future<List<XFile>> Function() pick, {
     bool asFiles = false,
+    bool hd = false,
   }) async {
     if (!mounted || _attachmentPending || _personalSending) return;
     final frozen = _captureAttachmentContext();
@@ -2550,6 +2562,7 @@ class ChatController extends State<ChatPageWithRoom>
           replyTo: frozen.replyTo,
           initialCaption: originalValue.text,
           sendAsFiles: asFiles,
+          initialHd: hd,
           composeContext: frozen,
           threadRootEventId: frozen.threadRootEventId,
           threadLastEventId: frozen.threadLastEventId,

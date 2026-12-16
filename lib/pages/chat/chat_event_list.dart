@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:chatloom/config/themes.dart';
 import 'package:chatloom/l10n/l10n.dart';
@@ -901,32 +902,46 @@ class ConversationUnreadDivider extends StatelessWidget {
         horizontal: NotionSpace.md,
         vertical: NotionSpace.xs,
       ),
-      child: Row(
-        children: [
-          line,
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: NotionSpace.xs),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: notion.colors.surface,
-                borderRadius: NotionRadius.pillAll,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: NotionSpace.sm,
-                  vertical: NotionSpace.xxs,
+      // Large text on a narrow phone wraps the label instead of overflowing.
+      child: LayoutBuilder(
+        builder: (context, constraints) => Row(
+          children: [
+            line,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: NotionSpace.xs),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: math.max(
+                    0,
+                    constraints.maxWidth - 2 * NotionSpace.xs,
+                  ),
                 ),
-                child: Text(
-                  labelFor(count),
-                  style: notion.typography.captionMuted.copyWith(
-                    fontWeight: FontWeight.w600,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: notion.colors.surface,
+                    borderRadius: NotionRadius.lgAll,
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: NotionSpace.sm,
+                      vertical: NotionSpace.xxs,
+                    ),
+                    child: Text(
+                      labelFor(count),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: notion.typography.captionMuted.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          line,
-        ],
+            line,
+          ],
+        ),
       ),
     );
   }

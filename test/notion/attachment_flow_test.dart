@@ -11,6 +11,7 @@ import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/media/caption_followup.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
 import 'package:chatloom/personal/media/outgoing_media.dart';
+import 'package:chatloom/personal/share/network_media_profile.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
@@ -44,6 +45,8 @@ typedef _Send = ({
   int? shrink,
   Map<String, dynamic>? extra,
 });
+
+final _whatsapp = NetworkMediaProfiles.table['whatsapp']!;
 
 class _MediaRoom extends ConversationRoom {
   final sent = <_Send>[];
@@ -387,7 +390,7 @@ void main() {
           choosingFrom = current;
           return AttachmentDestination(
             room: second,
-            preflight: (context, files, caption) async {
+            preflight: (context, files, caption, _) async {
               checked.add(second.id);
               return true;
             },
@@ -683,7 +686,7 @@ void main() {
     expect(a.reads + b.reads, before);
   });
 
-  testWidgets('photos are compressed at 2048 px without asking (MD-01)', (
+  testWidgets('photos are compressed for the network without asking (MD-01)', (
     tester,
   ) async {
     OutgoingEcho.debugWriter = FakeEchoes();
@@ -694,7 +697,8 @@ void main() {
     await tester.pumpAndSettle();
     final sent = room.sent.single;
     expect(sent.msgtype, MessageTypes.Image);
-    expect(sent.shrink, MediaQuality.photoMaxSide);
+    // The fixture is a WhatsApp chat: its standard side (wave 17 table).
+    expect(sent.shrink, _whatsapp.standard.photoMaxSide);
     expect(find.byType(AlertDialog), findsNothing);
   });
 
@@ -735,7 +739,9 @@ void main() {
     expect(find.byTooltip('Send with less data'), findsOneWidget);
   });
 
-  testWidgets('HD sends photos at 2560 px, for this send only', (tester) async {
+  testWidgets('HD sends photos at the network HD size, for this send only', (
+    tester,
+  ) async {
     OutgoingEcho.debugWriter = FakeEchoes();
     addTearDown(() => OutgoingEcho.debugWriter = null);
     final room = _MediaRoom(_MediaClient());
@@ -757,7 +763,7 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(room.sent.single.msgtype, MessageTypes.Image);
-    expect(room.sent.single.shrink, MediaQuality.photoHdMaxSide);
+    expect(room.sent.single.shrink, _whatsapp.hd.photoMaxSide);
     expect(
       MediaProfile.ofPhotoMaxSide(room.sent.single.shrink!),
       MediaProfile.hd,
@@ -819,7 +825,7 @@ void main() {
       MessageTypes.Video,
       MessageTypes.Image,
     ]);
-    expect(room.sent.last.shrink, MediaQuality.photoMaxSide);
+    expect(room.sent.last.shrink, _whatsapp.standard.photoMaxSide);
   });
 
   testWidgets('a plain file shows no HD chip and no quality question', (

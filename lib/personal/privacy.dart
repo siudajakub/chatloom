@@ -263,7 +263,9 @@ abstract final class PersonalPrivacy {
           // Marking a voice note listened transfers nothing: only limited
           // (view-once) or malformed media stays excluded.
           final playable = VoicePlayback.isVoice(sourceEvent)
-              ? !mediaPolicy.isTimeLimited && !mediaPolicy.malformed
+              ? !mediaPolicy.isTimeLimited &&
+                    !mediaPolicy.disappearing &&
+                    !mediaPolicy.malformed
               : mediaPolicy.canPlay;
           if (sourceRoom != room ||
               !extension.operation('playback_receipts').allowed ||

@@ -223,8 +223,12 @@ class PersonalReplica {
   final transcriptCancellations = <String>{};
   final summaryCancellations = <String>{};
 
-  /// Automatic re-publications of one unconfirmed metadata change (a fresh
+  /// Automatic re-publications of an unconfirmed pairing request (a fresh
   /// operation id, see [reissue]) before only the user can resend it.
+  /// Metadata changes have no such limit: they are idempotent (the worker's
+  /// revision check refuses a stale copy), so they keep going out, spaced by
+  /// the caller's backoff, until the worker answers. A one-off problem (no
+  /// network, a worker restart, a missing room key) never strands them.
   static const maxAutomaticReissues = 2;
 
   /// Automatic rebases of this device's own change onto a newer revision
@@ -571,6 +575,19 @@ class PersonalReplica {
         : null;
   }
 
+  /// Prefix of the synced "Move down" keys (`moved-down:<entity>`).
+  static const movedDownPrefix = 'moved-down:';
+
+  /// Whether the value this device shows for [entity] is one it sent itself
+  /// (one of its last few writes), not another device's.
+  bool wroteCurrent(String entity) {
+    final record = _records[entity];
+    if (record == null) return false;
+    final value = record['localValue'] ?? record['serverValue'];
+    final sent = record['sentDigests'] as List? ?? const [];
+    return sent.contains(_digest(value is Map ? value : null));
+  }
+
   /// Whether [opId] was handed to the journal at least once.
   bool isAttempted(String opId) {
     final op = pending[opId];
@@ -596,8 +613,9 @@ class PersonalReplica {
   /// did process (only its answer was lost) comes back as a refusal with the
   /// real state, never as a second job or charge. An acknowledgement of the
   /// old id that still arrives is applied like any other result.
-  /// [automatic] re-issues only metadata changes and the pairing request, at
-  /// most [maxAutomaticReissues] times per change; paid or sending jobs
+  /// [automatic] re-issues only metadata changes and resyncs (without limit,
+  /// see [maxAutomaticReissues]) and the pairing request (at most
+  /// [maxAutomaticReissues] times); paid or sending jobs
   /// (transcripts, schedules, reminders) are only resent when the user asks.
   /// Returns the new operation, or null when [opId] is not an attempted
   /// command.
@@ -608,9 +626,10 @@ class PersonalReplica {
     final op = pending[opId];
     if (op == null) return null;
     final metadata = op.kind == 'metadata.put' || op.kind == 'metadata.delete';
-    if (automatic && !metadata && op.kind != 'worker.pairing') {
-      return null;
-    }
+    // A resync whose answer was lost would block every later one, as only
+    // one may wait at a time. It changes nothing, so it has no limit either.
+    final unlimited = metadata || op.kind == 'metadata.resync';
+    if (automatic && !unlimited && op.kind != 'worker.pairing') return null;
     final record = _record(op.entityId);
     final commands = Map<String, dynamic>.from(
       record['commands'] as Map? ?? {},
@@ -618,7 +637,7 @@ class PersonalReplica {
     final attempted = (record['attempted'] as List? ?? []).cast<String>();
     if (commands[opId] is! Map || !attempted.contains(opId)) return null;
     final count = record['reissues'] as int? ?? 0;
-    if (automatic && count >= maxAutomaticReissues) return null;
+    if (automatic && !unlimited && count >= maxAutomaticReissues) return null;
     final put = op.kind == 'metadata.put';
     final fresh = _operation(
       op.kind,
@@ -626,7 +645,13 @@ class PersonalReplica {
       put && record['localValue'] is Map
           ? {'value': record['localValue']}
           : Map<String, dynamic>.from(op.payload),
-      op.kind == 'worker.pairing' ? op.baseRevision : record['revision'] as int,
+      // The revision the change was based on, not the newest one known: a
+      // foreign result may have advanced it since (another device changed
+      // the entity while the worker could not read this command). Sent at
+      // that newer revision the old value would be accepted over the newer
+      // change; at its own base it comes back as a refusal and is settled
+      // like any concurrent change (later tap wins for Move down).
+      op.baseRevision,
     );
     commands.remove(opId);
     record['commands'] = commands;
@@ -732,8 +757,12 @@ class PersonalReplica {
   /// that say the same thing settle as equal, otherwise the newer one wins
   /// and the other stays readable as a draft copy. Clearing a draft (a send)
   /// wins over a concurrent edit, which is kept as a copy, so sent text never
-  /// comes back. Returns whether [record] changed.
+  /// comes back. "Move down" settles the same way ([_settleMovedDown]).
+  /// Returns whether [record] changed.
   bool _settleDraftConflict(String entity, Map<String, dynamic> record) {
+    if (entity.startsWith(movedDownPrefix)) {
+      return _settleMovedDown(entity, record);
+    }
     final conflict = record['conflict'];
     if (!entity.startsWith('draft:') ||
         conflict is! Map ||
@@ -761,6 +790,43 @@ class PersonalReplica {
     }
     _resolve(entity, record, keepLocal: keepLocal);
     return true;
+  }
+
+  /// "Move down" has no versions worth asking about: the later tap wins on
+  /// every device ([movedDownTime]), so a change that waited on an offline
+  /// device never overrides a newer one made elsewhere, and a newer one is
+  /// written again over an older one. Before 2026-12-13 the change that
+  /// reached the worker last won, whatever its age.
+  bool _settleMovedDown(String entity, Map<String, dynamic> record) {
+    final conflict = record['conflict'];
+    if (conflict is! Map ||
+        record['jobKind'] != null ||
+        record['metadataInFlight'] != null) {
+      return false;
+    }
+    final proposed = _proposedOf(record, conflict);
+    final existing = _existingOf(record, conflict);
+    if (_equalValues(existing, proposed)) {
+      _settleEqual(record, conflict, existing);
+      return true;
+    }
+    _resolve(
+      entity,
+      record,
+      keepLocal: movedDownTime(proposed) > movedDownTime(existing),
+    );
+    return true;
+  }
+
+  /// When a "Move down" value was written: its tap time `at`, else (values
+  /// of older versions) its cutoff `until`, which was at most the tap time.
+  /// A missing value is oldest.
+  static int movedDownTime(Object? value) {
+    if (value is! Map) return -1;
+    final at = value['at'];
+    if (at is int) return at;
+    final until = value['until'];
+    return until is int ? until : 0;
   }
 
   void _settleEqual(
@@ -1246,7 +1312,10 @@ class PersonalReplica {
       }
     } else if (latest) {
       record['revision'] = revision;
-      if (result.kind == 'worker.pairing.result') record.remove('reissues');
+      if (result.kind == 'worker.pairing.result' ||
+          result.kind == 'metadata.resync.result') {
+        record.remove('reissues');
+      }
       if ({
         'transcript.result',
         'schedule.result',

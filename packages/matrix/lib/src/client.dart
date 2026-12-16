@@ -172,12 +172,14 @@ class Client extends MatrixApi {
   /// event. Null (the default) keeps upstream behaviour.
   bool Function(String transactionId)? fileSendCancelled;
 
-  /// ChatLoom: called for every live (sync timeline) redaction of a stored
-  /// message, before the redaction is applied anywhere: the room preview
-  /// ([Room.lastEvent]), the database and open timelines. The sync waits for
-  /// the returned future, so the callback must bound its own time. Errors are
-  /// logged by type only and ignored. Null (the default) keeps upstream
-  /// behaviour: nothing is read and nothing waits.
+  /// ChatLoom: called for every redaction of a stored, still intact message
+  /// that a sync or a history page delivers (the redaction itself, or the
+  /// server's already redacted copy of the message), before it is applied
+  /// anywhere: the room preview ([Room.lastEvent]), the database and open
+  /// timelines. The sync waits for the returned future, so the callback must
+  /// bound its own time. Errors are logged by type only and ignored. Null
+  /// (the default) keeps upstream behaviour: nothing is read and nothing
+  /// waits.
   Future<void> Function(RedactionCapture capture)? onBeforeRedaction;
 
   /// How many stored timeline events [onBeforeRedaction] searches for the
@@ -3227,11 +3229,18 @@ class Client extends MatrixApi {
   /// ChatLoom: reads the message [redaction] removes (and its newest edit by
   /// its author) while it is still stored, and hands both to
   /// [onBeforeRedaction]. Nothing is logged but the error type.
-  Future<void> _captureBeforeRedaction(Room room, MatrixEvent redaction) async {
+  Future<void> _captureBeforeRedaction(
+    Room room,
+    MatrixEvent redaction, {
+    String? target,
+    bool live = true,
+  }) async {
     final hook = onBeforeRedaction;
     if (hook == null) return;
     final redacts =
-        redaction.redacts ?? redaction.content.tryGet<String>('redacts');
+        redaction.redacts ??
+        redaction.content.tryGet<String>('redacts') ??
+        target;
     if (redacts == null) return;
     try {
       final preview = room.lastEvent;
@@ -3260,11 +3269,40 @@ class Client extends MatrixApi {
           redaction: Event.fromMatrixEvent(redaction, room),
           original: original,
           latestEdit: edit,
+          live: live,
         ),
       );
     } catch (e) {
       Logs().w('Redaction capture failed (${e.runtimeType})');
     }
+  }
+
+  /// ChatLoom: [event] arrived redacted (`unsigned.redacted_because`) and
+  /// may replace a stored intact copy: hands that copy to
+  /// [onBeforeRedaction] with the redaction the server attached.
+  Future<void> _captureRedactedCopy(
+    Room room,
+    MatrixEvent event,
+    Map because,
+  ) async {
+    final MatrixEvent redaction;
+    try {
+      final json = Map<String, Object?>.from(because);
+      redaction = MatrixEvent.fromJson(json);
+    } catch (e) {
+      Logs().w('Redaction capture failed (${e.runtimeType})');
+      return;
+    }
+    if (redaction.type != EventTypes.Redaction) return;
+    final redacts =
+        redaction.redacts ?? redaction.content.tryGet<String>('redacts');
+    if (redacts != null && redacts != event.eventId) return;
+    await _captureBeforeRedaction(
+      room,
+      redaction,
+      target: event.eventId,
+      live: false,
+    );
   }
 
   Future<void> _handleRoomEvents(
@@ -3339,12 +3377,25 @@ class Client extends MatrixApi {
         }
       }
       // ChatLoom: the redacted message is still intact here (see
-      // [onBeforeRedaction]).
-      if (type == EventUpdateType.timeline &&
-          event.type == EventTypes.Redaction &&
+      // [onBeforeRedaction]): a live or paged redaction, or the server's
+      // already redacted copy of a message stored intact (a sync gap paged
+      // later, a jump into history), which would overwrite it.
+      if ((type == EventUpdateType.timeline ||
+              type == EventUpdateType.history) &&
           event is MatrixEvent &&
           onBeforeRedaction != null) {
-        await _captureBeforeRedaction(room, event);
+        if (event.type == EventTypes.Redaction) {
+          await _captureBeforeRedaction(
+            room,
+            event,
+            live: type == EventUpdateType.timeline,
+          );
+        } else {
+          final because = event.unsigned?['redacted_because'];
+          if (because is Map) {
+            await _captureRedactedCopy(room, event, because);
+          }
+        }
       }
       await _updateRoomsByEventUpdate(room, event, type);
       if (store) {
@@ -4854,11 +4905,17 @@ class RedactionCapture {
   /// The newest stored `m.replace` of [original] by its author, if any.
   final Event? latestEdit;
 
+  /// Whether the redaction itself came down the forward sync. False for a
+  /// history page or a redacted copy of the message: an older deletion found
+  /// later, which should be kept but not announced.
+  final bool live;
+
   const RedactionCapture({
     required this.room,
     required this.redaction,
     required this.original,
     this.latestEdit,
+    this.live = true,
   });
 
   @override

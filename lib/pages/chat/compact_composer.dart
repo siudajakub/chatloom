@@ -697,14 +697,21 @@ class _ComposerStripChoice extends StatelessWidget {
     mainAxisSize: MainAxisSize.min,
     children: [
       SizedBox(height: NotionSize.touchTarget, child: child),
-      ExcludeSemantics(
-        excluding: excludeLabel,
-        child: Text(
-          label,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: context.notion.typography.caption,
+      // The label sits as close under the glyph as the glyph sits under the
+      // cell's top, and keeps the same room below it, so stacked rows and
+      // the composer under the strip are evenly spaced (and a pressed
+      // attachment's highlight does not end at the label's baseline).
+      Padding(
+        padding: const EdgeInsets.only(bottom: NotionSpace.xs),
+        child: ExcludeSemantics(
+          excluding: excludeLabel,
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: context.notion.typography.caption,
+          ),
         ),
       ),
     ],
@@ -741,8 +748,15 @@ class _ComposerActionStrip extends StatelessWidget {
               alignment: Alignment.bottomCenter,
               child: FadeTransition(
                 opacity: progress,
+                // The glyphs sit 12 dp inside their 48 dp cells: with 8 dp
+                // above and 12 dp below (plus each label's 8 dp) the strip
+                // has 20 dp of air above its first glyph, between its rows
+                // and above the editor, like the bottom of a Notion sheet.
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: NotionSpace.xs),
+                  padding: const EdgeInsets.only(
+                    top: NotionSpace.xs,
+                    bottom: NotionSpace.sm,
+                  ),
                   child: child,
                 ),
               ),

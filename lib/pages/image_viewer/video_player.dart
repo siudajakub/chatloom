@@ -10,6 +10,7 @@ import 'package:chatloom/pages/chat/events/inline_loop_video.dart';
 import 'package:chatloom/pages/chat/events/round_video_view.dart';
 import 'package:chatloom/personal/media/cancellable_download.dart';
 import 'package:chatloom/personal/media/media_access.dart';
+import 'package:chatloom/personal/media/media_diagnostics.dart';
 import 'package:chatloom/personal/media_transcript.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/round_video/round_playback_coordinator.dart';
@@ -320,7 +321,8 @@ class EventVideoPlayerState extends State<EventVideoPlayer> {
           identical(_videoPlayerController, videoPlayerController)) {
         await videoPlayerController.play();
       }
-    } catch (_) {
+    } catch (error) {
+      logMediaFailure(widget.event, error);
       await _disposeControllers();
       if (mounted) setState(() => _loadFailed = true);
     } finally {
@@ -518,26 +520,25 @@ class EventVideoPlayerState extends State<EventVideoPlayer> {
     }
   }
 
-  Future<void> _toggleMute() => _perform(
-    (video) => video.setVolume(video.value.volume > 0 ? 0 : 1),
-  );
+  Future<void> _toggleMute() =>
+      _perform((video) => video.setVolume(video.value.volume > 0 ? 0 : 1));
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => _reel
         ? _reelLayout(context, constraints)
         : MediaTranscriptBuilder(
-      event: widget.event,
-      builder: (context, transcript) => ValueListenableBuilder<bool>(
-        valueListenable: MediaTranscriptPreference.visible,
-        builder: (context, visible, _) => _layout(
-          context,
-          constraints,
-          transcript,
-          visible ? transcript : null,
-        ),
-      ),
-    ),
+            event: widget.event,
+            builder: (context, transcript) => ValueListenableBuilder<bool>(
+              valueListenable: MediaTranscriptPreference.visible,
+              builder: (context, visible, _) => _layout(
+                context,
+                constraints,
+                transcript,
+                visible ? transcript : null,
+              ),
+            ),
+          ),
   );
 
   /// The shared reel full screen: the picture fills the page (9:16 on a

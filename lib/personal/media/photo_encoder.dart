@@ -501,12 +501,15 @@ Future<MatrixImageFileResizedResponse?> _encodePhoto(
     if (arguments.maxDimension <= MediaQuality.thumbnailMaxSide) return null;
     throw const MediaPreparationException();
   }
+  // A network preset packs its JPEG quality above the side (PhotoTarget).
+  final (maxSide, quality) = PhotoTarget.unpack(arguments.maxDimension);
   final plan = PhotoPlan.decide(
     format: header.format,
     width: width,
     height: height,
     bytes: bytes.length,
-    maxSide: arguments.maxDimension,
+    maxSide: maxSide,
+    jpegQuality: quality,
     hasAlpha: header.hasAlpha,
     animated: header.animated,
     orientation: header.orientation,

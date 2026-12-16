@@ -9,6 +9,7 @@ import 'package:personal_core/personal_core.dart';
 
 import 'encrypted_media_cache.dart';
 import 'protected_matrix_database.dart';
+import 'shared_media_alias.dart';
 import 'video_file_cache.dart';
 
 /// Thrown by [downloadAttachmentCancellable] after [MediaDownloadToken.cancel].
@@ -48,6 +49,9 @@ class MediaDownloadToken {
 /// cached copy that fails that check is dropped and downloaded again.
 /// Unencrypted-room reels stay exclusively in the authenticated SQLCipher
 /// cache under a one-day key, never in the ciphertext-only disk cache.
+/// An encrypted reel or story video whose source an earlier message already
+/// brought ([SharedMediaAlias]) plays that message's cached copy instead of
+/// downloading its own upload of the same video.
 /// [videoCache] overrides the shared cache (tests).
 Future<MatrixFile> downloadAttachmentCancellable(
   Event event, {
@@ -126,6 +130,47 @@ Future<MatrixFile> downloadAttachmentCancellable(
           path: '/native/${VideoFileCache.keyFor(account!, mxc!)}',
         );
 
+  // Same shared video, another upload: one copy on disk and on the wire.
+  final aliasSource = cache != null && reel && protectedDatabase != null
+      ? SharedMediaAlias.sourceOf(event)
+      : null;
+  final aliasKey = aliasSource == null
+      ? null
+      : SharedMediaAlias.keyFor(account!, aliasSource);
+  SharedMediaCopy? aliased;
+  if (aliasKey != null) {
+    aliased = await SharedMediaAlias.read(protectedDatabase!, aliasKey);
+    checkCancellation();
+    if (aliased != null) {
+      final shared = await SharedMediaAlias.reuse(
+        database: protectedDatabase,
+        key: aliasKey,
+        event: event,
+        copy: aliased,
+        read: (other) => _readCached(
+          cache!,
+          VideoFileCache.keyFor(account!, other),
+          reel: true,
+        ),
+        drop: (other) => _removeCached(
+          cache!,
+          VideoFileCache.keyFor(account!, other),
+          reel: true,
+        ),
+        decrypt: (shadow, ciphertext) => shadow.downloadAndDecryptAttachment(
+          cacheAttachment: false,
+          onDownloadProgress: progress,
+          downloadCallback: (_) async {
+            progress(ciphertext.lengthInBytes);
+            return ciphertext;
+          },
+        ),
+        check: checkCancellation,
+      );
+      if (shared != null) return shared;
+    }
+  }
+
   if (reel && mxc != null) {
     // Previous versions let the SDK keep small reels for thirty days. The
     // one-day ciphertext cache replaces those copies on explicit playback.
@@ -138,9 +183,11 @@ Future<MatrixFile> downloadAttachmentCancellable(
   }
 
   var fromCache = false;
+  var cachedCopy = false;
   Future<MatrixFile> attempt({required bool useCached}) async {
     Uint8List? downloaded;
     fromCache = false;
+    cachedCopy = false;
     checkCancellation();
     final file = await event.downloadAndDecryptAttachment(
       // Do not let a small reel fall back to the SDK's thirty-day cache.
@@ -190,7 +237,7 @@ Future<MatrixFile> downloadAttachmentCancellable(
     if (cache != null && transferred != null && !fromCache) {
       // Finish the atomic store before playback can be reopened. Otherwise
       // an immediate second tap can miss a background partial write.
-      await _storeCached(cache, key!, transferred, reel: reel);
+      cachedCopy = await _storeCached(cache, key!, transferred, reel: reel);
       // The file cache serializes writes and clear, and discards writes from
       // an older generation. Deleting by key here could erase a newer retry.
     }
@@ -200,12 +247,22 @@ Future<MatrixFile> downloadAttachmentCancellable(
       // Reject stale delivery below, without deleting a newer same-key row.
     }
     checkCancellation();
+    if (fromCache) cachedCopy = true;
+    return file;
+  }
+
+  /// Later messages of this source reuse the copy now in the cache.
+  Future<MatrixFile> remember(MatrixFile file) async {
+    if (aliasKey != null && cachedCopy && aliased?.mxc != mxc) {
+      await SharedMediaAlias.write(protectedDatabase!, aliasKey, event);
+      checkCancellation();
+    }
     return file;
   }
 
   try {
     try {
-      return await attempt(useCached: true);
+      return await remember(await attempt(useCached: true));
     } on MediaDownloadCancelled {
       rethrow;
     } on http.RequestAbortedException {
@@ -220,7 +277,7 @@ Future<MatrixFile> downloadAttachmentCancellable(
       // and download once more.
       if (cache != null) await _removeCached(cache, key!, reel: reel);
       if (sqlCache != null) await _removeSqlCached(sqlCache, sqlKey!);
-      return await attempt(useCached: false);
+      return await remember(await attempt(useCached: false));
     }
   } on http.RequestAbortedException {
     throw const MediaDownloadCancelled();
@@ -281,16 +338,17 @@ Future<Uint8List?> _readCached(
   }
 }
 
-Future<void> _storeCached(
+Future<bool> _storeCached(
   VideoFileCache cache,
   String key,
   Uint8List ciphertext, {
   required bool reel,
 }) async {
   try {
-    await cache.write(key, ciphertext, reel: reel);
+    return await cache.write(key, ciphertext, reel: reel);
   } catch (error) {
     Logs().w('video_cache_write_failed', error.runtimeType.toString());
+    return false;
   }
 }
 

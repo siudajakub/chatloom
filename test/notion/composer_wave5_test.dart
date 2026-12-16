@@ -148,6 +148,8 @@ void main() {
         ..state(EventTypes.Encryption, {
           'algorithm': AlgorithmTypes.megolmV1AesSha2,
         });
+      // A native Matrix chat: a bridged one never shows the notice.
+      room.states.remove('m.bridge');
       final loaded = Completer<void>();
       await tester.pumpWidget(
         _app(
@@ -175,6 +177,22 @@ void main() {
       expect(find.byType(TextField), findsOneWidget);
     },
   );
+
+  testWidgets('recipient notice stays hidden for a bridged chat', (
+    tester,
+  ) async {
+    final client = ConversationClient();
+    // The ghost alone is loaded (no devices); the bridge bot decrypts.
+    final room = ConversationRoom(client, '!bridged:example.invalid')
+      ..state(EventTypes.Encryption, {
+        'algorithm': AlgorithmTypes.megolmV1AesSha2,
+      });
+    await tester.pumpWidget(
+      _app(ComposerRecipientNotice(room: room, confirm: (_) async {})),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(ComposerRecipientNotice.text), findsNothing);
+  });
 
   testWidgets('recipient notice stays hidden for an unencrypted chat', (
     tester,

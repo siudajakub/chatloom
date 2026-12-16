@@ -174,7 +174,7 @@ class _SettingsMediaPageState extends State<SettingsMediaPage> {
           _toggle(
             AppSettings.personalDataSaver,
             title: 'Data saver',
-            subtitle: 'Use previews; tap to download large original images',
+            subtitle: 'On mobile data, tap to download large photos',
           ),
           _toggle(
             AppSettings.personalAutoDownloadVoiceRounds,

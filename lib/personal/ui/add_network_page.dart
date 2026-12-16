@@ -395,7 +395,9 @@ class _AddNetworkPageState extends State<AddNetworkPage> {
           key: const ValueKey('add-network-bot-chat'),
           leading: const Icon(Icons.terminal_outlined),
           title: 'Open bridge chat',
-          subtitle: 'Sign in by sending “login” to the bridge bot instead',
+          subtitle:
+              'Sign in by sending “${bridgeLoginCommand(entry.network)}” to '
+              'the bridge bot instead',
           trailing: _openingBot
               ? const NotionDelayedSpinner(delay: Duration.zero)
               : null,
@@ -552,7 +554,8 @@ class _AddNetworkPageState extends State<AddNetworkPage> {
       title: 'Finish in the bridge chat',
       message:
           '$label asked for a sign-in step ChatLoom can’t show yet. Open the '
-          'bridge chat and send “login” to sign in there.',
+          'bridge chat and send “${bridgeLoginCommand(_selected?.network)}” '
+          'to sign in there.',
       actionLabel: bot == null ? null : 'Open bridge chat',
       actionBusy: _openingBot,
       onAction: bot == null ? null : () => _openBotChat(bot),

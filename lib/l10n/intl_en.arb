@@ -2469,7 +2469,7 @@
     "showOriginalMessage": "Show original message",
     "messageDeleted": "Message deleted",
     "@messageDeleted": {
-        "description": "Placeholder and preview of a message another person deleted."
+        "description": "Placeholder and preview of a deleted message when nobody can be named (a bridge bot removed it, or the name is unknown)."
     },
     "youDeletedThisMessage": "You deleted this message",
     "@youDeletedThisMessage": {
@@ -2521,6 +2521,48 @@
     "keptOnThisDevice": "Kept on this device only. Others no longer see it.",
     "@keptOnThisDevice": {
         "description": "Explains a deleted message kept by Keep deleted messages."
+    },
+    "userDeletedThisMessage": "{username} deleted this message",
+    "@userDeletedThisMessage": {
+        "description": "Placeholder of a message its author deleted, when the content was not kept.",
+        "placeholders": {
+            "username": {
+                "type": "String"
+            }
+        }
+    },
+    "youDeletedAMessage": "You deleted a message",
+    "@youDeletedAMessage": {
+        "description": "Inbox preview and reply quote of a message the user deleted."
+    },
+    "userDeletedPreview": "{username} deleted: {preview}",
+    "@userDeletedPreview": {
+        "description": "Inbox preview of a deleted message whose text was kept on this device, with who deleted it.",
+        "placeholders": {
+            "username": {
+                "type": "String"
+            },
+            "preview": {
+                "type": "String"
+            }
+        }
+    },
+    "youDeletedPreview": "You deleted: {preview}",
+    "@youDeletedPreview": {
+        "description": "Inbox preview of a message the user deleted whose text was kept on this device.",
+        "placeholders": {
+            "preview": {
+                "type": "String"
+            }
+        }
+    },
+    "keptYouDeletedLabel": "You deleted this",
+    "@keptYouDeletedLabel": {
+        "description": "Chip on a kept message the user deleted; followed by the time."
+    },
+    "keptDisappearedLabel": "Disappeared",
+    "@keptDisappearedLabel": {
+        "description": "Chip on a kept view-once or disappearing message; followed by the time."
     },
     "userDeletedAMessage": "{username} deleted a message",
     "@userDeletedAMessage": {

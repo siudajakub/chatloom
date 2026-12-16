@@ -1090,6 +1090,65 @@ void main() {
     );
     expect(store.outbox.map((e) => e['opId']).toSet(), hasLength(before + 7));
   });
+  test('metadata.resync says when it was cut and continues after it', () {
+    // Stored directly: the cap is what matters, not how the rows got there.
+    for (var i = 0; i < WorkerEngine.maxResyncRows + 2; i++) {
+      store.saveMetadata('org:${i.toString().padLeft(5, '0')}', 1, false, {
+        'n': i,
+      });
+    }
+    store.saveMetadata('nickname:x', 1, false, {'name': 'N'});
+    final before = store.outbox.length;
+    engine.accept(
+      op('cut', 'metadata.resync', 'resync', {
+        'prefixes': ['org:', 'nickname:'],
+      }),
+    );
+    final first = store.outbox.skip(before).toList();
+    final answer = Map<String, dynamic>.from(first.last['payload'] as Map);
+    expect(first.last['kind'], 'metadata.resync.result');
+    expect(answer['count'], WorkerEngine.maxResyncRows);
+    expect(answer['truncated'], isTrue);
+    expect(answer['next'], 'org:01999');
+    final mid = store.outbox.length;
+    engine.accept(
+      op('cut-2', 'metadata.resync', 'resync', {
+        'prefixes': ['org:', 'nickname:'],
+        'after': answer['next'],
+      }),
+    );
+    final second = store.outbox.skip(mid).toList();
+    expect(second.map((e) => e['entityId']), [
+      'org:02000',
+      'org:02001',
+      'nickname:x',
+      'resync',
+    ]);
+    final done = Map<String, dynamic>.from(second.last['payload'] as Map);
+    expect(done['count'], 3);
+    expect(done['truncated'], isFalse);
+    expect(done.containsKey('next'), isFalse);
+  });
+  test('metadata.resync cut at a prefix boundary continues at that prefix', () {
+    for (var i = 0; i < WorkerEngine.maxResyncRows; i++) {
+      store.saveMetadata('org:${i.toString().padLeft(5, '0')}', 1, false, {
+        'n': i,
+      });
+    }
+    store.saveMetadata('nickname:x', 1, false, {'name': 'N'});
+    final before = store.outbox.length;
+    engine.accept(
+      op('edge', 'metadata.resync', 'resync', {
+        'prefixes': ['org:', 'nickname:'],
+      }),
+    );
+    final answer = Map<String, dynamic>.from(
+      store.outbox.skip(before).last['payload'] as Map,
+    );
+    expect(answer['count'], WorkerEngine.maxResyncRows);
+    expect(answer['truncated'], isTrue);
+    expect(answer['next'], 'nickname:');
+  });
   test('metadata.resync rejects malformed prefixes', () {
     for (final payload in [
       <String, dynamic>{},
@@ -1099,6 +1158,10 @@ void main() {
       },
       {
         'prefixes': [':'],
+      },
+      {
+        'prefixes': ['org:'],
+        'after': 7,
       },
     ]) {
       expect(

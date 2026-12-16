@@ -48,6 +48,15 @@ const addNetworkBridgeNames = [
   'googlechat',
 ];
 
+/// What to send the bridge bot to sign in. Most bridges take `login`; the
+/// Discord bridge (legacy mautrix-discord, no bridgev2 login flows) has no
+/// such command and signs in with `login-qr`, scanned in the Discord app.
+String bridgeLoginCommand(String? network) =>
+    switch (canonicalNetwork(network)) {
+      'discord' => 'login-qr',
+      _ => 'login',
+    };
+
 /// Where provisioning requests go for this account, with a longer timeout
 /// for sign-in steps (the bridge may connect to the network first, and QR
 /// steps are long polls).

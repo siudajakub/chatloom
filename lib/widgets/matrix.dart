@@ -496,8 +496,9 @@ class MatrixState extends State<Matrix> {
         });
       }
       unawaited(personal.load());
-      // "Keep deleted messages" (off by default): copies a message before
-      // its deletion syncs; another person's deletion is announced.
+      // "Keep deleted messages": the hook is installed when the client is
+      // created (`ClientManager.createClient`); the GUI adds the alert for
+      // another person's deletion.
       KeptMessages.instance.attach(
         c,
         onKept: (room, kept) => unawaited(

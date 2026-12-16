@@ -151,6 +151,8 @@ class GalleryContent {
     'fi.mau.telegram.view_once',
     'com.beeper.view_once',
     'com.beeper.view_limited',
+    'com.beeper.disappearing',
+    'com.beeper.disappearing_timer',
     'ttl_seconds',
     'ttl',
     'fi.mau.telegram.ttl',

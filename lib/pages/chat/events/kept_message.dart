@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/pages/chat/events/audio_player.dart';
+import 'package:chatloom/personal/deleted_messages.dart';
 import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/message_preview.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -13,7 +14,8 @@ import 'package:matrix/matrix.dart';
 
 /// A deleted message whose content "Keep deleted messages" kept: its text
 /// (for media, the label and a thumbnail that is still in the local cache)
-/// dimmed, with a "Deleted" chip. A tap says when it was deleted. A kept
+/// dimmed, with a chip saying who deleted it and when ("Deleted by Anna ·
+/// 14:32", "You deleted this · 14:32"). A tap gives the full date. A kept
 /// voice note gets a player: it uses the local media store and fetches the
 /// kept attachment reference only when the user presses play. Nothing else
 /// here downloads, decodes HTML or loads link previews.
@@ -90,7 +92,7 @@ class KeptMessageContent extends StatelessWidget {
                 behavior: HitTestBehavior.opaque,
                 onTap: () => showKeptMessageInfo(context, kept),
                 child: KeptDeletedChip(
-                  label: l10n.keptDeletedLabel,
+                  label: keptDeletionLabel(context, kept, event.room),
                   color: color,
                 ),
               ),
@@ -124,13 +126,42 @@ class KeptMessageContent extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: NotionSpace.xxs),
-              KeptDeletedChip(label: l10n.keptDeletedLabel, color: color),
+              KeptDeletedChip(
+                label: keptDeletionLabel(context, kept, event.room),
+                color: color,
+              ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+/// Who deleted [kept] and when, for its chip: "Deleted by Anna · 14:32",
+/// "You deleted this · 14:32", "Disappeared · Mon", "Deleted · 14:32". The
+/// time alone when it was deleted on the day it was sent, else the short
+/// day (the dialog behind a tap has the full date).
+String keptDeletionLabel(BuildContext context, KeptMessage kept, Room room) {
+  final l10n = L10n.of(context);
+  final info = keptDeletionOf(
+    room: room,
+    kind: kept.kind,
+    deletedBy: kept.deletedBy,
+    authorId: kept.senderId,
+  );
+  final by = info.by;
+  final who = switch (info.kind) {
+    DeletedKind.own => l10n.keptYouDeletedLabel,
+    DeletedKind.disappeared => l10n.keptDisappearedLabel,
+    _ when by != null => l10n.deletedByUser(by),
+    _ => l10n.keptDeletedLabel,
+  };
+  final at = kept.deletedAt.toLocal();
+  final time = at.sameDay(kept.sentAt.toLocal())
+      ? at.localizedTimeOfDay(context)
+      : at.localizedTimeShort(context);
+  return '$who · $time';
 }
 
 /// The "Deleted" mark of a kept message: a hairline pill in the content's
@@ -160,7 +191,14 @@ class KeptDeletedChip extends StatelessWidget {
             color: color,
           ),
           const SizedBox(width: NotionSpace.xxs),
-          Text(label, style: NotionType.caption.copyWith(color: color)),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: NotionType.caption.copyWith(color: color),
+            ),
+          ),
         ],
       ),
     ),

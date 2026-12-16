@@ -10,6 +10,7 @@ export 'initial_avatar.dart';
 export 'notion_activity.dart';
 export 'notion_animated_size.dart';
 export 'notion_appearance.dart';
+export 'notion_call_row.dart';
 export 'notion_callout.dart';
 export 'notion_choice.dart';
 export 'notion_choice_row.dart';

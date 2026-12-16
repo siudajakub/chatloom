@@ -34,6 +34,7 @@ import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/push_rule_mirror.dart';
 import 'package:chatloom/personal/read_targets.dart';
 import 'package:chatloom/personal/seen_positions.dart';
+import 'package:chatloom/personal/share/share_intake.dart';
 import 'package:chatloom/personal/ui/chat_preferences_page.dart';
 import 'package:chatloom/personal/ui/forward_sheet.dart';
 import 'package:chatloom/personal/ui/merge_picker_sheet.dart';
@@ -54,9 +55,7 @@ import 'package:chatloom/utils/owned_async_wait.dart';
 import 'package:chatloom/utils/platform_infos.dart';
 import 'package:chatloom/utils/show_update_snackbar.dart';
 import 'package:chatloom/widgets/future_loading_dialog.dart';
-import 'package:chatloom/widgets/share_scaffold_dialog.dart';
 import 'package:collection/collection.dart';
-import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_shortcuts_new/flutter_shortcuts_new.dart';
 import 'package:go_router/go_router.dart';
@@ -263,20 +262,96 @@ DateTime moveDownCutoff(DateTime activity, {DateTime? now}) {
 /// "Move down" of an unread inbox row: it sorts by time among the read
 /// chats until a message newer than [activity] (its cutoff, see
 /// [moveDownCutoff]) arrives. Private synced metadata only: the chat stays unread and no
-/// receipt or read marker is sent.
+/// receipt or read marker is sent. `at` is when the user asked ([at],
+/// default now): when two devices change the same row, the later request
+/// wins everywhere (`PersonalReplica.movedDownTime`), whichever reaches the
+/// background service last.
 Future<void> moveInboxRowDown(
   PersonalClient owner,
   String entity,
-  DateTime activity,
-) => owner.put(InboxProjection.movedDownKey(entity), {
+  DateTime activity, {
+  DateTime? at,
+}) => owner.put(InboxProjection.movedDownKey(entity), {
   'until': activity.millisecondsSinceEpoch,
+  'at': (at ?? DateTime.now()).millisecondsSinceEpoch,
 });
+
+/// Device-local marker of [repairStaleMovedDown] (once per account).
+const movedDownRepairKey = 'moved-down-repair-v1';
+
+/// One-time repair of "Move down" changes written before [moveDownCutoff]
+/// existed. Those stored the newest message this device knew; when it lagged
+/// behind the server, devices that had a newer message kept the row raised.
+///
+/// Call it right after a sync, so this device knows what the server has.
+/// Each unread row that this device moved down itself and that is still
+/// moved down here gets the cutoff `now`: no newer message exists, so none
+/// is buried. Rows a newer message already raised are left alone. The
+/// rewrite keeps the original request time, so it never outranks a later
+/// change from another device. "Move down" conflicts left by older versions
+/// are settled when the replica loads (the later request wins). Runs once
+/// per account; returns the rows rewritten.
+Future<int> repairStaleMovedDown(
+  PersonalClient owner,
+  Iterable<Room> rooms, {
+  DateTime? now,
+}) async {
+  if (!owner.ready) return 0;
+  if (await owner.readLocalRecord(movedDownRepairKey) != null) return 0;
+  final clock = now ?? DateTime.now();
+  final projection = InboxProjection(owner);
+  final seen = <String>{};
+  var repaired = 0;
+  for (final room in rooms) {
+    if (room.membership != Membership.join) continue;
+    final entity = projection.entityFor(room);
+    if (!seen.add(entity)) continue;
+    final key = InboxProjection.movedDownKey(entity);
+    final until = owner.values[key]?['until'];
+    if (until is! int || until <= 0 || until >= clock.millisecondsSinceEpoch) {
+      continue;
+    }
+    if (!owner.wroteCurrent(key) ||
+        owner.pending.values.any((op) => op.entityId == key) ||
+        owner.conflicts.containsKey(key) ||
+        !inboxSources(owner, room).any(personalRoomUnread)) {
+      continue;
+    }
+    final activity = projection.moveDownActivity(room);
+    if (activity == null || activity.millisecondsSinceEpoch > until) continue;
+    final asked = owner.values[key]?['at'];
+    await moveInboxRowDown(
+      owner,
+      entity,
+      clock,
+      at: DateTime.fromMillisecondsSinceEpoch(asked is int ? asked : until),
+    );
+    repaired++;
+  }
+  await owner.writeLocalRecord(movedDownRepairKey, {
+    'at': clock.millisecondsSinceEpoch,
+    'repaired': repaired,
+  });
+  return repaired;
+}
 
 /// Takes [entity] back into the unread-on-top group ("Move up"). An
 /// `until` of 0 is written instead of a delete because a staged delete
-/// shows only after the worker acknowledges it.
-Future<void> moveInboxRowUp(PersonalClient owner, String entity) =>
-    owner.put(InboxProjection.movedDownKey(entity), {'until': 0});
+/// shows only after the worker acknowledges it; `at` as for
+/// [moveInboxRowDown].
+Future<void> moveInboxRowUp(PersonalClient owner, String entity) => owner.put(
+  InboxProjection.movedDownKey(entity),
+  {'until': 0, 'at': DateTime.now().millisecondsSinceEpoch},
+);
+
+/// Snackbar text after a "Move down" or "Move up" made on a device the
+/// background service ignores: the change stays on this device until
+/// another device approves it (Settings › Private sync). Null otherwise.
+String? movedDownLocalOnlyNotice(PersonalClient owner, {required bool down}) =>
+    owner.workerIgnoresThisDevice
+    ? '${down ? 'Moved down' : 'Moved up'} on this device only. Approve it '
+          'in Settings › Private sync to sync it.'
+    : null;
 
 /// Forgets a "Move down" of [entity] when the user marks it unread or pins
 /// it. Best effort: without private sync the next message raises it anyway.
@@ -610,26 +685,46 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
   String? get activeChat => widget.activeChat;
   String? get activeGroup => widget.activeGroup;
 
-  void _processIncomingSharedMedia(List<SharedMediaFile> files) {
-    if (!mounted) return;
-    files.removeWhere(
-      (file) => file.path.startsWith(AppConfig.deepLinkPrefix) == true,
+  /// A share from another app: the picker opens once the saved inbox is
+  /// restored (merged persons known, names loaded), also when the share
+  /// itself started the app. A replayed launch share is handled once
+  /// ([ShareIntentGate]); a new share is always handled.
+  Future<void> _processIncomingSharedMedia(
+    List<SharedMediaFile> files, {
+    bool initial = false,
+  }) async {
+    if (!mounted || files.isEmpty) return;
+    if (initial) {
+      // Consumed: a rebuilt inbox must not offer the launch share again.
+      unawaited(
+        ReceiveSharingIntent.instance.reset().then<void>(
+          (_) {},
+          onError: (Object _) {},
+        ),
+      );
+    }
+    if (!ShareIntentGate.instance.admit(files, initial: initial)) return;
+    final items = await shareItemsFromIntent(
+      files,
+      deepLinkPrefix: AppConfig.deepLinkPrefix,
     );
-    if (files.isEmpty) return;
-
-    showForwardSheet(
-      context,
-      title: 'Share',
-      items: files.map((file) {
-        if ({SharedMediaType.text, SharedMediaType.url}.contains(file.type)) {
-          return TextShareItem(file.path);
-        }
-        return FileShareItem(
-          XFile(file.path.replaceFirst('file://', ''), mimeType: file.mimeType),
-        );
-      }).toList(),
-    );
+    if (items == null || !mounted) return;
+    final client = Matrix.of(context).client;
+    await _shareReady(client);
+    if (!mounted || !identical(Matrix.of(context).client, client)) return;
+    await showForwardSheet(context, title: 'Share', items: items);
   }
+
+  /// Rooms, account data and the private store restored from this device
+  /// (bounded: a slow disk still opens the picker).
+  static Future<void> _shareReady(Client client) =>
+      Future.wait<void>([
+            ?client.roomsLoading,
+            ?client.accountDataLoading,
+            PersonalClient.of(client).loadLocal(),
+          ])
+          .timeout(const Duration(seconds: 8))
+          .then<void>((_) {}, onError: (Object _) {});
 
   void _initReceiveSharingIntent() {
     if (!PlatformInfos.isMobile) return;
@@ -637,11 +732,15 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
     // For sharing images coming from outside the app while the app is in the memory
     _intentFileStreamSubscription = ReceiveSharingIntent.instance
         .getMediaStream()
-        .listen(_processIncomingSharedMedia, onError: print);
+        .listen(
+          (files) => unawaited(_processIncomingSharedMedia(files)),
+          onError: (Object _) {},
+        );
 
     // For sharing images coming from outside the app while the app is closed
     ReceiveSharingIntent.instance.getInitialMedia().then(
-      _processIncomingSharedMedia,
+      (files) => _processIncomingSharedMedia(files, initial: true),
+      onError: (Object _) {},
     );
 
     if (PlatformInfos.isAndroid) {
@@ -761,6 +860,7 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
   void dispose() {
     MacDesktopCommands.unbindSearch(this);
     _cancelFirstSyncWait();
+    _movedDownRepair?.cancel();
     if (identical(_shortcutOwner, this)) _shortcutOwner = null;
     _intentDataStreamSubscription?.cancel();
     _intentFileStreamSubscription?.cancel();
@@ -1093,11 +1193,15 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
           () => moveInboxRowDown(personal, target, moveDownCutoff(activity)),
           failure:
               'Couldn’t move the chat down. Check private sync and try again.',
-          done: 'Moved down until the next message',
+          done:
+              movedDownLocalOnlyNotice(personal, down: true) ??
+              'Moved down until the next message',
           undo: () => previous is int && previous > 0
-              ? personal.put(InboxProjection.movedDownKey(target), {
-                  'until': previous,
-                })
+              ? moveInboxRowDown(
+                  personal,
+                  target,
+                  DateTime.fromMillisecondsSinceEpoch(previous),
+                )
               : moveInboxRowUp(personal, target),
         );
       case ChatMenuAction.moveUp:
@@ -1108,6 +1212,7 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
           () => moveInboxRowUp(personal, target),
           failure:
               'Couldn’t move the chat up. Check private sync and try again.',
+          done: movedDownLocalOnlyNotice(personal, down: false),
         );
       default:
         return;
@@ -1548,6 +1653,28 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
 
   bool waitForFirstSync = false;
 
+  StreamSubscription<SyncUpdate>? _movedDownRepair;
+
+  /// Runs [repairStaleMovedDown] after the next sync answer once private
+  /// sync is ready (a cached start does not know the server's newest
+  /// messages yet).
+  void _scheduleMovedDownRepair(Client client) {
+    _movedDownRepair?.cancel();
+    var running = false;
+    _movedDownRepair = client.onSync.stream.listen((_) async {
+      final owner = PersonalClient.of(client);
+      if (running || !mounted || !owner.ready) return;
+      running = true;
+      _movedDownRepair?.cancel();
+      _movedDownRepair = null;
+      try {
+        await repairStaleMovedDown(owner, client.rooms);
+      } catch (_) {
+        Logs().w('Move down repair is unavailable');
+      }
+    });
+  }
+
   void _cancelFirstSyncWait() {
     _firstSyncGeneration++;
     _firstSyncWait?.cancel();
@@ -1583,6 +1710,7 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
       setState(() {
         waitForFirstSync = true;
       });
+      _scheduleMovedDownRepair(client);
     } catch (_) {
       if (current()) Logs().w('Initial sync readiness is unavailable');
     } finally {

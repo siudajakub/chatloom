@@ -1126,6 +1126,31 @@ void main() {
       },
     );
 
+    test(
+      'a Move down refused over another device\'s write is sent again',
+      () async {
+        // Two devices moved the same chat: the change that reaches the worker
+        // last wins instead of blocking the row behind a conflict.
+        final store = MemoryStore();
+        final r = replica(store);
+        const moved = 'moved-down:!fixture';
+        await r.queueMetadata(moved, {'until': 200});
+        final sent = (await r.markPublishing(r.pending.keys.single))!;
+        await r.acceptResult(refusal('other-device', sent, 1, {'until': 100}));
+        expect(r.conflicts, isEmpty);
+        final again = r.pending.values.single;
+        expect(again.baseRevision, 1);
+        expect(again.payload['value'], {'until': 200});
+        await r.markPublishing(again.opId);
+        await r.acceptResult(metadataAck(again, 2));
+        final restored = replica(store);
+        expect(restored.pending, isEmpty);
+        expect(restored.conflicts, isEmpty);
+        expect(restored.values[moved], {'until': 200});
+        expect(restored.wroteCurrent(moved), isTrue);
+      },
+    );
+
     test('an own write whose acknowledgement was lost is rebased', () async {
       final store = MemoryStore();
       final r = replica(store);
@@ -1342,7 +1367,7 @@ void main() {
     });
 
     test(
-      'unconfirmed commands: publication time and bounded re-issue',
+      'unconfirmed commands: publication time and unbounded metadata re-issue',
       () async {
         final store = MemoryStore();
         final r = replica(store);
@@ -1364,7 +1389,14 @@ void main() {
           r.reissueCount(current.opId),
           PersonalReplica.maxAutomaticReissues,
         );
-        expect(await r.reissue(current.opId, automatic: true), isNull);
+        // Metadata is idempotent: automatic re-issues go on past the limit
+        // (the client spaces them out), so a brief outage never strands it.
+        current = (await r.reissue(current.opId, automatic: true))!;
+        await r.markPublishing(current.opId);
+        expect(
+          r.reissueCount(current.opId),
+          PersonalReplica.maxAutomaticReissues + 1,
+        );
         final manual = (await r.reissue(current.opId))!;
         await r.markPublishing(manual.opId);
         // The answer to the very first id still arrives: applied like a

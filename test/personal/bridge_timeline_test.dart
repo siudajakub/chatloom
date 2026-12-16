@@ -295,6 +295,13 @@ void main() {
       'Video call ended (1 hour, 2 minutes and 3 seconds)':
           BridgeCallOutcome.ended,
     };
+    const previews = {
+      'Call missed': 'Voice call · No answer',
+      'Call rejected': 'Declined voice call',
+      'Call disconnected': 'Voice call · Disconnected',
+      'Video call ended (1 hour, 2 minutes and 3 seconds)':
+          'Video call · 1 h 2 min',
+    };
     for (final MapEntry(key: body, value: outcome) in outcomes.entries) {
       final event = _event(
         telegram,
@@ -311,7 +318,8 @@ void main() {
         call.duration,
         video ? const Duration(hours: 1, minutes: 2, seconds: 3) : null,
       );
-      expect(personalEventPreview(event), body);
+      // An own entry is outgoing: the preview speaks ChatLoom's words.
+      expect(personalEventPreview(event), previews[body]);
     }
     final instagram = _event(
       _room('instagram'),
@@ -340,12 +348,16 @@ void main() {
     );
     expect(bridgeServiceNotice(messenger)?.text, 'Missed audio call');
     expect(bridgeCallNotice(messenger)?.outcome, BridgeCallOutcome.missed);
+    // The contact called: incoming, missed, in the danger colour.
+    expect(personalEventPreview(messenger), 'Missed voice call');
+    expect(personalEventPreview(instagram), 'Video call · 1 min');
     final slack = _room('slack');
     final huddle = _event(slack, EventTypes.Message, {
       'msgtype': MessageTypes.Notice,
       'body': 'Huddle ended',
     }, key: null);
     expect(bridgeServiceNotice(huddle)?.isCall, isTrue);
+    expect(personalEventPreview(huddle), 'Huddle ended');
     final start = _event(slack, EventTypes.Message, {
       'msgtype': MessageTypes.Notice,
       'body':

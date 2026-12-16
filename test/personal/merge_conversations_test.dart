@@ -8,7 +8,9 @@ import 'package:chatloom/pages/chat_list/chat_list.dart'
         clearInboxMovedDown,
         moveDownCutoff,
         moveInboxRowDown,
-        moveInboxRowUp;
+        moveInboxRowUp,
+        movedDownRepairKey,
+        repairStaleMovedDown;
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/person_merge.dart';
 import 'package:chatloom/personal/personal_client.dart';
@@ -123,6 +125,19 @@ class _Private extends PersonalClient {
   Future<void> load() async {}
   var _ops = 0;
   final writes = <String>[];
+  final local = <String, Map<String, dynamic>>{};
+  final wrote = <String>{};
+
+  @override
+  Future<Map<String, dynamic>?> readLocalRecord(String key) async => local[key];
+
+  @override
+  Future<void> writeLocalRecord(String key, Map<String, dynamic> value) async {
+    local[key] = value;
+  }
+
+  @override
+  bool wroteCurrent(String entity) => wrote.contains(entity);
 
   void _stage(String kind, String key, Map<String, dynamic> payload) {
     pending.removeWhere((_, op) => op.entityId == key);
@@ -570,9 +585,18 @@ void main() {
     await moveInboxRowDown(personal, signal.id, record(signal).lastActivity!);
     // One private synced write; no receipt, the chat stays unread.
     expect(personal.writes, ['put ${InboxProjection.movedDownKey(signal.id)}']);
-    expect(personal.values[InboxProjection.movedDownKey(signal.id)], {
-      'until': DateTime.utc(2026, 10, 19, 12, 1).millisecondsSinceEpoch,
-    });
+    expect(
+      personal.values[InboxProjection.movedDownKey(signal.id)],
+      containsPair(
+        'until',
+        DateTime.utc(2026, 10, 19, 12, 1).millisecondsSinceEpoch,
+      ),
+    );
+    // When the user asked: the later request wins between devices.
+    expect(
+      personal.values[InboxProjection.movedDownKey(signal.id)]!['at'],
+      isA<int>(),
+    );
     expect(order(), [whatsapp, telegram, signal]);
     expect(record(signal).unread, isTrue);
     expect(record(signal).unreadCount, 2);
@@ -643,9 +667,10 @@ void main() {
     expect(InboxProjection(personal).recordFor(signal).movedDown, isTrue);
     await clearInboxMovedDown(personal, signal.id);
     expect(InboxProjection(personal).recordFor(signal).movedDown, isFalse);
-    expect(personal.values[InboxProjection.movedDownKey(signal.id)], {
-      'until': 0,
-    });
+    expect(
+      personal.values[InboxProjection.movedDownKey(signal.id)],
+      containsPair('until', 0),
+    );
     personal.writes.clear();
     await clearInboxMovedDown(personal, signal.id);
     expect(personal.writes, isEmpty);
@@ -689,6 +714,67 @@ void main() {
 
     // A clock behind the newest message never moves the cutoff back.
     expect(moveDownCutoff(stale, now: DateTime.utc(2026, 10, 19, 11)), stale);
+  });
+
+  test(
+    'one-time repair re-covers a stale Move down this device wrote',
+    () async {
+      // An older version stored the newest message this (lagging) device
+      // knew; after a sync it is still the newest, so nothing gets buried.
+      signal.notificationCount = 1;
+      final key = InboxProjection.movedDownKey(signal.id);
+      final known = InboxProjection(personal).moveDownActivity(signal)!;
+      personal.values[key] = {'until': known.millisecondsSinceEpoch};
+      personal.wrote.add(key);
+      final now = known.add(const Duration(hours: 1));
+      expect(await repairStaleMovedDown(personal, [signal], now: now), 1);
+      // The cutoff moves to now; the request keeps its original time, so
+      // the repair never outranks a later change from another device.
+      expect(personal.values[key], {
+        'until': now.millisecondsSinceEpoch,
+        'at': known.millisecondsSinceEpoch,
+      });
+      expect(personal.local[movedDownRepairKey], {
+        'at': now.millisecondsSinceEpoch,
+        'repaired': 1,
+      });
+
+      // Once per account.
+      personal.pending.clear();
+      personal.values[key] = {'until': known.millisecondsSinceEpoch};
+      personal.writes.clear();
+      expect(await repairStaleMovedDown(personal, [signal], now: now), 0);
+      expect(personal.writes, isEmpty);
+    },
+  );
+
+  test('repair leaves raised rows and other devices\' writes alone', () async {
+    signal.notificationCount = 1;
+    final key = InboxProjection.movedDownKey(signal.id);
+    final known = InboxProjection(personal).moveDownActivity(signal)!;
+    final now = known.add(const Duration(hours: 1));
+
+    // Written by another device: not this device's to rewrite.
+    personal.values[key] = {'until': known.millisecondsSinceEpoch};
+    expect(await repairStaleMovedDown(personal, [signal], now: now), 0);
+    expect(personal.writes, isEmpty);
+
+    // A newer message already raised the row: it stays raised.
+    personal.local.clear();
+    personal.wrote.add(key);
+    personal.values[key] = {
+      'until': known
+          .subtract(const Duration(minutes: 1))
+          .millisecondsSinceEpoch,
+    };
+    expect(await repairStaleMovedDown(personal, [signal], now: now), 0);
+    expect(personal.writes, isEmpty);
+
+    // Without private sync nothing runs and nothing is marked done.
+    personal.local.clear();
+    personal.available = false;
+    expect(await repairStaleMovedDown(personal, [signal], now: now), 0);
+    expect(personal.local, isEmpty);
   });
 
   test('Move down survives a different preview on a receiving device', () {

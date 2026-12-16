@@ -55,12 +55,17 @@ class _Source {
   bool get canPersist =>
       RoundMediaPolicy.fromContent(original.content).canPersist;
 
+  /// One entry per account and canonical link (see `InstagramShare`), not
+  /// per message: the same reel or story sent in several chats, or several
+  /// times, is requested from the bridge and stored once. Each message still
+  /// passes its own access check ([authorize]) and storage policy.
   Uri key(Uri url, {int? index}) => Uri(
     scheme: index == null ? 'chatloom-link' : 'chatloom-media',
     host: 'instagram',
-    // Versioned: old full-quality payloads must not shadow compressed media.
+    // Versioned: old full-quality payloads must not shadow compressed media;
+    // v3 dropped the room and event from the key.
     path:
-        '/v2/${sha256.convert(utf8.encode(jsonEncode([owner, server?.toString(), original.room.id, original.eventId, url.toString(), index])))}',
+        '/v3/${sha256.convert(utf8.encode(jsonEncode([owner, server?.toString(), url.toString(), index])))}',
   );
 
   Future<Uint8List> load(
@@ -72,7 +77,9 @@ class _Source {
     check();
     final canStore = persist && canPersist;
     final loads = _loads[database] ??= {};
-    final identity = (key, generation, localOnly, canStore);
+    // Messages of one link share a flight only under the same storage
+    // policy: a protected source never joins a read of the stored copy.
+    final identity = (key, generation, localOnly, canStore, canPersist);
     Future<Uint8List> read() async {
       // Protected/ephemeral sources cannot reuse a previously storable copy.
       final cached = canPersist ? await database.getFile(key) : null;

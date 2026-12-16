@@ -307,6 +307,12 @@ bool _beeperViewLimitedShape(Object? value) {
 class RoundMediaPolicy {
   final bool isTimeLimited, protectedContent, malformed, transferAllowed;
 
+  /// From a chat with disappearing messages (WhatsApp, Messenger, Telegram
+  /// auto-delete). Unlike view-once media it is an ordinary attachment until
+  /// its timer ends, so it opens like the text around it; it is never
+  /// cached on disk, exported, forwarded or transcribed.
+  final bool disappearing;
+
   /// Instagram view-once media (see [instagramRavenKey]): downloaded, cached
   /// and shown like other media, but never saved, shared, forwarded or
   /// transcribed from ChatLoom.
@@ -316,10 +322,11 @@ class RoundMediaPolicy {
     this.protectedContent = false,
     this.malformed = false,
     this.transferAllowed = true,
+    this.disappearing = false,
     this.viewOnceMode,
   });
   bool get canPlay => transferAllowed && !isTimeLimited && !malformed;
-  bool get canPersist => canPlay && !protectedContent;
+  bool get canPersist => canPlay && !protectedContent && !disappearing;
   bool get canExport => canPersist && viewOnceMode == null;
   bool get canForward => canExport;
   bool get canTranscribe => canExport;
@@ -330,6 +337,7 @@ class RoundMediaPolicy {
       : null;
   static RoundMediaPolicy fromContent(Map<String, dynamic> content) {
     var limited = false, protected = false, malformed = false, allowed = true;
+    var disappearing = false;
     final raven = instagramRavenOf(content);
     if (raven.present && raven.mode == null) {
       limited = true;
@@ -398,7 +406,7 @@ class RoundMediaPolicy {
           limited = true;
           malformed = true;
         } else {
-          limited |= (v['timer'] as int) > 0;
+          disappearing |= (v['timer'] as int) > 0;
         }
       }
       // mautrix bridgev2 marks each disappearing message in its content.
@@ -407,7 +415,7 @@ class RoundMediaPolicy {
           case DisappearingTimerState.off:
             break;
           case DisappearingTimerState.active:
-            limited = true;
+            disappearing = true;
           case DisappearingTimerState.malformed:
             limited = true;
             malformed = true;
@@ -438,6 +446,7 @@ class RoundMediaPolicy {
       protectedContent: protected,
       malformed: malformed,
       transferAllowed: allowed,
+      disappearing: disappearing,
       viewOnceMode: raven.mode,
     );
   }

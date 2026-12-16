@@ -255,7 +255,8 @@ class ImageViewerView extends StatelessWidget {
         // A shared reel's link lives here instead of under the player.
         if (reelLink != null)
           NotionMediaAction(
-            label: reelLink.host.contains('instagram') ||
+            label:
+                reelLink.host.contains('instagram') ||
                     reelLink.host.contains('instagr.am')
                 ? 'Open in Instagram'
                 : 'Open original post',

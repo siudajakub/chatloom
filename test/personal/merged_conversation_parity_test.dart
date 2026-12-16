@@ -275,10 +275,11 @@ void main() {
     );
     final card = find.byType(CallHistoryCard);
     final time = call.originServerTs.localizedTimeOfDay(tester.element(card));
-    expect(find.text(time), findsOneWidget);
+    // One compact row: title, then ↙ duration · time on one muted line.
     expect(find.text('Video call'), findsOneWidget);
-    expect(find.text('Incoming · Ended · 2:07'), findsOneWidget);
-    expect(find.byIcon(Icons.videocam_outlined), findsOneWidget);
+    expect(find.textContaining('2 min · $time'), findsOneWidget);
+    expect(find.byIcon(Icons.videocam_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.call_received_rounded), findsOneWidget);
     final callY = tester.getCenter(card).dy;
     expect(
       callY,
@@ -301,8 +302,7 @@ void main() {
       ),
       client,
     );
-    expect(find.text('via WhatsApp · $time'), findsOneWidget);
-    expect(find.text('Incoming · Ended · 2:07'), findsOneWidget);
+    expect(find.textContaining('2 min · via WhatsApp · $time'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

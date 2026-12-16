@@ -209,16 +209,37 @@ completion leaves replay available and Next message uses the existing queue.
 A deleted message keeps its bubble as a placeholder: a muted italic line
 after an icon (`DeletedMessageLabel`, `lib/pages/chat/events/deleted_message.dart`,
 padding `NotionBubble.textLine`) with one set of words everywhere
-(`deletedLabel`, `lib/personal/deleted_messages.dart`): "Message deleted",
-"You deleted this message", "Message disappeared" (timer ⊘ glyph) or, only for a
-group admin's removal, "Deleted by {name}". Reply quotes of it take the same
-icon and italic (`ConversationReplyQuote(textIcon:)`), the inbox preview the
-same words in italic. An own delete turns into the placeholder at once;
-"Hide deleted messages" removes placeholders everywhere, merged chats too. A
-message kept by "Keep deleted messages" shows its text dimmed
-(`KeptMessageContent`, opacity .62) with a hairline "Deleted" tag
-(`NotionBubble.tagPadding`, `NotionRadius.pillAll`) and never downloads media;
-a tap tells when it was deleted.
+(`deletedLabel`, `lib/personal/deleted_messages.dart`) that always says who
+when it can: "Anna deleted this message", "You deleted this message",
+"Message disappeared" (timer ⊘ glyph), "Deleted by {name}" for a group
+admin's removal, and "Message deleted" only when nobody can be named (a
+bridge bot, an unknown name; never an account id). Reply quotes of it take
+the same icon and italic (`ConversationReplyQuote(textIcon:)`); the inbox
+preview reads "Anna deleted a message" / "You deleted a message" in italic.
+An own delete turns into the placeholder at once; "Hide deleted messages"
+removes placeholders everywhere, merged chats too. A message kept by "Keep
+deleted messages" (on by default) shows its text dimmed
+(`KeptMessageContent`, opacity .62) with a hairline tag saying who and when,
+"Deleted by Anna · 14:32" / "You deleted this · 14:32"
+(`NotionBubble.tagPadding`, `NotionRadius.pillAll`, one line, ellipsis),
+and never downloads media; a tap gives the full date. Its inbox preview
+reads "Anna deleted: …".
+
+A call (a bridge's call entry or a native `m.call.invite`) is never a
+bubble: it is a compact centred `NotionCallRow` (`notion_call_row.dart`,
+Signal's call entries) between the messages, an opaque `surface` pill with a
+half hairline and `lg` corners, a 32 dp disc with the voice or video glyph,
+the title in callout w600 and one muted line: Telegram's direction arrow (↙
+incoming, ↗ outgoing), the duration or result, a merged chat's source and
+the time. Missed, declined, failed and silenced calls take `danger` on the
+disc, glyph and arrow only (red text on `surface` misses 4.5:1). The words
+are one set everywhere (`callSummary`, `lib/personal/call_summary.dart`):
+"Missed voice call", "Video call · 3 min", "Voice call · No answer" (an own
+unanswered call is never red), "Declined video call"; the inbox preview is
+the same line without a "You: " prefix. Durations are short and rounded
+down ("47 sec", "3 min", "1 h 2 min"); a bridge that reports no direction
+gets it from the sender (own entry outgoing, a contact's incoming). Slack
+huddle notices stay service lines.
 
 A jump to a message (reply quote, pinned message, notification) flashes its
 bubble once (`ConversationFlash`, Telegram's unselect): the bubble's text
@@ -351,6 +372,7 @@ in new code; read `context.notion` instead.
 | `NotionEmptyState(icon:, title:, message:, action:)` | empty lists, soft errors |
 | `NotionCallout(icon:, title:, message:, actionLabel:, onAction:, onDismiss:, tone:, compact:)` | inline fixable status (inbox encryption/sync notice); `tone` colours only the icon. `compact: true` is one row (small icon, title over one muted line, quiet action, dismiss, no secondary) for a state that fixes itself, e.g. a connection problem that lasted 30 s |
 | `NotionStatusLine(status:, busy:, onTap:, tapHint:)` | the one-line muted status under a header title or chat name ("Updating…", "Connecting…", "Waiting for network…", typing, presence): grows in and out, fades through; `busy` adds a 10 pt spinner (shown with the line, which the caller debounces; rests after `loopCap`; none under reduced motion), `onTap` makes the whole line a button (retry). Transient connection states live here, never in a callout (`notion_status_line.dart`) |
+| `NotionCallRow(title:, time:, video:, direction:, detail:, source:, missed:)` | a call in the timeline (see Message bubbles): centred opaque pill, glyph disc, title, arrow + detail · source · time; `danger` only on the glyphs of a missed call. Data only; words from `callSummary` (`notion_call_row.dart`) |
 | `NotionStatusPill(label:, tone:)` | read-only status in a row or header (network Connected / Needs attention / Disconnected); `tone` colours only the dot, changes fade through |
 | `NotionDeliveryTick(state:, color:, readColor:)` | ticks of an own message beside its time and before the time of an inbox row whose last message is own (Telegram): clock sending, ✓ sent, ✓✓ delivered to the network, ✓✓ in the accent once read. Metadata colour except read; a state change fades once (`NotionLazySwitcher`), no ticker on first build; failures keep their own "Not sent" line (`notion_delivery_tick.dart`) |
 | `ConversationBubble(quote:)`, `ConversationReplyQuote`, `ConversationReplyCaption`, `ConversationMetaChip` | message bubbles and Messenger-style replies (`lib/pages/chat/conversation_bubble.dart`, see Message bubbles) |
@@ -838,6 +860,19 @@ Chats adds link preview cards on/off, the quick reaction bar (a JSON list in
 `quickReactions`, filtered per network like the defaults) and the actions of
 the two inbox swipe directions (`inboxSwipeLeft`/`Right`: archive,
 read/unread, pin/unpin, move down/up, nothing).
+
+## Composer strips: attach and recording choices
+
+The "+" attach strip and the phone's recording choices (Dictate · Round ·
+Voice) open above the editor inside the composer glass
+(`lib/pages/chat/compact_composer.dart`). Every choice is an equal cell: a
+48 dp target with its glyph centred, the caption label under it and
+`NotionSpace.xs` below the label (a pressed attachment's highlight covers
+the label too). The strip adds `xs` above and `sm` below, so there are
+20 dp of air above the first glyph, between rows and above the editor, as
+at the bottom of a Notion sheet. The gesture navigation inset lies outside
+the composer glass (`SafeArea` in `ChatView`); goldens:
+`composer-record-menu-dark`, `composer-attach-menu-{dark,light}`.
 
 ## Composer panel: stickers and GIFs
 

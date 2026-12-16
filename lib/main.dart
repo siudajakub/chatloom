@@ -13,6 +13,7 @@ import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/media/media_access.dart';
 import 'package:chatloom/personal/media/open_file.dart';
 import 'package:chatloom/personal/media/stale_recordings.dart';
+import 'package:chatloom/personal/media/unmetered_network.dart';
 import 'package:chatloom/personal/memory_trim.dart';
 import 'package:chatloom/personal/performance_probe.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -116,6 +117,8 @@ void main(List<String> args) => runZonedGuarded(() async {
         PlatformInfos.isAndroid &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.detached,
   );
+  // Data saver holds large photos back on mobile data only.
+  UnmeteredNetwork.start();
 
   kEnableMatrixSdkBenchmarks = AppSettings.benchmarksInLogs.value;
 

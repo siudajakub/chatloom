@@ -9,10 +9,12 @@
 /// isDeletedForDisplay(event); // redacted, or being deleted here right now
 /// deletionOf(event);          // (kind: DeletedKind.own, by: null)
 /// deletedLabel(event);        // "You deleted this message", ...
+/// deletedPreviewText(info);   // "Anna deleted a message", ... (inbox)
+/// keptDeletionOf(kept, room); // who deleted a kept message
 /// deletedDisplayCopy(event);  // a redacted stand-in while a delete runs
 /// ```
 ///
-/// Rules (J, 2026-10-31):
+/// Rules (J, 2026-10-31; "who deleted it" 2026-12-13):
 /// - "Message disappeared": the redaction's reason is "Message disappeared"
 ///   (bridgev2 disappearing timers) or a bridge bot removed view-limited
 ///   media (`com.beeper.view_limited`, `bridgev2/viewlimited.go`).
@@ -21,9 +23,13 @@
 ///   deleting it here ([MessageDeletions]).
 /// - "Deleted by {name}": only when a real person other than the author
 ///   (never a bridge bot, never the author's other identity) removed it, as
-///   a WhatsApp group admin does. Bridges usually redact as the author's own
-///   ghost, so naming the redactor otherwise would only repeat the author.
-/// - "Message deleted" in every other case.
+///   a WhatsApp group admin does.
+/// - "{name} deleted this message": the author removed it (bridges redact
+///   as the author's ghost), named when the name is known: a loaded member,
+///   or the other person of a direct chat. J asked to always see who
+///   deleted a message (2026-12-13), replacing the anonymous wording.
+/// - "Message deleted" in every other case (a bridge bot removed it, or the
+///   name is unknown).
 ///
 /// `com.beeper.dont_render_redacted_placeholder` (sent by the Telegram
 /// bridge) is deliberately ignored: J wants to see deletions. "Hide deleted
@@ -40,6 +46,7 @@ import 'package:matrix/matrix.dart';
 
 /// Who removed a message, in the words the user sees.
 enum DeletedKind {
+  /// "{name} deleted this message" ([DeletionInfo.by] known), otherwise
   /// "Message deleted"
   other,
 
@@ -110,9 +117,10 @@ DeletionInfo deletionOfRedaction(Event redaction, {String? authorId}) {
   ).isOwnSender(redactor, roomId: room.id)) {
     return (kind: DeletedKind.own, by: null);
   }
-  if (authorId != null &&
-      redactor != authorId &&
-      !isBridgeBotSender(room, redactor)) {
+  if (isBridgeBotSender(room, redactor)) {
+    return (kind: DeletedKind.other, by: null);
+  }
+  if (authorId != null && redactor != authorId) {
     final name = room
         .unsafeGetUserFromMemoryOrFallback(redactor)
         .calcDisplayname();
@@ -124,7 +132,25 @@ DeletionInfo deletionOfRedaction(Event redaction, {String? authorId}) {
       return (kind: DeletedKind.byOther, by: name);
     }
   }
-  return (kind: DeletedKind.other, by: null);
+  return (kind: DeletedKind.other, by: deleterName(room, redactor));
+}
+
+/// The name of [userId] when it is known without a request: a loaded
+/// member's name, or the direct chat's name for its other person. Null
+/// rather than an account id.
+String? deleterName(Room room, String userId) {
+  if (room.getState(EventTypes.RoomMember, userId) != null) {
+    final name = room
+        .unsafeGetUserFromMemoryOrFallback(userId)
+        .calcDisplayname()
+        .trim();
+    if (name.isNotEmpty) return name;
+  }
+  if (room.isDirectChat && room.directChatMatrixID == userId) {
+    final name = room.getLocalizedDisplayname().trim();
+    if (name.isNotEmpty) return name;
+  }
+  return null;
 }
 
 /// The words for [info].
@@ -132,7 +158,54 @@ String deletionText(DeletionInfo info, L10n l10n) => switch (info.kind) {
   DeletedKind.own => l10n.youDeletedThisMessage,
   DeletedKind.disappeared => l10n.messageDisappeared,
   DeletedKind.byOther => l10n.deletedByUser(info.by ?? l10n.user),
-  DeletedKind.other => l10n.messageDeleted,
+  DeletedKind.other =>
+    info.by == null
+        ? l10n.messageDeleted
+        : l10n.userDeletedThisMessage(info.by!),
+};
+
+/// The inbox (and reply quote) words for a deletion: "Anna deleted a
+/// message", "You deleted a message", ... With the kept text [kept]:
+/// "Anna deleted: …", "You deleted: …", "Deleted: …".
+String deletedPreviewText(DeletionInfo info, L10n l10n, {String? kept}) {
+  if (kept != null) {
+    return switch (info.kind) {
+      DeletedKind.own => l10n.youDeletedPreview(kept),
+      DeletedKind.other || DeletedKind.byOther when info.by != null =>
+        l10n.userDeletedPreview(info.by!, kept),
+      _ => l10n.deletedMessagePreview(kept),
+    };
+  }
+  return switch (info.kind) {
+    DeletedKind.own => l10n.youDeletedAMessage,
+    DeletedKind.disappeared => l10n.messageDisappeared,
+    DeletedKind.other || DeletedKind.byOther when info.by != null =>
+      l10n.userDeletedAMessage(info.by!),
+    _ => l10n.messageDeleted,
+  };
+}
+
+/// Who deleted a kept message ([KeptMessage] fields), as [deletionOf]
+/// tells it for a redacted event of [room].
+DeletionInfo keptDeletionOf({
+  required Room room,
+  required DeletedKind kind,
+  required String deletedBy,
+  required String authorId,
+}) => switch (kind) {
+  DeletedKind.own || DeletedKind.disappeared => (kind: kind, by: null),
+  DeletedKind.byOther => (
+    kind: kind,
+    by:
+        deleterName(room, deletedBy) ??
+        room.unsafeGetUserFromMemoryOrFallback(deletedBy).calcDisplayname(),
+  ),
+  DeletedKind.other => (
+    kind: kind,
+    by: isBridgeBotSender(room, deletedBy)
+        ? null
+        : deleterName(room, deletedBy),
+  ),
 };
 
 /// "Message deleted", "You deleted this message", "Message disappeared" or

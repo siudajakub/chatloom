@@ -8,9 +8,11 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:chatloom/personal/capabilities.dart';
+import 'package:chatloom/personal/media/media_quality.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:light_compressor_v2/light_compressor_v2.dart';
@@ -83,6 +85,61 @@ Future<MergedAttachmentMeasure> measureMergedAttachment(XFile file) async {
   );
 }
 
+/// What [measured] becomes once the send preview compresses it with
+/// [preset]: photos at most the preset's long side (size at most the
+/// original, about q85 per pixel when shrunk), videos by their [VideoPlan]
+/// (the encoder's target size). Other files, unknown sizes and a video the
+/// plan keeps stay as measured. Limits must be checked against what is
+/// sent: a 4K, 300 MB phone video fits a 25 MB network once compressed.
+@visibleForTesting
+BridgeMediaRequest compressedMeasurement(
+  MergedAttachmentMeasure measured,
+  MediaPreset preset,
+) {
+  final media = measured.media;
+  final width = media.width, height = media.height, size = media.sizeBytes;
+  if (width == null || height == null || width <= 0 || height <= 0) {
+    return media;
+  }
+  switch (measured.feature) {
+    case BridgeFeature.image:
+      final longSide = math.max(width, height);
+      if (longSide <= preset.photoMaxSide) return media;
+      final scale = preset.photoMaxSide / longSide;
+      final w = math.max(1, (width * scale).round());
+      final h = math.max(1, (height * scale).round());
+      final estimate = (w * h * MediaQuality.efficientBytesPerPixel).ceil();
+      return BridgeMediaRequest(
+        mimeType: 'image/jpeg',
+        sizeBytes: size == null ? null : math.min(size, estimate),
+        width: w,
+        height: h,
+        durationSeconds: media.durationSeconds,
+      );
+    case BridgeFeature.video:
+      final seconds = media.durationSeconds;
+      if (size == null || seconds == null || seconds <= 0) return media;
+      final plan = VideoPlan.decide(
+        width: width,
+        height: height,
+        durationMs: (seconds * 1000).round(),
+        bytes: size,
+        mimeType: media.mimeType,
+        profile: preset,
+      );
+      if (plan.skip) return media;
+      return BridgeMediaRequest(
+        mimeType: 'video/mp4',
+        sizeBytes: math.min(size, plan.targetSizeMb * 1000 * 1000),
+        width: plan.width,
+        height: plan.height,
+        durationSeconds: seconds,
+      );
+    default:
+      return media;
+  }
+}
+
 /// [SendFileDialog.preflight] for a merged chat's source [room]. Refuses
 /// what the bridge declares unsupported (with its reason), and asks once
 /// before sending what it has not verified (merged chats only offer
@@ -93,13 +150,16 @@ Future<bool> mergedAttachmentPreflight(
   required Event? replyTo,
   required List<XFile> files,
   required String caption,
+  MediaPreset? compressTo,
   Future<MergedAttachmentMeasure> Function(XFile file) measure =
       measureMergedAttachment,
 }) async {
   final unknown = <String>{};
   for (final file in files) {
     final measured = await measure(file);
-    final media = measured.media;
+    final media = compressTo == null
+        ? measured.media
+        : compressedMeasurement(measured, compressTo);
     final result = RoomCapabilities.forFeature(
       measured.feature,
       room,

@@ -193,6 +193,26 @@ void main() {
     }
   });
 
+  test('one link sent in several chats is requested and stored once', () async {
+    await asset().downloadAndDecryptAttachment();
+    for (final (roomId, eventId) in [
+      ('!other:example.invalid', r'$elsewhere'),
+      ('!fixture:example.invalid', r'$again'),
+    ]) {
+      original = Event(
+        type: EventTypes.Message,
+        room: Room(id: roomId, client: client),
+        eventId: eventId,
+        senderId: '@someone:example.invalid',
+        originServerTs: DateTime.utc(2026),
+        content: {'msgtype': MessageTypes.Text, 'body': _url.toString()},
+      );
+      expect((await asset().downloadAndDecryptAttachment()).bytes, [7, 7, 7]);
+    }
+    expect(requests, 1);
+    expect(db.writes, 1);
+  });
+
   test('old adapter and late download reject account change', () async {
     final pending = Completer<Object?>();
     final media = asset(request: () => pending.future);
@@ -249,7 +269,7 @@ void main() {
   );
 
   test('limited media cannot trigger a download', () async {
-    original.content['com.beeper.disappearing'] = {'timer': 60};
+    original.content['com.beeper.view_once'] = true;
     await expectLater(asset().downloadAndDecryptAttachment(), throwsStateError);
     expect(requests, 0);
   });

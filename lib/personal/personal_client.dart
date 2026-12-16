@@ -203,6 +203,7 @@ class PersonalClient extends ChangeNotifier {
   Future<void>? _connecting;
   Timeline? _timeline;
   StreamSubscription? _sync;
+  StreamSubscription<SyncStatusUpdate>? _syncStatus;
   Future<void>? _syncing;
   bool _syncPending = false;
   bool _syncReplayRequested = false;
@@ -333,12 +334,50 @@ class PersonalClient extends ChangeNotifier {
   int reissueCount(PersonalOperation op) =>
       _replica?.reissueCount(op.opId) ?? 0;
 
+  /// Longest wait between two automatic re-issues of one change.
+  static const maxReissueBackoff = Duration(minutes: 160);
+
+  /// How long the running worker may leave [op] unanswered before it is
+  /// re-issued automatically: [unconfirmedAfter], doubled after each
+  /// re-issue up to [maxReissueBackoff]. Metadata keeps retrying without a
+  /// limit, so a change made while the worker or a device was briefly
+  /// unreachable still arrives, without flooding the journal.
+  Duration reissueBackoff(PersonalOperation op) {
+    // Each resync makes the worker publish every stored row again.
+    if (op.kind == 'metadata.resync' && reissueCount(op) >= 2) {
+      return resyncInterval;
+    }
+    final count = reissueCount(op).clamp(0, 5);
+    final wait = unconfirmedAfter * (1 << count);
+    return wait > maxReissueBackoff ? maxReissueBackoff : wait;
+  }
+
+  /// Most automatic re-issues per drain: many stuck changes (a worker that
+  /// lists this device as trusted but cannot read its session) go out a few
+  /// at a time instead of flooding the journal every device replays. The
+  /// rest wait for the next drain.
+  static const maxReissuesPerDrain = 10;
+
+  bool _reissueDue(PersonalOperation op, DateTime now) {
+    final since = publishedAt(op);
+    final heartbeat = workerReadiness;
+    return since != null &&
+        heartbeat != null &&
+        heartbeat.freshAt(now) &&
+        heartbeat.receivedAt.isAfter(since.add(reissueBackoff(op)));
+  }
+
+  /// Whether the synced value of [entity] is one this device wrote.
+  bool wroteCurrent(String entity) => _replica?.wroteCurrent(entity) ?? false;
+
   Future<void> _reissueUnconfirmed() async {
     final replica = _replica;
     if (replica == null) return;
     final now = DateTime.now();
     final approved = _approvedHere;
     _approvedHere = false;
+    var reissued = 0;
+    var deferred = 0;
     for (final op in List.of(pending.values)) {
       if (!ready || _disposed) return;
       if (!isUnconfirmed(op, now: now)) continue;
@@ -359,9 +398,25 @@ class PersonalClient extends ChangeNotifier {
         await replica.reissue(op.opId);
         continue;
       }
-      // Only metadata changes and the pairing request; paid or sending jobs
-      // are resent only on request ([resendPending]).
-      await replica.reissue(op.opId, automatic: true);
+      // Only metadata changes, a resync and the pairing request; paid or
+      // sending jobs are resent only on request ([resendPending]).
+      // A worker that ignores this device would drop the copy too; the
+      // approval (or trust) of this device sends everything again above.
+      if (workerIgnoresThisDevice || !_reissueDue(op, now)) continue;
+      if (reissued >= maxReissuesPerDrain) {
+        deferred++;
+        continue;
+      }
+      if (await replica.reissue(op.opId, automatic: true) != null) reissued++;
+    }
+    if (deferred > 0) {
+      // Diagnostics only (counts, no identifiers).
+      try {
+        DiagnosticsLog.add('journal.reissue_cap', {
+          'reissued': reissued,
+          'deferred': deferred,
+        });
+      } catch (_) {}
     }
   }
 
@@ -637,6 +692,24 @@ class PersonalClient extends ChangeNotifier {
     _sync ??= client.onSync.stream.listen((update) {
       unawaited(_onSync(update));
     });
+    if (_syncStatus == null) {
+      // Installed while a response is processed (the first sync after a
+      // launch, the likeliest to be limited): treat it as unannounced. At
+      // worst a replay waits for the next onSync.
+      try {
+        _syncUnannounced =
+            client.onSyncStatus.value?.status == SyncStatus.processing;
+      } catch (_) {}
+    }
+    _syncStatus ??= client.onSyncStatus.stream.listen((update) {
+      // The first "processing" of a response (later ones carry a per-room
+      // progress) opens the gap window; [_onSync] closes it.
+      if (update.status == SyncStatus.processing && update.progress == null) {
+        _syncUnannounced = true;
+      } else if (update.status == SyncStatus.error) {
+        _syncUnannounced = false;
+      }
+    });
   }
 
   Future<void> _onSync(SyncUpdate update) {
@@ -648,7 +721,22 @@ class PersonalClient extends ChangeNotifier {
         (update.rooms?.join?.containsKey(id) == true ||
             update.rooms?.leave?.containsKey(id) == true);
     if (journalTouched) _membershipValidated = false;
-    _syncReplayRequested |= journalTouched;
+    if (id != null && update.rooms?.join?[id]?.timeline?.limited == true) {
+      // Diagnostics only (no identifiers): how often the journal arrives
+      // with a gap the replay has to page across.
+      try {
+        DiagnosticsLog.add('journal.gap', const {});
+      } catch (_) {}
+    }
+    // The SDK has handled the whole response, gaps included: replays are
+    // safe again, and any deferred while it processed run now. Only a real
+    // response does: the SDK's own updates (local echoes, history pages)
+    // have an empty `nextBatch` and can be announced while a real response
+    // already reported processing and waits for the database lock.
+    final real = update.nextBatch.isNotEmpty;
+    if (real) _syncUnannounced = false;
+    _syncReplayRequested |= journalTouched || (real && _replayAfterSync);
+    if (real) _replayAfterSync = false;
     // Stream.listen does not await async callbacks. Retain at most one active
     // pass plus a merged wake, including journal activity arriving during I/O.
     return _syncing ??= _drainSync();
@@ -1033,11 +1121,50 @@ class PersonalClient extends ChangeNotifier {
     }
   }
 
+  /// A replay was due while the SDK was still processing a sync response;
+  /// [_onSync] replays once the whole response is handled.
+  bool _replayAfterSync = false;
+
+  /// Set when the SDK starts processing a sync response, cleared when it
+  /// announces that response through onSync ([_onSync]) or fails it.
+  bool _syncUnannounced = false;
+
+  /// Whether the SDK is applying a sync response it has not announced yet.
+  /// In this window the live journal timeline can hold the response's new
+  /// events while the events before a `limited` gap are still there; they
+  /// are dropped only when onSync fires. A pass reading the timeline now
+  /// would move the watermark over the gap for good ([_replayPass]).
+  /// Unlike the SDK's status (still "processing" until the transaction
+  /// commits, after onSync), this does not defer the replays onSync starts.
+  bool get _inSyncWindow {
+    if (!_syncUnannounced) return false;
+    try {
+      return client.onSyncStatus.value?.status == SyncStatus.processing;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<Timeline> _openJournalTimeline(Room room) async {
     final timeline = await room.getTimeline(
       onUpdate: () {
         // Initial pagination is replayed once after all pages have arrived.
-        if (!_disposed && _attaching == null) unawaited(_replay());
+        if (_disposed || _attaching != null) return;
+        // The SDK hands a sync's journal events to the live timeline while
+        // it still applies the response, and drops the events before a
+        // `limited` gap only when it announces the whole sync at its end.
+        // A replay in between saw the new events directly above the resume
+        // point, skipped the results inside the gap and moved the watermark
+        // over them for good: another device's (or this device's own)
+        // results were never applied (wave 17, production journal: devices
+        // sent stale base revisions for hours and days). Such updates are
+        // replayed after the sync instead, when a lost resume point pages
+        // back across the gap ([_replayPass] guards every other trigger).
+        if (_inSyncWindow) {
+          _replayAfterSync = true;
+          return;
+        }
+        unawaited(_replay());
       },
     );
     try {
@@ -1056,17 +1183,23 @@ class PersonalClient extends ChangeNotifier {
   /// or to the beginning when there is no anchor or it is never found.
   Future<int> _pageBack(Timeline timeline, JournalWatermark? anchor) async {
     var pages = 0;
+    var empty = 0;
     while (timeline.canRequestHistory && !_resumable(timeline, anchor)) {
       _checkActive();
       final before = timeline.events.map((event) => event.eventId).toSet();
       await timeline.requestHistory(historyCount: 100);
       _checkActive();
       final after = timeline.events.map((event) => event.eventId).toSet();
+      // After a limited sync the SDK's first page may only re-read stored
+      // events it already shows (its stored history was cut at the gap);
+      // the next page asks the server. Two empty pages in a row stall.
       if (after.length == before.length &&
           after.containsAll(before) &&
-          timeline.canRequestHistory) {
+          timeline.canRequestHistory &&
+          ++empty >= 2) {
         throw StateError('Journal history pagination stalled');
       }
+      if (after.length != before.length) empty = 0;
       if (++pages > 10000) {
         throw StateError('Journal history exceeds safe pagination limit');
       }
@@ -1238,6 +1371,13 @@ class PersonalClient extends ChangeNotifier {
   /// its events): the batch and the settlement below see the same verdicts, so
   /// a result is never settled as applied without having been applied (M1).
   Future<void> _replayPass() async {
+    // Every trigger (a timeline update, a pass queued by [_replayAgain], a
+    // sync whose validation outlived the next response, room keys) waits
+    // for the response to be announced: see [_inSyncWindow].
+    if (_inSyncWindow) {
+      _replayAfterSync = true;
+      return;
+    }
     debugReplayPasses++;
     final timeline = _timeline!;
     final room = journal!;
@@ -1253,6 +1393,12 @@ class PersonalClient extends ChangeNotifier {
       await _pageBack(timeline, anchor);
       _checkActive();
       if (_indexOf(timeline, anchor.eventId) < 0) anchor = _watermark = null;
+    }
+    if (_inSyncWindow) {
+      // A response started processing while this pass paged back.
+      _rescanJournal |= rescan;
+      _replayAfterSync = true;
+      return;
     }
     // Newest first; events arriving while this pass awaits wait for the next.
     // Read synchronously up to the first await below; only a rescan or a
@@ -1338,6 +1484,15 @@ class PersonalClient extends ChangeNotifier {
           _approvalErrors.remove(id);
         } else if (op.payload['errorCode'] case final String code) {
           _approvalErrors[id] = code;
+        }
+      }
+      if (op.kind == resyncResultKind && op.entityId == resyncEntity) {
+        final asked = pending[op.payload['acceptedOpId']]?.payload['prefixes'];
+        if (asked is List) {
+          _resyncAnswers.add((
+            asked.whereType<String>().toList(),
+            Map<String, dynamic>.from(op.payload),
+          ));
         }
       }
       await _replica!.acceptResult(op);
@@ -1573,6 +1728,15 @@ class PersonalClient extends ChangeNotifier {
   }
 
   Future<void> delete(String key) async {
+    if (key.startsWith(PersonalReplica.movedDownPrefix)) {
+      // A forgotten Move down is a Move up with its tap time: a delete
+      // carries no time and would lose to any earlier Move down from another
+      // device (the later tap wins, [PersonalReplica]).
+      return put(key, {
+        'until': 0,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+    }
     await command('metadata.delete', key, {});
   }
 
@@ -2404,16 +2568,48 @@ class PersonalClient extends ChangeNotifier {
   // publish its stored state again in the current session.
 
   /// Metadata prefixes whose state [requestMetadataResync] asks for.
-  static const resyncPrefixes = ['person:', 'person-prefs:', 'moved-down:'];
+  static const resyncPrefixes = [
+    'person:',
+    'person-prefs:',
+    'moved-down:',
+    // Since wave 17 also the chat settings: a device that skipped worker
+    // results across a journal gap (fixed in [_openJournalTimeline]) kept
+    // stale Aside, mute, pin and name values as well.
+    'org:',
+    'nickname:',
+    'network-policy:',
+  ];
+
+  /// Version of [resyncPrefixes] in the local marker: a device whose last
+  /// resync covered fewer prefixes (or ran before results stopped being
+  /// lost) asks once more.
+  static const resyncScope = 2;
 
   /// Entity of the resync command.
   static const resyncEntity = 'resync';
 
+  /// Kind of the worker's answer to a resync command.
+  static const resyncResultKind = 'metadata.resync.result';
+
   // A local marker because the account-wide resync result may have come
-  // from another device or from before moved-down was included.
+  // from another device or from before moved-down was included. It holds
+  // the progress of this device's resync: `scope`, the prefixes still to
+  // be republished (`remaining`, continuing `after` an id), whether the
+  // worker gets one prefix per request (`split`), `complete` once every
+  // prefix came back whole, and when it was last asked (`at`).
   static const _resyncScopeKey = 'inbox-resync-scope';
-  bool? _requestedCurrentResyncScope;
+  Map<String, dynamic>? _resyncState;
+  bool _resyncStateLoaded = false;
   bool _startingResync = false;
+
+  /// Most rows the worker republishes for one request (`maxResyncRows` in
+  /// `worker/lib/src/engine.dart`). A worker before wave 17 does not say
+  /// that it cut an answer: one this long counts as cut.
+  static const maxResyncRows = 2000;
+
+  /// Answers to this device's own resync requests seen by the last replay
+  /// (the prefixes asked, the answer), applied by [_resyncIfNeeded].
+  final _resyncAnswers = <(List<String>, Map<String, dynamic>)>[];
 
   /// Shortest gap between two automatic resyncs after lost results.
   static const resyncInterval = Duration(hours: 6);
@@ -2524,7 +2720,11 @@ class PersonalClient extends ChangeNotifier {
   /// Asks the worker to publish saved merges and inbox order again. Returns
   /// false when the worker cannot (offline or older) or a request already
   /// waits for it.
-  Future<bool> requestMetadataResync() async {
+  Future<bool> requestMetadataResync() => _requestResync(fresh: true);
+
+  /// Stages the next resync request: all of [resyncPrefixes] when [fresh],
+  /// otherwise the rest of the one in progress ([_resyncState]).
+  Future<bool> _requestResync({required bool fresh}) async {
     if (_disposed || !canResyncMetadata || _resyncPending || _startingResync) {
       return false;
     }
@@ -2532,13 +2732,29 @@ class PersonalClient extends ChangeNotifier {
     final hadLostResults = _lostWorkerResults;
     _lostWorkerResults = false;
     try {
+      final current = _resyncState;
+      final state = fresh || current == null
+          ? <String, dynamic>{
+              'movedDown': true,
+              'scope': resyncScope,
+              'remaining': resyncPrefixes,
+              'complete': false,
+            }
+          : Map<String, dynamic>.from(current);
+      final remaining = (state['remaining'] as List).cast<String>();
+      if (remaining.isEmpty) return false;
+      final after = state['after'];
       await command('metadata.resync', resyncEntity, {
-        'prefixes': resyncPrefixes,
+        'prefixes': state['split'] == true ? [remaining.first] : remaining,
+        if (after is String) 'after': after,
       });
-      _lastResyncAt = DateTime.now();
-      _requestedCurrentResyncScope = true;
+      final now = DateTime.now();
+      _lastResyncAt = now;
+      state['at'] = now.millisecondsSinceEpoch;
+      _resyncState = state;
+      _resyncStateLoaded = true;
       try {
-        await writeLocalRecord(_resyncScopeKey, {'movedDown': true});
+        await writeLocalRecord(_resyncScopeKey, state);
       } catch (_) {
         // The request is already durable. A later launch can safely repeat it.
       }
@@ -2554,22 +2770,100 @@ class PersonalClient extends ChangeNotifier {
     return true;
   }
 
-  /// Resyncs once per device (no request recorded yet) and again after a
-  /// replay settled worker results this device can never apply, at most
-  /// once per [resyncInterval].
-  Future<void> _resyncIfNeeded() async {
-    if (!canResyncMetadata || _resyncPending || _startingResync) return;
-    try {
-      if (_requestedCurrentResyncScope == null) {
-        final scope = await readLocalRecord(_resyncScopeKey);
-        _requestedCurrentResyncScope ??= scope?['movedDown'] == true;
+  /// Records what the worker's answers to this device's resync requests
+  /// covered. The scope counts as done only when every prefix came back
+  /// whole: the worker republishes at most [maxResyncRows] rows per request.
+  /// A cut answer names the id to continue after; one from a worker before
+  /// wave 17 does not, so the rest is asked one prefix per request, and a
+  /// single prefix it still cuts is taken as it came (never asked again).
+  Future<void> _applyResyncAnswers() async {
+    if (_resyncAnswers.isEmpty) return;
+    final answers = List.of(_resyncAnswers);
+    _resyncAnswers.clear();
+    final current = _resyncState;
+    if (current == null || current['scope'] != resyncScope) return;
+    final state = Map<String, dynamic>.from(current);
+    for (final (asked, answer) in answers) {
+      var remaining = (state['remaining'] as List? ?? const [])
+          .cast<String>()
+          .toList();
+      final next = answer['next'];
+      final count = answer['count'];
+      if (answer['truncated'] == true && next is String) {
+        final from = remaining.indexWhere(next.startsWith);
+        if (from >= 0) {
+          remaining = remaining.sublist(from);
+          state['after'] = next;
+        } else {
+          remaining.removeWhere(asked.contains);
+          state.remove('after');
+        }
+      } else if (answer['state'] == 'done' &&
+          answer['truncated'] == null &&
+          count is int &&
+          count >= maxResyncRows) {
+        state.remove('after');
+        if (asked.length > 1) {
+          state['split'] = true;
+        } else {
+          // A worker before wave 17 cannot continue one prefix: asking again
+          // would republish the same rows every time. Accepted as done; a
+          // deployed worker reports `truncated` and continues instead.
+          remaining.removeWhere(asked.contains);
+        }
+        try {
+          DiagnosticsLog.add('journal.resync_cut', {
+            'asked': asked.length,
+            'count': count,
+          });
+        } catch (_) {}
+      } else {
+        remaining.removeWhere(asked.contains);
+        state.remove('after');
       }
-      final last = _lastResyncAt;
-      final due =
-          _lostWorkerResults &&
-          (last == null || DateTime.now().difference(last) >= resyncInterval);
-      if (_requestedCurrentResyncScope == true && !due) return;
-      await requestMetadataResync();
+      state['remaining'] = remaining;
+      if (remaining.isEmpty) state['complete'] = true;
+    }
+    _resyncState = state;
+    try {
+      await writeLocalRecord(_resyncScopeKey, state);
+    } catch (_) {}
+  }
+
+  /// Resyncs once per device (no complete answer recorded yet), continues a
+  /// cut one, and asks again after a replay settled worker results this
+  /// device can never apply, at most once per [resyncInterval].
+  Future<void> _resyncIfNeeded() async {
+    try {
+      if (!_resyncStateLoaded) {
+        final stored = await readLocalRecord(_resyncScopeKey);
+        if (!_resyncStateLoaded) {
+          _resyncState = stored == null
+              ? null
+              : Map<String, dynamic>.from(stored);
+          _resyncStateLoaded = true;
+        }
+      }
+      await _applyResyncAnswers();
+      if (!canResyncMetadata || _resyncPending || _startingResync) return;
+      final state = _resyncState;
+      final now = DateTime.now();
+      bool passed(DateTime? last) =>
+          last == null || now.difference(last) >= resyncInterval;
+      final at = state?['at'];
+      if (state == null ||
+          state['scope'] != resyncScope ||
+          (_lostWorkerResults && passed(_lastResyncAt))) {
+        await _requestResync(fresh: true);
+      } else if ((state['remaining'] as List? ?? const []).isNotEmpty) {
+        await _requestResync(fresh: false);
+      } else if (state['complete'] != true &&
+          passed(
+            _lastResyncAt ??
+                (at is int ? DateTime.fromMillisecondsSinceEpoch(at) : null),
+          )) {
+        await _requestResync(fresh: true);
+      }
     } catch (_) {
       // Retried after the next replay; sync status shows a lasting failure.
     }
@@ -2583,6 +2877,7 @@ class PersonalClient extends ChangeNotifier {
     if (identical(_instances[client], this)) _instances.remove(client);
     cancelAutoTranscriptionTimers();
     _sync?.cancel();
+    _syncStatus?.cancel();
     _sessionKeys?.cancel();
     _timeline?.cancelSubscriptions();
     _timeline = null;

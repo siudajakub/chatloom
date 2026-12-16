@@ -4,25 +4,37 @@
 /// taken the moment its deletion syncs, before the SDK wipes the content
 /// ([Client.onBeforeRedaction], vendored SDK).
 ///
-/// - Off by default (Settings → Chats). While on: messages other people
-///   delete (default on), the user's own deletions (default off), view-once
-///   and disappearing messages (default off, an explicit opt-in).
+/// - On by default since 2026-12-13 (Settings → Chats). While on: messages
+///   other people delete (default on), the user's own deletions (default
+///   on), view-once and disappearing messages (default off, an explicit
+///   opt-in).
+/// - Every client gets the hook when it is created
+///   (`ClientManager.createClient`), before its first sync: also the
+///   Android background-fetch process a push starts, whose catch-up sync
+///   stores deletions without any GUI. The SDK hands over live and paged
+///   redactions and redacted server copies of stored messages.
 /// - Never kept: ChatLoom's own tidy-up deletions
-///   ([MessageDeletions.isCleanup]), reactions, edits, state, messages this
-///   device could not decrypt, and messages that were not synced before
-///   they were deleted (there is nothing left to copy).
+///   ([MessageDeletions.isCleanup]), reactions, edits, state, the private
+///   journal room, messages this device could not decrypt, and messages
+///   that were not synced before they were deleted (there is nothing left
+///   to copy; the bubble then only says who deleted it).
+/// - Incognito (Settings → Privacy) only stops read receipts, typing and
+///   presence from being sent; keeping is device-local and sends nothing,
+///   so it does not depend on it.
 /// - Stored per account in the encrypted device store (SQLCipher,
 ///   `PersonalClient.writeLocalRecord`, `local:kept:`), one record per
 ///   message: never synced to the worker journal or the homeserver, never
 ///   logged, `toString` is redacted. Bounded to 5000 messages and 180 days
 ///   ([KeptMessages.defaultCapacity], [KeptMessages.defaultMaxAge]); "Clear
-///   kept messages" and signing out delete them.
+///   kept messages", leaving a chat and signing out delete them. A copy
+///   taken while the store could not be opened is written by the next load.
 /// - Media keep their attachment reference only: a file that is still in
 ///   the local cache can be shown, nothing is downloaded after deletion.
 ///
 /// Stable API:
 /// ```dart
-/// KeptMessages.instance.attach(client, onKept: notify); // hook + load
+/// KeptMessages.instance.attach(client);                 // at creation
+/// KeptMessages.instance.attach(client, onKept: notify); // GUI: + alerts
 /// KeptMessages.of(event);   // the kept copy of a redacted event, or null
 /// KeptMessages.instance.clear(client);  // "Clear kept messages"
 /// KeptMessages.instance.forget(client, personal); // sign-out
@@ -36,6 +48,7 @@ import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/pages/chat/message_deletion.dart';
 import 'package:chatloom/personal/deleted_messages.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/privacy.dart';
 import 'package:flutter/foundation.dart';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart'
@@ -211,6 +224,16 @@ class KeptMessages extends ChangeNotifier {
   final int capacity;
   final Duration maxAge;
 
+  /// Deletions older than this are kept but not announced: a catch-up after
+  /// hours offline would otherwise alert for each one at once.
+  static const alertMaxAge = Duration(minutes: 5);
+
+  /// Whether [kept] gets the deletion alert: only a deletion that came down
+  /// the forward sync ([RedactionCapture.live], never a history page or a
+  /// redacted copy found later) and happened within [alertMaxAge].
+  bool announces(RedactionCapture capture, KeptMessage kept) =>
+      capture.live && _now().difference(kept.deletedAt) <= alertMaxAge;
+
   /// Longest wait for the store while a sync holds a deletion.
   static const captureTimeout = Duration(seconds: 5);
 
@@ -244,14 +267,26 @@ class KeptMessages extends ChangeNotifier {
   /// Registers [client]: loads its kept messages and installs the SDK hook
   /// while keeping is on ([refreshHooks]). [onKept] hears every message
   /// kept from somebody else's deletion (the deletion notification).
+  ///
+  /// Safe before sign-in (the account loads with the first capture) and
+  /// again later: a repeated call keeps one hook and one sync listener, and
+  /// only replaces the listener when [onKept] is given.
   void attach(Client client, {KeptMessageListener? onKept}) {
     _account(client);
-    _listeners[client] = onKept;
+    if (onKept != null) _listeners[client] = onKept;
     _clients.add(client);
     _installHook(client);
+    _leaves[client] ??= client.onSync.stream.listen((sync) {
+      final left = sync.rooms?.leave;
+      if (left == null || left.isEmpty) return;
+      for (final roomId in left.keys) {
+        unawaited(forgetRoom(client, roomId));
+      }
+    });
   }
 
   final _listeners = Expando<KeptMessageListener>();
+  final _leaves = Expando<StreamSubscription<SyncUpdate>>();
   final _clients = <Client>{};
 
   /// Installs or removes the SDK hook of every registered client after the
@@ -305,6 +340,7 @@ class KeptMessages extends ChangeNotifier {
     final original = capture.original;
     final redaction = capture.redaction;
     final room = capture.room;
+    if (PersonalPrivacy.isJournal(room)) return null;
     if (!const {
       EventTypes.Message,
       EventTypes.Sticker,
@@ -380,10 +416,33 @@ class KeptMessages extends ChangeNotifier {
     try {
       await account.storage?.write(key, kept.toJson());
     } catch (_) {
-      // Kept for this session only; the store is unavailable.
+      // The store is not open (yet): the next successful load writes it.
+      account.unsaved.add(key);
     }
-    if (kept.kind != DeletedKind.own && kept.kind != DeletedKind.disappeared) {
+    if (kept.kind != DeletedKind.own &&
+        kept.kind != DeletedKind.disappeared &&
+        announces(capture, kept)) {
       _listeners[client]?.call(capture.room, kept);
+    }
+  }
+
+  /// Deletes the kept messages of [roomId] (the user left the chat).
+  Future<void> forgetRoom(Client client, String roomId) async {
+    final account = _accounts[client];
+    if (account == null) return;
+    await account.ready;
+    final prefix = '$roomId|';
+    final keys = [
+      for (final key in account.entries.keys)
+        if (key.startsWith(prefix)) key,
+    ];
+    if (keys.isEmpty) return;
+    keys.forEach(account.entries.remove);
+    _changed();
+    for (final key in keys) {
+      try {
+        await account.storage?.delete(key);
+      } catch (_) {}
     }
   }
 
@@ -408,6 +467,8 @@ class KeptMessages extends ChangeNotifier {
     _accounts[client]?.active = false;
     _accounts[client] = null;
     _listeners[client] = null;
+    unawaited(_leaves[client]?.cancel());
+    _leaves[client] = null;
     _clients.remove(client);
     client.onBeforeRedaction = null;
     _changed();
@@ -465,6 +526,23 @@ class KeptMessages extends ChangeNotifier {
       ..addAll(live);
     final dropped = _prune(account, persist: false)..addAll(unreadable);
     if (account.entries.isNotEmpty) _changed();
+    // Copies taken while the store could not be read are written now, so
+    // they outlive this run (a capture during a failed load or before it).
+    final unsaved = {
+      ...account.unsaved,
+      for (final key in live.keys)
+        if (!stored.containsKey(key)) key,
+    };
+    account.unsaved.clear();
+    for (final key in unsaved) {
+      final entry = account.entries[key];
+      if (entry == null || !account.active || _disposed) continue;
+      try {
+        await storage.write(key, entry.toJson());
+      } catch (_) {
+        account.unsaved.add(key);
+      }
+    }
     for (final key in dropped) {
       if (!account.active || _disposed) return;
       try {
@@ -506,6 +584,8 @@ class KeptMessages extends ChangeNotifier {
     _accounts[client]?.active = false;
     _accounts[client] = null;
     _listeners[client] = null;
+    unawaited(_leaves[client]?.cancel());
+    _leaves[client] = null;
     _clients.remove(client);
     client.onBeforeRedaction = null;
   }
@@ -530,6 +610,9 @@ class _KeptAccount {
 
   /// Insertion order = deletion order (oldest first).
   final entries = <String, KeptMessage>{};
+
+  /// Keys of [entries] the store has not taken yet.
+  final unsaved = <String>{};
   Future<void> ready = Future.value();
   bool active = true;
   bool loaded = false;

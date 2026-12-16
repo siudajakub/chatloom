@@ -293,7 +293,7 @@ void main() {
               mimeType: 'image/png',
             ),
           ],
-          preflight: (context, files, caption) async {
+          preflight: (context, files, caption, _) async {
             checks++;
             expect(files.single.name, 'photo.png');
             expect(caption, 'Fictional caption');

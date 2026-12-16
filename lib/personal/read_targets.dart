@@ -12,6 +12,7 @@
 library;
 
 import 'package:chatloom/personal/privacy.dart';
+import 'package:chatloom/personal/round_video/telegram_media_protocol.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/filtered_timeline_extension.dart';
 import 'package:matrix/matrix.dart';
 
@@ -36,6 +37,103 @@ Event? conversationReadTarget(
     }
   }
   return best;
+}
+
+/// The newest server event of [newestFirst] (a timeline's events) of any
+/// type: the read marker of a chat seen at its live end while the server
+/// still counts it unread. Rows and the preview skip reactions, edits,
+/// redactions, call signalling and state events, but the server counts some
+/// of them (Beeper notifies a reaction to the user's message, a bridge
+/// edits its call notice when the call ends), and only a marker at or past
+/// them clears the count. Telegram media controls (round video playback
+/// state) never take a marker; local echoes have no server id yet.
+Event? newestReadableEvent(Iterable<Event> newestFirst) {
+  for (final event in newestFirst) {
+    if (!event.eventId.startsWith(r'$') ||
+        !event.status.isSent ||
+        isTelegramMediaControl(event.type)) {
+      continue;
+    }
+    return event;
+  }
+  return null;
+}
+
+/// The newest row of [newestFirst] (a timeline's events) with a server id:
+/// where an incognito reopen starts ([SeenPositions]). The read marker may
+/// sit on a newer reaction or edit ([newestReadableEvent]), which has no row
+/// to reopen at.
+Event? newestSeenRow(Iterable<Event> newestFirst) {
+  for (final event in newestFirst) {
+    if (!event.eventId.startsWith(r'$') ||
+        !event.status.isSent ||
+        !event.isVisibleInGui ||
+        isTelegramMediaControl(event.type)) {
+      continue;
+    }
+    return event;
+  }
+  return null;
+}
+
+/// Where the chat page puts its automatic read marker at the bottom of the
+/// live timeline ([newestFirst] = `Timeline.events`). While the server counts
+/// the chat unread it is the newest server event of any type
+/// ([newestReadableEvent]); before 2026-12-13 it was the preview or the
+/// newest event the local push rules notify for, so a newer reaction or
+/// edit the server counted kept the chat unread on every device. Otherwise
+/// (only a ChatLoom-silenced chat without a server count, or a manual flag)
+/// the preview or the newest notifying event, as before: other devices read
+/// such a chat by its preview ([PersonalPrivacy.hasUnread]).
+String? chatReadMarkerTarget(
+  Room room,
+  List<Event> newestFirst, {
+  bool Function(Event event)? notifies,
+}) {
+  if (room.notificationCount > 0) {
+    final newest = newestReadableEvent(newestFirst);
+    if (newest != null) return newest.eventId;
+  }
+  final last = room.lastEvent?.eventId;
+  String? eventId;
+  for (final event in newestFirst) {
+    if (isTelegramMediaControl(event.type)) continue;
+    if (event.eventId == last || (notifies?.call(event) ?? false)) {
+      eventId = event.eventId;
+      break;
+    }
+  }
+  if (eventId == null && (room.hasNewMessages || room.isUnread)) {
+    for (final event in newestFirst) {
+      if (!isTelegramMediaControl(event.type) && event.isVisibleInGui) {
+        return event.eventId;
+      }
+    }
+  }
+  return eventId;
+}
+
+/// The read marker for one source of a merged conversation whose newest
+/// visible row is [seen]. When that row is the newest row of its source
+/// ([newestRow]) on its live timeline and the server still counts the
+/// source unread, the newest server event of [loaded] (its timeline's
+/// events, newest first) of any type instead, as [chatReadMarkerTarget]
+/// does for an ordinary chat.
+Event sourceReadTarget(
+  Event seen, {
+  required Event? newestRow,
+  Iterable<Event> loaded = const [],
+  bool live = true,
+}) {
+  if (!live ||
+      seen.room.notificationCount <= 0 ||
+      newestRow?.eventId != seen.eventId) {
+    return seen;
+  }
+  final newest = newestReadableEvent(loaded);
+  return newest != null && !newest.originServerTs.isBefore(seen.originServerTs)
+      ? newest
+      : seen;
 }
 
 /// Freezes one target per room of [rooms] that has something to mark.

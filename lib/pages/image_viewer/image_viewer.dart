@@ -270,10 +270,14 @@ class ImageViewerController extends State<ImageViewer>
                     MessageTypes.Sticker,
                     if (PlatformInfos.supportsVideoPlayer) MessageTypes.Video,
                   }.contains(event.messageType) &&
+                  // A replacement shows in place of its original below, not
+                  // as a second copy of the same photo.
+                  event.relationshipType != RelationshipTypes.edit &&
                   // View-once media opens only from its own "Tap to view".
                   (event.eventId == widget.event.eventId ||
                       !ViewOnceOpenings.isSealed(event)),
             )
+            .map((event) => event.getDisplayEvent(widget.timeline!))
             .toList()
             .reversed
             .toList() ??

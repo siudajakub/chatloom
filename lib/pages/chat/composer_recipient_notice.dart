@@ -73,7 +73,10 @@ class _ComposerRecipientNoticeState extends State<ComposerRecipientNotice> {
   @override
   Widget build(BuildContext context) {
     final room = widget.room;
-    final unreachable = !room.otherPartyCanReceiveMessages;
+    // A bridged chat's recipient is the bridge bot, which lazy-loaded
+    // members often leave out: never "nobody" there.
+    final unreachable =
+        !room.isBridgedForRecipients && !room.otherPartyCanReceiveMessages;
     if (unreachable) _confirm(room);
     final visible = unreachable && _confirmedRoom == room.id;
     // Network state of a bridged chat (FX-01, FX-02), from loaded state.

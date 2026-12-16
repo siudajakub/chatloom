@@ -47,6 +47,7 @@ Any other top-level key, a nested object or a longer string invalidates the reco
 | `op.staged`, `op.published`, `op.acked`, `op.unconfirmed`, `op.reissued`, `op.conflict`, `op.rejected` | `op` (operation kind, e.g. `metadata.put`), `ns` (entity namespace before the first `:`, e.g. `moved-down`, `org`; `-` when it is not a short lowercase label), `ms` (age since staging), `code` (the worker's error code, `rejected` only). `op.unconfirmed` is written once per operation |
 | `meta.remote` | `ns`: a value from another device was applied here |
 | `worker.trust` | `ignored` bool: the worker heartbeat lists this device as untrusted |
+| `media.fail` | `net` (network label), `type` (image, video, sticker, other), `err` (exception type), `status` (HTTP status, server errors only): a photo or video that could not be loaded, was retried or (`MediaDownloadDeferred`) was held back by Data saver; once per message and error |
 | `diag.upload` | `n`, `ms`, `status` (int HTTP status or 0 for a network error) |
 
 New kinds need a line in this table.
