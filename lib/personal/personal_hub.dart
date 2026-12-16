@@ -791,11 +791,12 @@ class RoomPersonalButton extends StatelessWidget {
       },
       onTextScheduled: () async {
         if (composer.text != frozenText || !sameComposerContext()) return;
-        await p.saveDraft(room, '');
+        final inThread = threadRootEventId?.call() != null;
+        if (!inThread) await p.saveDraft(room, '');
         if (composer.text == frozenText && sameComposerContext()) {
           composer.clear();
           clearScheduledReply?.call();
-        } else {
+        } else if (!inThread && threadRootEventId?.call() == null) {
           await p.saveDraft(room, composer.text);
         }
       },

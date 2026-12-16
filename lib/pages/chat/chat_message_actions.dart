@@ -54,6 +54,7 @@ List<ConversationMessageAction> chatMessageActions(
   final room = controller.room;
   final own = event.senderId == room.client.userID;
   final pinned = controller.pinnedEventIds.contains(event.eventId);
+  final threadOnly = ConversationMessageActions.threadOnlyReplies(room);
   return [
     if (failed) ...[
       ConversationMessageAction(
@@ -80,10 +81,11 @@ List<ConversationMessageAction> chatMessageActions(
     if (ConversationMessageActions.canReply(event))
       ConversationMessageAction(
         icon: Icons.reply_rounded,
-        label: l10n.reply,
+        label: threadOnly ? l10n.replyInThread : l10n.reply,
         onSelected: () => controller.replyAction(replyTo: event),
       ),
-    if (sent &&
+    if (!threadOnly &&
+        sent &&
         !event.redacted &&
         controller.activeThreadId == null &&
         room.canSendDefaultMessages &&
@@ -91,7 +93,12 @@ List<ConversationMessageAction> chatMessageActions(
       ConversationMessageAction(
         icon: Icons.message_outlined,
         label: l10n.replyInThread,
-        onSelected: () => controller.enterThread(event.eventId),
+        onSelected: () => controller.enterThread(
+          event.relationshipType == RelationshipTypes.thread
+              ? event.relationshipEventId ?? event.eventId
+              : event.eventId,
+          focusComposer: true,
+        ),
       ),
     if (controller.canEditEvent(event))
       ConversationMessageAction(
@@ -179,7 +186,8 @@ List<ConversationMessageAction> chatMessageActions(
       ConversationMessageAction(
         icon: Icons.visibility_off_outlined,
         label: 'Remove for you',
-        onSelected: () => HiddenMessages.hideWithUndo(controller.context, event),
+        onSelected: () =>
+            HiddenMessages.hideWithUndo(controller.context, event),
       ),
     // A sending own message is deleted as soon as it goes through.
     if (!failed &&

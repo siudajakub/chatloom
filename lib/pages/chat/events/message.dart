@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'dart:async';
 
+import 'package:chatloom/pages/chat/chat_thread_card.dart';
+import 'package:chatloom/pages/chat/chat_thread_data.dart';
+import 'package:chatloom/utils/matrix_sdk_extensions/filtered_timeline_extension.dart';
 import 'package:chatloom/config/app_config.dart';
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/config/themes.dart';
@@ -526,7 +529,49 @@ class Message extends StatelessWidget {
           ),
       ],
     );
-    final threads = event.aggregatedEvents(timeline, RelationshipTypes.thread);
+    final openThread = enterThread;
+    final rootId = event.relationshipEventId;
+    final broadcast =
+        openThread != null && event.isThreadBroadcast && rootId != null;
+    final thread =
+        openThread != null &&
+            event.relationshipType != RelationshipTypes.thread &&
+            (event.hasAggregatedEvents(timeline, RelationshipTypes.thread) ||
+                ChatThreadData.hasBundledReplies(event))
+        ? ChatThreadData.fromTimeline(event, timeline)
+        : null;
+    final root = broadcast
+        ? timeline.events
+              .where((e) => e.eventId == rootId && e.isVisibleInGui)
+              .firstOrNull
+        : null;
+    final Widget? groupHeading = !first
+        ? null
+        : sourceLabel != null
+        ? ConversationMetaChip(
+            backdrop: metaBackdrop,
+            child: Text(
+              sourceLabel!,
+              style: NotionType.caption.copyWith(color: statusColor),
+            ),
+          )
+        // A reply caption already names the sender.
+        : !own &&
+              !isReply &&
+              story == null &&
+              !event.room.isDirectChatForDisplay &&
+              displayPrefs.senderNames
+        ? ConversationMetaChip(
+            backdrop: metaBackdrop,
+            child: Text(
+              sender.calcDisplayname(),
+              style: NotionType.caption.copyWith(
+                fontWeight: FontWeight.w600,
+                color: statusColor,
+              ),
+            ),
+          )
+        : null;
     return Center(
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -568,35 +613,21 @@ class Message extends StatelessWidget {
                       )
                     : null,
                 avatar: _SenderAvatar(event: event, onMention: onMention),
-                heading: !first
-                    ? null
-                    : sourceLabel != null
-                    ? ConversationMetaChip(
-                        backdrop: metaBackdrop,
-                        child: Text(
-                          sourceLabel!,
-                          style: NotionType.caption.copyWith(
-                            color: statusColor,
+                heading: broadcast
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: own
+                            ? CrossAxisAlignment.end
+                            : CrossAxisAlignment.start,
+                        children: [
+                          _BroadcastThreadLink(
+                            root: root,
+                            onOpen: () => openThread(rootId),
                           ),
-                        ),
+                          ?groupHeading,
+                        ],
                       )
-                    // A reply caption already names the sender.
-                    : !own &&
-                          !isReply &&
-                          story == null &&
-                          !event.room.isDirectChatForDisplay &&
-                          displayPrefs.senderNames
-                    ? ConversationMetaChip(
-                        backdrop: metaBackdrop,
-                        child: Text(
-                          sender.calcDisplayname(),
-                          style: NotionType.caption.copyWith(
-                            fontWeight: FontWeight.w600,
-                            color: statusColor,
-                          ),
-                        ),
-                      )
-                    : null,
+                    : groupHeading,
                 footer: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: own
@@ -625,15 +656,10 @@ class Message extends StatelessWidget {
                       ),
                     ?readerAvatars,
                     ConversationReactionFeedback(event, timeline),
-                    if (enterThread != null && threads.isNotEmpty)
-                      TextButton.icon(
-                        onPressed: () => enterThread!(event.eventId),
-                        icon: const Icon(Icons.message_outlined, size: 16),
-                        label: Text(
-                          '${L10n.of(context).countReplies(threads.length)} | ${personalEventPreview(threads.first, i18n: MatrixLocals(L10n.of(context)))}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                    if (thread != null && thread.count > 0)
+                      ChatThreadCard(
+                        data: thread,
+                        onOpen: () => openThread!(event.eventId),
                       ),
                   ],
                 ),
@@ -822,6 +848,41 @@ class Message extends StatelessWidget {
           ? event.originServerTs.localizedDetailedTime(context)
           : '${event.originServerTs.localizedDetailedTime(context)} · '
                 '${L10n.of(context).deletedAtTime(kept.deletedAt.localizedDetailedTime(context))}',
+    );
+  }
+}
+
+/// The line above a thread reply that was also sent to the channel.
+class _BroadcastThreadLink extends StatelessWidget {
+  const _BroadcastThreadLink({required this.root, required this.onOpen});
+
+  final Event? root;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final event = root;
+    return NotionPressable(
+      child: InkWell(
+        borderRadius: NotionRadius.smAll,
+        onTap: onOpen,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: NotionSpace.xs),
+          child: Text(
+            event == null
+                ? l10n.threadBroadcast
+                : l10n.threadBroadcastPreview(
+                    personalEventPreview(event, i18n: MatrixLocals(l10n)),
+                  ),
+            style: NotionType.footnote.copyWith(
+              color: context.notion.colors.accent,
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ),
     );
   }
 }

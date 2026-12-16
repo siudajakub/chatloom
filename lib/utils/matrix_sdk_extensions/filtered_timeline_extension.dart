@@ -25,7 +25,8 @@ extension VisibleInGuiExtension on List<Event> {
           event.eventId != threadId) {
         return false;
       }
-    } else if (event.relationshipType == RelationshipTypes.thread) {
+    } else if (event.relationshipType == RelationshipTypes.thread &&
+        !event.isThreadBroadcast) {
       return false;
     }
     return event.isVisibleInGui || event.eventId == exceptionEventId;
@@ -33,6 +34,10 @@ extension VisibleInGuiExtension on List<Event> {
 }
 
 extension IsStateExtension on Event {
+  bool get isThreadBroadcast =>
+      relationshipType == RelationshipTypes.thread &&
+      content['com.beeper.broadcast_outside_thread'] == true;
+
   bool get isVisibleInGui =>
       // always filter out edit and reaction relationships
       !const {

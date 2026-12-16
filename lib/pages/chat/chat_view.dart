@@ -6,6 +6,8 @@
 import 'dart:async';
 
 import 'package:async/async.dart';
+import 'package:chatloom/pages/chat/chat_thread_header.dart';
+import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/config/themes.dart';
 import 'package:chatloom/l10n/l10n.dart';
@@ -23,7 +25,6 @@ import 'package:chatloom/pages/chat/reply_display.dart';
 import 'package:chatloom/pages/chat/undecryptable_chat_hint.dart';
 import 'package:chatloom/pages/chat/undecryptable_fix_sheet.dart';
 import 'package:chatloom/personal/encryption/undecryptable_messages.dart';
-import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/personal_hub.dart';
 import 'package:chatloom/personal/ui/health_status_widgets.dart';
@@ -92,6 +93,7 @@ class ChatView extends StatelessWidget {
             child: failed
                 ? ChatTimelineLoadError(onRetry: controller.retryLoadTimeline)
                 : ChatEventList(
+                    key: ValueKey(controller.activeThreadId),
                     controller: controller,
                     hold: controller.timelineHold,
                   ),
@@ -115,9 +117,6 @@ class ChatView extends StatelessWidget {
                   MediaQuery.textScalerOf(context),
                 );
               }
-              if (activeThreadId != null) {
-                appbarBottomHeight += ChatAppBarListTile.fixedHeight;
-              }
               if (controller.pinnedEventIds.isNotEmpty &&
                   activeThreadId == null) {
                 appbarBottomHeight += ChatAppBarListTile.fixedHeight;
@@ -130,17 +129,7 @@ class ChatView extends StatelessWidget {
                 extendBodyBehindAppBar: true,
                 appBar: AppBar(
                   backgroundColor: Colors.transparent,
-                  // UI-20: the glass bar draws the translucent hairline
-                  // (like the merged header and the dock); a thread keeps
-                  // the glass and tints it with the accent.
-                  flexibleSpace: NotionGlassBar(
-                    hairlineBottom: true,
-                    tint: controller.activeThreadId != null
-                        ? context.notion.palette.accentTint.withValues(
-                            alpha: context.notion.glass.tint.a,
-                          )
-                        : null,
-                  ),
+                  flexibleSpace: const NotionGlassBar(hairlineBottom: true),
                   toolbarHeight: NotionTokens.headerHeight,
                   elevation: 0,
                   scrolledUnderElevation: 0,
@@ -153,7 +142,7 @@ class ChatView extends StatelessWidget {
                         )
                       : activeThreadId != null
                       ? NotionIconButton(
-                          icon: Icons.close,
+                          icon: Icons.chevron_left,
                           label: L10n.of(context).backToMainChat,
                           onPressed: controller.closeThread,
                         )
@@ -173,6 +162,13 @@ class ChatView extends StatelessWidget {
                         ? ConversationSearchField(
                             key: const ValueKey('search'),
                             search: controller.search,
+                          )
+                        : activeThreadId != null
+                        ? ChatThreadHeader(
+                            key: const ValueKey('thread'),
+                            chatName: InboxProjection(
+                              PersonalClient.of(scheduledSource.client),
+                            ).displayName(scheduledSource),
                           )
                         : ChatAppBarTitle(
                             controller,
@@ -212,22 +208,6 @@ class ChatView extends StatelessWidget {
                             ),
                           ),
                         PinnedEvents(controller),
-                        if (activeThreadId != null)
-                          SizedBox(
-                            height: ChatAppBarListTile.fixedHeight,
-                            child: Center(
-                              child: TextButton.icon(
-                                onPressed: () =>
-                                    controller.scrollToEventId(activeThreadId),
-                                icon: const Icon(Icons.message),
-                                label: Text(L10n.of(context).replyInThread),
-                                style: TextButton.styleFrom(
-                                  foregroundColor:
-                                      theme.colorScheme.onSecondaryContainer,
-                                ),
-                              ),
-                            ),
-                          ),
                       ],
                     ),
                   ),

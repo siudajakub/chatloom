@@ -21,6 +21,8 @@ import 'package:chatloom/pages/chat/compact_composer.dart'
 import 'package:chatloom/pages/chat/composer_dictation.dart';
 import 'package:chatloom/pages/chat/composer_keyboard.dart';
 import 'package:chatloom/pages/chat/composer_send_later.dart';
+import 'package:chatloom/pages/chat/chat_thread_data.dart';
+import 'package:chatloom/pages/chat/chat_thread_drafts.dart';
 import 'package:chatloom/pages/chat/conversation_message_actions.dart';
 import 'package:chatloom/pages/chat/conversation_message_menu.dart';
 import 'package:chatloom/pages/chat/conversation_motion.dart';
@@ -42,6 +44,7 @@ import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/composer_commands.dart';
 import 'package:chatloom/personal/copy_notice.dart';
 import 'package:chatloom/personal/developer_options.dart';
+import 'package:chatloom/personal/delivery_ticks.dart';
 import 'package:chatloom/personal/hidden_messages.dart';
 import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/kept_messages.dart';
@@ -201,7 +204,36 @@ class ChatController extends State<ChatPageWithRoom>
   String get roomId => widget.room.id;
 
   @override
-  final AutoScrollController scrollController = AutoScrollController();
+  AutoScrollController get scrollController =>
+      activeThreadId == null ? _channelScroll : _threadScroll;
+
+  final _channelScroll = AutoScrollController();
+  final _threadScroll = AutoScrollController();
+  final _threadDrafts = ChatThreadDrafts();
+  Event? _fetchedThreadRoot;
+  String? threadFirstUnreadId;
+  bool threadLoading = false;
+  bool _threadRelationsLoaded = false;
+  (String, String)? _threadReadTarget;
+  StreamSubscription<SyncUpdate>? _threadReceiptSync;
+  Map<String, String> _ownThreadReceipts = const {};
+
+  Event? get threadRoot {
+    final id = activeThreadId;
+    if (id == null) return null;
+    final root =
+        timeline?.events.firstWhereOrNull((e) => e.eventId == id) ??
+        _fetchedThreadRoot;
+    return root?.isVisibleInGui == true ? root : null;
+  }
+
+  int get threadReplyCount {
+    final root = threadRoot;
+    final timeline = this.timeline;
+    return root == null || timeline == null
+        ? conversationEvents?.length ?? 0
+        : ChatThreadData.fromTimeline(root, timeline).count;
+  }
 
   @override
   late final FocusNode inputFocus;
@@ -260,10 +292,7 @@ class ChatController extends State<ChatPageWithRoom>
   String? get threadLastEventId {
     final threadId = activeThreadId;
     if (threadId == null) return null;
-    return timeline?.events
-        .filterByVisibleInGui(threadId: threadId)
-        .firstOrNull
-        ?.eventId;
+    return conversationEvents?.firstOrNull?.eventId ?? threadId;
   }
 
   // ConversationTimelineSource: one room, one timeline.
@@ -289,8 +318,19 @@ class ChatController extends State<ChatPageWithRoom>
     final cached = _conversationEvents;
     if (cached != null && _conversationEventsKey == key) return cached;
     _conversationEventsKey = key;
+    final threadId = activeThreadId;
     return _conversationEvents = List.unmodifiable(
-      events.filterByVisibleInGui(threadId: activeThreadId),
+      threadId == null
+          ? events.filterByVisibleInGui()
+          : threadTimelineRows(
+              [
+                ...events,
+                ...?timeline.aggregatedEvents[threadId]?[RelationshipTypes
+                    .thread],
+              ],
+              threadId,
+              threadRoot,
+            ),
     );
   }
 
@@ -369,7 +409,8 @@ class ChatController extends State<ChatPageWithRoom>
   }
 
   @override
-  bool get canLoadFuture => timeline?.canRequestFuture ?? false;
+  bool get canLoadFuture =>
+      activeThreadId == null && (timeline?.canRequestFuture ?? false);
 
   bool _futureFailed = false;
 
@@ -444,14 +485,84 @@ class ChatController extends State<ChatPageWithRoom>
   @override
   bool get allowsAccountSwitch => true;
 
-  void enterThread(String eventId) => setTimelineState(() {
-    _stopFollowingMarker();
-    activeThreadId = eventId;
-  });
+  void enterThread(String eventId, {bool focusComposer = false}) {
+    if (activeThreadId != eventId) {
+      final live = timeline;
+      final root = live?.events.firstWhereOrNull((e) => e.eventId == eventId);
+      _stopFollowingMarker();
+      _switchThread(eventId, root, live);
+      if (live != null) unawaited(_loadThread(live, eventId, root));
+    }
+    if (focusComposer) inputFocus.requestFocus();
+  }
 
-  void closeThread() => setTimelineState(() {
-    activeThreadId = null;
-  });
+  void closeThread() {
+    inputFocus.unfocus();
+    _switchThread(null, null, null);
+    _refreshSyncedDraft();
+  }
+
+  void _switchThread(String? id, Event? root, Timeline? live) {
+    final previous = activeThreadId;
+    if (previous == null) _flushDraft();
+    _threadDrafts.write(
+      room,
+      previous,
+      editEvent == null ? sendController.value : _draftValue(pendingText),
+    );
+    final draft = _threadDrafts.read(room, id);
+    setTimelineState(() {
+      activeThreadId = id;
+      _fetchedThreadRoot = null;
+      threadLoading = id != null && root == null;
+      _threadRelationsLoaded = false;
+      _threadReadTarget = null;
+      threadFirstUnreadId = root == null || live == null
+          ? null
+          : ChatThreadData.fromTimeline(root, live).firstUnreadId;
+      replyEvent = null;
+      editEvent = null;
+      pendingText = '';
+      sendController.value = draft;
+      _inputTextIsEmpty = draft.text.isEmpty;
+      _scrolledUp = false;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && activeThreadId == id) _updateScrollController();
+    });
+  }
+
+  Future<void> _loadThread(Timeline live, String id, Event? root) async {
+    bool isCurrent() => mounted && activeThreadId == id && timeline == live;
+    try {
+      if (root == null) {
+        final fetched = await live.getEventById(id);
+        if (!isCurrent()) return;
+        setTimelineState(() {
+          _fetchedThreadRoot = fetched;
+          threadLoading = false;
+        });
+      }
+      await live.fetchAggregatedEvents(
+        id,
+        RelationshipTypes.thread,
+        throwOnError: true,
+      );
+      if (!isCurrent()) return;
+      setTimelineState(() => _threadRelationsLoaded = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isCurrent()) setReadMarker();
+      });
+    } catch (error, stack) {
+      logBackgroundError('thread_load', error, stack);
+      if (isCurrent()) setTimelineState(() => threadLoading = false);
+    }
+  }
+
+  TextEditingValue _draftValue(String text) => TextEditingValue(
+    text: text,
+    selection: TextSelection.collapsed(offset: text.length),
+  );
 
   Future<void> recreateChat() async {
     final room = this.room;
@@ -621,8 +732,13 @@ class ChatController extends State<ChatPageWithRoom>
       }
       final text = draft ?? '';
       _savedDraft = text;
-      if (sendController.text.isEmpty && text.isNotEmpty) {
-        setState(() => _showDraft(text));
+      if (text.isNotEmpty) {
+        if (activeThreadId == null && sendController.text.isEmpty) {
+          setState(() => _showDraft(text));
+        } else if (activeThreadId != null &&
+            _threadDrafts.channel.text.isEmpty) {
+          _threadDrafts.channel = _draftValue(text);
+        }
       }
       _syncedDraftRoom = target;
       _syncedDraftAccount = accountId;
@@ -650,6 +766,7 @@ class ChatController extends State<ChatPageWithRoom>
     final composing = sendController.value.composing;
     if (!mounted ||
         personal == null ||
+        activeThreadId != null ||
         !identical(room, _syncedDraftRoom) ||
         personal.client.userID != _syncedDraftAccount ||
         composerBusy ||
@@ -830,8 +947,10 @@ class ChatController extends State<ChatPageWithRoom>
   void initState() {
     inputFocus = FocusNode(onKeyEvent: _customEnterKeyHandling);
 
-    scrollController.addListener(_updateScrollController);
-    scrollController.addListener(_jumpButtonScroll);
+    for (final scroll in [_channelScroll, _threadScroll]) {
+      scroll.addListener(_updateScrollController);
+      scroll.addListener(_jumpButtonScroll);
+    }
     inputFocus.addListener(_inputFocusListener);
 
     sendingClient = widget.room.client;
@@ -1623,6 +1742,22 @@ class ChatController extends State<ChatPageWithRoom>
   /// build, the load future or the caller's [setTimelineState] follows.
   void _adoptTimeline(Timeline loaded, Room requestedRoom) {
     if (timeline != loaded) {
+      unawaited(_threadReceiptSync?.cancel());
+      _ownThreadReceipts = _threadReceiptIds(requestedRoom);
+      _threadReceiptSync = requestedRoom.client.onSync.stream.listen((sync) {
+        final ephemeral = sync.rooms?.join?[requestedRoom.id]?.ephemeral;
+        if (!mounted || ephemeral?.any((e) => e.type == 'm.receipt') != true) {
+          return;
+        }
+        final receipts = _threadReceiptIds(requestedRoom);
+        if (!const MapEquality<String, String>().equals(
+          receipts,
+          _ownThreadReceipts,
+        )) {
+          _ownThreadReceipts = receipts;
+          setTimelineState(() {});
+        }
+      });
       unawaited(_markerSync?.cancel());
       _markerSync = null;
       timeline?.cancelSubscriptions();
@@ -1928,7 +2063,57 @@ class ChatController extends State<ChatPageWithRoom>
   String? _setReadMarkerEventId;
   String? personalSeenEventId;
 
+  Map<String, String> _threadReceiptIds(Room source) => {
+    for (final entry in source.receiptState.byThread.entries)
+      if (entry.value.latestOwnReceipt case final receipt?)
+        entry.key: receipt.eventId,
+  };
+
+  void _markOpenThreadRead(String thread) {
+    if (!_threadRelationsLoaded ||
+        !mounted ||
+        !PersonalPrivacy.policy.allowAutomaticRead ||
+        !PersonalPrivacy.surfaceUnlocked ||
+        !PersonalPrivacy.surfaceForeground ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        !scrollController.hasClients ||
+        scrollController.position.pixels > 1) {
+      return;
+    }
+    final reply = conversationEvents?.firstOrNull;
+    if (reply == null ||
+        reply.relationshipType != RelationshipTypes.thread ||
+        !reply.status.isSynced) {
+      return;
+    }
+    final previous = RoomReadReceipts.ownThreadReceipt(room, thread);
+    final target = (thread, reply.eventId);
+    if (_threadReadTarget == target || previous?.eventId == reply.eventId)
+      return;
+    if (previous != null &&
+        previous.eventId != thread &&
+        conversationEvents?.any((event) => event.eventId == previous.eventId) !=
+            true) {
+      return;
+    }
+    _threadReadTarget = target;
+    unawaited(
+      PersonalPrivacy.markThreadRead(room, thread, reply.eventId).catchError((
+        Object error,
+        StackTrace stack,
+      ) {
+        if (_threadReadTarget == target) _threadReadTarget = null;
+        logBackgroundError('thread_receipt', error, stack);
+      }),
+    );
+  }
+
   void setReadMarker({String? eventId}) {
+    if (activeThreadId case final thread?) {
+      _markOpenThreadRead(thread);
+      return;
+    }
     if (_positioningAtOpen && eventId == null) return;
     // Local only (incognito sends no receipt): clears this chat's
     // notification while its newest message is on screen.
@@ -2067,6 +2252,7 @@ class ChatController extends State<ChatPageWithRoom>
   @override
   void dispose() {
     _stopFollowingMarker();
+    unawaited(_threadReceiptSync?.cancel());
     HiddenMessages.instance.removeListener(_hiddenMessagesChanged);
     KeptMessages.instance.removeListener(_hiddenMessagesChanged);
     _rejections?.dispose();
@@ -2085,7 +2271,8 @@ class ChatController extends State<ChatPageWithRoom>
     typingCoolDown?.cancel();
     typingTimeout?.cancel();
     sendController.dispose();
-    scrollController.dispose();
+    _channelScroll.dispose();
+    _threadScroll.dispose();
     composerInset.dispose();
     newBelow.dispose();
     jumpButtonVisible.dispose();
@@ -2107,6 +2294,7 @@ class ChatController extends State<ChatPageWithRoom>
     // Editing an own message passes its (usually the same) account: the
     // timeline and the position in it stay.
     if (identical(c, sendingClient)) return;
+    if (activeThreadId != null) closeThread();
     // first cancel typing with the old sending client
     if (currentlyTyping) {
       // no need to have the setting typing to false be blocking
@@ -2243,6 +2431,7 @@ class ChatController extends State<ChatPageWithRoom>
 
     final sent = _SentComposer(
       room: frozenRoom,
+      threadId: frozenThread,
       text: toSend,
       reply: frozenReply,
       edit: frozenEdit,
@@ -2327,15 +2516,21 @@ class ChatController extends State<ChatPageWithRoom>
   /// button and saves the remaining text as the encrypted draft. Returns
   /// whether the draft was saved.
   Future<bool> _consumeSent(_SentComposer sent) {
+    final sameRoom = mounted && identical(room, sent.room);
+    if (sameRoom && activeThreadId != sent.threadId) {
+      final text = _threadDrafts.read(sent.room, sent.threadId).text;
+      final remaining = _remainingAfterSend(text, sent);
+      if (remaining != null) {
+        _threadDrafts.write(sent.room, sent.threadId, _draftValue(remaining));
+      }
+      setState(() => _personalSending = false);
+      return _persistDraft(sent.room, threadId: sent.threadId);
+    }
     _storeInputTimeoutTimer?.cancel();
-    if (mounted && identical(room, sent.room)) {
+    if (sameRoom) {
       final current = sendController.text;
       final edit = sent.edit;
-      final remaining = current == sent.text
-          ? (edit != null ? sent.pendingText : '')
-          : edit == null && current.startsWith(sent.text)
-          ? current.substring(sent.text.length)
-          : null;
+      final remaining = _remainingAfterSend(current, sent);
       setState(() {
         if (remaining != null) {
           sendController.value = TextEditingValue(
@@ -2357,22 +2552,38 @@ class ChatController extends State<ChatPageWithRoom>
         unawaited(scrollDown());
       }
     }
-    return _persistDraft(sent.room);
+    return _persistDraft(sent.room, threadId: sent.threadId);
   }
+
+  String? _remainingAfterSend(String text, _SentComposer sent) =>
+      text == sent.text
+      ? (sent.edit == null ? '' : sent.pendingText)
+      : sent.edit == null && text.startsWith(sent.text)
+      ? text.substring(sent.text.length)
+      : null;
 
   /// Saves the editor's text as [target]'s encrypted draft until it is
   /// stable (typing may continue while a save runs). True on success.
-  Future<bool> _persistDraft(Room target) async {
+  Future<bool> _persistDraft(Room target, {String? threadId}) async {
+    bool here() => mounted && identical(room, target);
+    String textInScope() => activeThreadId == threadId
+        ? _draftText
+        : _threadDrafts.read(target, threadId).text;
+    if (threadId != null) {
+      if (here() && activeThreadId == threadId) {
+        _threadDrafts.write(target, threadId, _draftValue(_draftText));
+      }
+      return true;
+    }
     if (kIsWeb) return true;
     final personal = PersonalClient.of(target.client);
-    bool here() => mounted && identical(room, target);
-    var text = here() ? _draftText : '';
+    var text = here() ? textInScope() : '';
     try {
       while (true) {
         await personal.saveDraft(target, text);
         _savedDraft = text;
-        if (!here() || _draftText == text) return true;
-        text = _draftText;
+        if (!here() || textInScope() == text) return true;
+        text = textInScope();
       }
     } catch (_) {
       return false;
@@ -2455,6 +2666,13 @@ class ChatController extends State<ChatPageWithRoom>
     if (!mounted || !identical(room, sent.room)) return;
     void restore() {
       if (!mounted || !identical(room, sent.room)) return;
+      if (activeThreadId != sent.threadId) {
+        final current = _threadDrafts.read(sent.room, sent.threadId).text;
+        final restored = current.isEmpty ? sent.text : '${sent.text}\n$current';
+        _threadDrafts.write(sent.room, sent.threadId, _draftValue(restored));
+        unawaited(_persistDraft(sent.room, threadId: sent.threadId));
+        return;
+      }
       final current = sendController.text;
       final quiet =
           (current.isEmpty ||
@@ -2478,9 +2696,13 @@ class ChatController extends State<ChatPageWithRoom>
         );
         _inputTextIsEmpty = sendController.text.isEmpty;
       });
-      unawaited(_persistDraft(sent.room));
+      unawaited(_persistDraft(sent.room, threadId: sent.threadId));
     }
 
+    if (activeThreadId != sent.threadId) {
+      restore();
+      return;
+    }
     final current = sendController.text;
     final empty =
         current.isEmpty || (sent.edit != null && current == sent.pendingText);
@@ -2576,7 +2798,7 @@ class ChatController extends State<ChatPageWithRoom>
       if (sendController.text == originalValue.text &&
           result.caption == originalValue.text.trim()) {
         // Persist before clearing. A storage error keeps the user's text.
-        if (!kIsWeb) {
+        if (!kIsWeb && frozen.threadRootEventId == null) {
           _storeInputTimeoutTimer?.cancel();
           await PersonalClient.of(
             frozen.room.client,
@@ -2589,7 +2811,7 @@ class ChatController extends State<ChatPageWithRoom>
             sendController.clear();
             _inputTextIsEmpty = true;
           });
-        } else if (!kIsWeb) {
+        } else if (!kIsWeb && frozen.threadRootEventId == null) {
           await PersonalClient.of(
             frozen.room.client,
           ).saveDraft(frozen.room, sendController.text);
@@ -3020,7 +3242,15 @@ class ChatController extends State<ChatPageWithRoom>
 
   @override
   void replyAction({Event? replyTo}) {
-    if (replyTo == null) return;
+    if (replyTo == null || !ConversationMessageActions.canReply(replyTo))
+      return;
+    if (ConversationMessageActions.threadOnlyReplies(replyTo.room)) {
+      final rootId = replyTo.relationshipType == RelationshipTypes.thread
+          ? replyTo.relationshipEventId
+          : replyTo.eventId;
+      if (rootId != null) enterThread(rootId, focusComposer: true);
+      return;
+    }
     setState(() {
       replyEvent = replyTo;
     });
@@ -3083,6 +3313,9 @@ class ChatController extends State<ChatPageWithRoom>
   /// edit, hidden state; the read marker often sits on one) maps to the
   /// nearest older row instead of shifting every index by one.
   int _rowIndexFor(String eventId) {
+    if (activeThreadId != null) {
+      return conversationEvents?.indexWhere((e) => e.eventId == eventId) ?? -1;
+    }
     final events = timeline?.events ?? const <Event>[];
     final at = events.indexWhere((event) => event.eventId == eventId);
     if (at == -1) return -1;
@@ -3121,7 +3354,7 @@ class ChatController extends State<ChatPageWithRoom>
       }
       return;
     }
-    if (!timeline!.allowNewEvent) {
+    if (activeThreadId == null && !timeline!.allowNewEvent) {
       setTimelineState(() {
         timeline?.cancelSubscriptions();
         timeline = null;
@@ -3440,6 +3673,10 @@ class ChatController extends State<ChatPageWithRoom>
   /// the last 500 ms of typing are never lost. Fire-and-forget: the encrypted
   /// store keeps its fail-closed semantics; a failure keeps the old draft.
   void _flushDraft() {
+    if (activeThreadId case final threadId?) {
+      _threadDrafts.write(room, threadId, _draftValue(_draftText));
+      return;
+    }
     if (kIsWeb) return;
     final pending = _storeInputTimeoutTimer?.isActive ?? false;
     _storeInputTimeoutTimer?.cancel();
@@ -3477,7 +3714,9 @@ class ChatController extends State<ChatPageWithRoom>
 
     _storeInputTimeoutTimer?.cancel();
     // An edit's text is not a draft: the room keeps the text it replaced.
-    if (!kIsWeb && editEvent == null) {
+    if (activeThreadId != null) {
+      _threadDrafts.write(room, activeThreadId, _draftValue(_draftText));
+    } else if (!kIsWeb && editEvent == null) {
       _storeInputTimeoutTimer = Timer(_storeInputTimeout, () async {
         _storeInputTimeoutTimer = null;
         try {
@@ -3673,6 +3912,7 @@ enum AddPopupMenuActions {
 /// once the outbox has it and the text given back if it failed early.
 class _SentComposer {
   final Room room;
+  final String? threadId;
   final String text;
   final Event? reply;
   final Event? edit;
@@ -3682,6 +3922,7 @@ class _SentComposer {
 
   const _SentComposer({
     required this.room,
+    required this.threadId,
     required this.text,
     required this.reply,
     required this.edit,

@@ -267,6 +267,10 @@ class RoomReadReceipts extends ChangeNotifier {
   @visibleForTesting
   int debugNotifications = 0;
 
+  /// The account's own receipt for the active thread, public or private.
+  static LatestReceiptStateData? ownThreadReceipt(Room room, String id) =>
+      room.receiptState.byThread[id]?.latestOwnReceipt;
+
   /// Current targets; tracked live while listened to, read fresh otherwise.
   ReceiptTargets get targets => _sync != null
       ? _targets ??= ReceiptTargets.of(room, threadId: threadId)

@@ -140,7 +140,12 @@ void main() {
     final slack = _room('slack-thread', _slackDm);
     expect(ConversationMessageActions.canThread(slack), isTrue);
     final reply = slack.message(r'$slack', 'Fictional');
-    expect(ConversationMessageActions.canReply(reply), isFalse);
+    // Slack has no inline reply: Reply opens the thread instead. A merged
+    // chat (strict) has no thread view, so it offers none.
+    expect(ConversationMessageActions.threadOnlyReplies(slack), isTrue);
+    expect(ConversationMessageActions.canReply(reply), isTrue);
+    expect(ConversationMessageActions.canReply(reply, strict: true), isFalse);
+    expect(ConversationMessageActions.threadOnlyReplies(whatsapp), isFalse);
     expect(
       RoomCapabilities.forFeature(
         BridgeFeature.poll,

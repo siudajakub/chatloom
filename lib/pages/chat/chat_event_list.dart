@@ -8,6 +8,9 @@ import 'dart:math' as math;
 
 import 'package:chatloom/config/themes.dart';
 import 'package:chatloom/l10n/l10n.dart';
+import 'package:chatloom/pages/chat/chat.dart' show ChatController;
+import 'package:chatloom/pages/chat/chat_thread_data.dart';
+import 'package:chatloom/pages/chat/chat_thread_divider.dart';
 import 'package:chatloom/pages/chat/chat_wallpaper.dart';
 import 'package:chatloom/pages/chat/conversation_bubble.dart';
 import 'package:chatloom/pages/chat/conversation_grouping.dart';
@@ -223,7 +226,10 @@ class _ChatEventListState extends State<ChatEventList>
   bool _hasFooterContent(Event event) {
     final timeline = controller.timelineFor(event);
     if (timeline == null) return true;
-    return event.hasAggregatedEvents(timeline, RelationshipTypes.reaction) ||
+    return event.isThreadBroadcast ||
+        event.eventId == controller.activeThreadId ||
+        ChatThreadData.hasBundledReplies(event) ||
+        event.hasAggregatedEvents(timeline, RelationshipTypes.reaction) ||
         event.hasAggregatedEvents(timeline, RelationshipTypes.thread) ||
         event.hasAggregatedEvents(timeline, RelationshipTypes.edit);
   }
@@ -422,11 +428,18 @@ class _ChatEventListState extends State<ChatEventList>
     _dayStarts = dayStarts;
     _scheduleWideCache();
     _attachPrefetch(events);
+    final threadId = controller.activeThreadId;
+    final chat = controller is ChatController
+        ? controller as ChatController
+        : null;
+    final threadFirstUnread = chat?.threadFirstUnreadId;
+    final replyCount = threadId == null ? 0 : chat?.threadReplyCount ?? 0;
     // Photo/video albums (media-render lane): one O(n) pass per list build.
     final albums = MediaAlbums.of(
       events,
       standalone: (event) =>
           event.eventId == controller.readMarkerEventId ||
+          event.eventId == threadFirstUnread ||
           _hasFooterContent(event),
     );
     // Instagram story replies: the reply draws its story card (one pass).
@@ -439,7 +452,6 @@ class _ChatEventListState extends State<ChatEventList>
           albumMembers.contains(event) || _hasFooterContent(event),
     );
     final display = NotionDisplayPreferences.of(context);
-    final threadId = controller.activeThreadId;
     final currentRoom = controller.room;
     if (threadId == null) {
       _threadReceipts = null;
@@ -468,7 +480,7 @@ class _ChatEventListState extends State<ChatEventList>
     // The unread divider sits above the oldest unread row: just newer than
     // the row that shows the read marker (or the nearest older row when the
     // marker is on a hidden event).
-    final markerRow = events.isEmpty
+    final markerRow = threadId != null || events.isEmpty
         ? -1
         : conversationReadMarkerRow(
             events,
@@ -491,6 +503,12 @@ class _ChatEventListState extends State<ChatEventList>
       child: NotificationListener<ScrollNotification>(
         onNotification: _onScroll,
         child: ListView.custom(
+          // The chat and each thread keep their own scroll position. A merged
+          // chat has no threads and switches [currentRoom] in place: a key
+          // would rebuild its list and lose the position.
+          key: chat == null
+              ? null
+              : PageStorageKey(('timeline', currentRoom.id, threadId)),
           // The composer's height is a spacer under the newest row
           // ([_ComposerSpacer]), not padding: when the reply preview or
           // the field grows, only the spacer rebuilds, never the rows.
@@ -559,6 +577,21 @@ class _ChatEventListState extends State<ChatEventList>
 
               // Request history button or progress indicator:
               if (i == events.length + 1) {
+                if (threadId != null && chat?.threadRoot == null) {
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (chat?.threadLoading == true)
+                        const NotionDelayedSpinner()
+                      else
+                        Text(
+                          L10n.of(context).threadRootUnavailable,
+                          style: context.notion.typography.footnoteMuted,
+                        ),
+                      ChatThreadDivider.replies(replyCount),
+                    ],
+                  );
+                }
                 if (!controller.canLoadHistory) {
                   return const SizedBox.shrink();
                 }
@@ -654,6 +687,8 @@ class _ChatEventListState extends State<ChatEventList>
                                 controller.pickJumpDate(event.originServerTs),
                           ),
                         ),
+                      if (event.eventId == threadFirstUnread)
+                        const ChatThreadDivider.unread(),
                       if (i == firstUnread)
                         ConversationUnreadDivider(count: unread),
                       Message(
@@ -686,7 +721,16 @@ class _ChatEventListState extends State<ChatEventList>
                         ),
                         timeline: controller.timelineFor(event)!,
                         sourceLabel: controller.sourceLabelFor(event),
-                        seriesBoundary: controller.seriesBoundary,
+                        // A reply also sent to the channel names its
+                        // thread above it, so it starts a group.
+                        seriesBoundary: threadId == null
+                            ? (event) =>
+                                  (controller.threadOpener != null &&
+                                      event.isThreadBroadcast) ||
+                                  controller.seriesBoundary(event)
+                            : (event) =>
+                                  event.eventId == threadId ||
+                                  event.eventId == threadFirstUnread,
                         strictCapabilities: controller.strictCapabilities,
                         displayReadMarker: firstUnread >= 0 && i == markerRow,
                         nextEvent: groupOlder,
@@ -705,6 +749,8 @@ class _ChatEventListState extends State<ChatEventList>
                               )
                             : null,
                       ),
+                      if (event.eventId == threadId)
+                        ChatThreadDivider.replies(replyCount),
                     ],
                   ),
                 ),

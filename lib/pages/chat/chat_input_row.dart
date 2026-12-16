@@ -29,7 +29,7 @@ import 'package:emoji_picker_flutter/locales/default_emoji_set_locale.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
-import 'chat.dart' show AddPopupMenuActions;
+import 'chat.dart' show AddPopupMenuActions, ChatController;
 import 'composer_dictation.dart';
 import 'composer_menu.dart';
 import 'composer_notice.dart';
@@ -494,6 +494,9 @@ class _ChatInputRowState extends State<ChatInputRow> {
                       counter: const SizedBox.shrink(),
                       // A merged chat names the network it sends through.
                       hintText: switch (controller) {
+                        ChatController(:final activeThreadId)
+                            when activeThreadId != null =>
+                          L10n.of(context).replyInThread,
                         ConversationSourceHintHost(:final composerHint) =>
                           composerHint,
                         _ => 'Message…',

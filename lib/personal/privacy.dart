@@ -57,6 +57,27 @@ abstract final class PersonalPrivacy {
     incognito: AppSettings.personalIncognito.value,
     typingEnabled: AppSettings.sendTypingNotifications.value,
   );
+  static Future<void> markThreadRead(
+    Room room,
+    String threadId,
+    String eventId,
+  ) async {
+    if (!surfaceUnlocked ||
+        !surfaceForeground ||
+        !policy.allowAutomaticRead ||
+        !eventId.startsWith(r'$')) {
+      return;
+    }
+    await room.client.postReceipt(
+      room.id,
+      AppSettings.sendPublicReadReceipts.value && !isMessageRequest(room)
+          ? ReceiptType.mRead
+          : ReceiptType.mReadPrivate,
+      eventId,
+      threadId: threadId,
+    );
+  }
+
   static Future<void> markRead(
     Room room,
     String eventId, {

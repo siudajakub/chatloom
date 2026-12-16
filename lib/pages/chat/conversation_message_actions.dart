@@ -501,6 +501,7 @@ abstract final class ConversationMessageActions {
         !room.canSendDefaultMessages) {
       return false;
     }
+    if (!strict && threadOnlyReplies(room)) return true;
     final capability = RoomCapabilities.forFeature(
       BridgeFeature.reply,
       room,
@@ -581,6 +582,13 @@ abstract final class ConversationMessageActions {
   /// Matrix redaction permission is the caller's).
   static bool canDeleteForEveryone(Event event, {bool strict = false}) =>
       networkAllows(BridgeFeature.delete, event, strict: strict);
+
+  static bool threadOnlyReplies(Room room) {
+    final declared = RoomCapabilities.declared(room);
+    return declared.evidence(BridgeFeature.thread).result.allowed &&
+        declared.evidence(BridgeFeature.reply).result.status ==
+            CapabilityStatus.unavailable;
+  }
 
   /// Whether the room's network has threads (or does not say it has none).
   static bool canThread(Room room) =>
