@@ -1,0 +1,89 @@
+# ChatLoom on Wear OS
+
+The watch app (`wear/`) shows your chats and answers them through the phone.
+It holds no account, no keys and no message database: the phone stays the only
+Matrix client. The phone must be on and online; it does not have to be next to
+the watch when the watch has Wi-Fi or LTE.
+
+`wear/PROTOCOL.md` is the contract between both apps, and its fixtures in
+`wear/fixtures/` are parsed by the Kotlin and the Dart tests.
+
+## How it works
+
+```
+watch app (Kotlin, Compose)
+  │  Wearable Data Layer: requests, events, files, the published inbox
+phone, native side (android/…/wear)      starts the shared Flutter engine
+  │  platform channel pl.personal.chat/wear
+phone, Dart side (lib/personal/wear)     WatchBridge
+  │
+the running Matrix client, encrypted store, outbox
+```
+
+| File in `lib/personal/wear/` | Purpose |
+|---|---|
+| `watch_bridge.dart` | One instance per isolate: answers requests, decides what may be shown, publishes the inbox, reports live changes |
+| `watch_requests.dart` | The content and action methods |
+| `watch_chats.dart`, `watch_messages.dart`, `watch_history.dart` | Chats, messages and pages by the phone's own rules |
+| `watch_actions.dart` | One tap is one action, also when repeated |
+| `watch_protocol.dart`, `watch_transport.dart`, `watch_settings.dart` | Message format, platform channel, settings |
+
+The bridge is installed next to `BackgroundPush`, in a push wake as well as in
+the open app, and follows the switch between them. It opens no second engine or
+client and starts no sync loop: a request that needs fresh data runs one
+catch-up when the app is idle. Until a watch has talked to the phone there are
+no listeners and no platform calls besides `ready`.
+
+### Sending
+
+Every send, reaction, vote and reminder carries an `actionId` made once per tap.
+The phone derives the Matrix transaction id from it and keeps a small record of
+finished actions in the encrypted local store (ids, method, room, time and
+result; no text, no names). A repeated request joins the running one, returns
+the stored result, or tries again under the same transaction, so a lost answer
+never becomes a second message. A retry also stays in the chat of its first
+attempt when a merged person's routing has changed since. The answer is `sent`
+only after the server confirmed the message; an unclear outcome is
+`unconfirmed`.
+
+Before sending the phone checks what its composer checks: permission, the
+network's limits and, in encrypted chats, whether a device needs a trust review
+(`needs_review`: open the phone).
+
+## Privacy
+
+- With an app lock on the phone, only a watch that has its own screen lock gets
+  names and text. Any other watch gets the number of unread chats. An app lock
+  that cannot be read counts as set, and an unknown watch as one without a lock.
+- The published inbox (tile, complication, offline list) is stored by Play
+  services. It is hidden while the app lock is on unless every known and paired
+  watch has a screen lock, when "Show sender and message preview" is off in
+  Settings › Notifications, when the feature is switched off, and after signing
+  out. Chats with disappearing messages keep their row there without a preview.
+- Messages removed for you are never sent. Deleted messages, kept copies and
+  messages that cannot be decrypted read as on the phone.
+- View-once and timed media never leave the phone, neither as a picture nor as a
+  file. Pictures are requested by an opaque reference to a chat or message that
+  the phone checks again; the watch cannot name an address.
+- Receipts follow the phone. In incognito, reading on the watch sends nothing,
+  and "Mark as read" sends a private receipt only. Playing a voice message on
+  the watch never reports it as played.
+- A transcript is only requested by a tap on the watch, with the limits of the
+  phone. Opening a chat there never starts one.
+- Logs hold the method, the error code, sizes and times.
+
+## Settings
+
+Settings › Watch on the Android phone: on or off, the paired watches with
+ChatLoom, what the app lock means for them, and the quick replies.
+
+## Tests
+
+```sh
+flutter test test/personal/wear test/personal/outbox_action_test.dart \
+  test/utils/app_deep_link_test.dart test/notion/watch_settings_test.dart
+cd wear && ./gradlew :app:testDebugUnitTest
+```
+
+They run offline on fictional data. The real Data Layer, Play services and a
+watch are not covered by them.

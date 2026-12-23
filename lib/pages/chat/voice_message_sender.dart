@@ -3,9 +3,8 @@ import 'dart:typed_data';
 
 import 'package:chatloom/pages/chat/composer_notice.dart';
 import 'package:chatloom/pages/chat/trust_user_key_dialog.dart';
-import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/media/send_error_text.dart';
-import 'package:chatloom/personal/media/voice_format.dart';
+import 'package:chatloom/personal/media/voice_message_media.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/widgets/matrix.dart';
 import 'package:cross_file/cross_file.dart';
@@ -13,7 +12,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
-import 'package:mime/mime.dart';
 
 /// One live recorder draft owns one SDK transaction, including an unknown ACK.
 /// Retain only routing and a digest; audio bytes remain in the stopped draft.
@@ -134,16 +132,7 @@ class VoiceMessageSender {
     }
     if (bytes == null || !current()) return false;
 
-    final mimeType = voiceRecordingMime(
-      bytes,
-      lookupMimeType(fileName, headerBytes: bytes) ??
-          'application/octet-stream',
-    );
-    final extension = extensionFromMime(mimeType.split(';').first);
-    if (extension != null) {
-      fileName =
-          'voice_message_${DateTime.now().millisecondsSinceEpoch}.$extension';
-    }
+    final format = voiceMessageFormat(bytes, fileName: fileName);
 
     // Another callback may have reached dispatch while trust/file I/O waited.
     final latest = _attempt;
@@ -173,8 +162,8 @@ class VoiceMessageSender {
       path: path,
       transactionId: client.generateUniqueTransactionId(),
       digest: digest,
-      fileName: fileName,
-      mimeType: mimeType,
+      fileName: format.fileName,
+      mimeType: format.mimeType,
       target: target,
       activeClient: activeClient,
       owner: owner,
@@ -187,33 +176,23 @@ class VoiceMessageSender {
     );
     _attempt = attempt;
 
-    final file = MatrixAudioFile(
-      bytes: bytes,
-      name: attempt.fileName,
-      mimeType: attempt.mimeType,
-    );
-
     attempt.inFlight = true;
     try {
       // Returns once the bubble (and this device's copy of the audio) is in
       // the chat: the recorder is free for the next message at once, the
       // upload continues in the bubble, and a failure stays there with
       // Retry (same transaction, never a second message).
-      await OutgoingMedia.send(
+      await sendVoiceMessage(
         attempt.target,
-        file,
+        bytes,
         txid: attempt.transactionId,
+        fileName: attempt.fileName,
+        mimeType: attempt.mimeType,
+        durationMs: attempt.duration,
+        waveform: attempt.waveform,
         inReplyTo: attempt.reply,
         threadRootEventId: attempt.thread,
         threadLastEventId: attempt.lastThreadEvent,
-        extraContent: {
-          'info': {...file.info, 'duration': attempt.duration},
-          'org.matrix.msc3245.voice': {},
-          'org.matrix.msc1767.audio': {
-            'duration': attempt.duration,
-            'waveform': attempt.waveform,
-          },
-        },
       );
       attempt.accepted = true;
     } catch (e) {

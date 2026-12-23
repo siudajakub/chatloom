@@ -2366,6 +2366,29 @@ class PersonalClient extends ChangeNotifier {
     );
   }
 
+  /// [sendImmediate] for a user action another surface (the watch) named:
+  /// repeating the call with the same [actionId] never sends a second
+  /// message, also after a restart ([ImmediateOutbox.sendAction]).
+  Future<ImmediateSendResult> sendImmediateAction(
+    String actionId,
+    Room room,
+    String text, {
+    Event? replyTo,
+    String? threadId,
+    ImmediateDurable? onDurable,
+  }) async {
+    final readUpToEventId = PersonalPrivacy.frozenReadCutoff(room);
+    final outbox = await _immediateOutbox();
+    return outbox.sendAction(actionId, {
+      'roomId': room.id,
+      'text': text,
+      'replyId': replyTo?.eventId,
+      'editId': null,
+      'threadId': threadId,
+      'readUpToEventId': readUpToEventId,
+    }, onDurable: onDurable);
+  }
+
   Future<void> completeImmediate(String actionId) async =>
       _immediate?.complete(actionId);
 

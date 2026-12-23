@@ -644,7 +644,7 @@ class MatrixState extends State<Matrix> {
             await AppSettings.showNoGoogle.setItem(true);
           }
         },
-      );
+      )..serveWatches();
     }
   }
 

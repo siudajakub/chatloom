@@ -232,6 +232,21 @@ abstract final class SeenChatNotifications {
     }
   }
 
+  /// The newest message of [rooms], all the chats of one conversation, was
+  /// read on the user's watch: clears its notifications on the phone the
+  /// same local way. Never throws.
+  static Future<void> seenOnWatch(Iterable<Room> rooms) async {
+    if (kIsWeb || rooms.isEmpty) return;
+    final clientName = rooms.first.client.clientName;
+    try {
+      await _cancel(clientName, {
+        for (final room in rooms) messageNotificationId(clientName, room.id),
+        if (_groupOf(rooms.first) case final group?)
+          personNotificationId(clientName, group.id),
+      });
+    } catch (_) {}
+  }
+
   static Future<void> _cancel(String clientName, Set<int> ids) async {
     final notifications =
         debugPlugin?.call() ?? FlutterLocalNotificationsPlugin();

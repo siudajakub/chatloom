@@ -788,14 +788,21 @@ abstract final class ConversationMessageActions {
     return choices.any((e) => !quick.contains(normalizeReactionKey(e)));
   }
 
-  static Future<bool> react(
-    BuildContext context,
+  /// Reacts with [emoji], or removes the own reaction (always with [remove],
+  /// with [toggle] when there is one). The one path to a reaction, shared by
+  /// the chat and the watch: no duplicate while an earlier one waits for the
+  /// source network, and a network that limits reactions gets the oldest own
+  /// one replaced. [canAct] is asked again right before the send. [txid]
+  /// makes a repeated request the same Matrix transaction.
+  static Future<ConversationReactionResult> performReaction(
     Event event,
     Timeline timeline,
     String emoji, {
     bool toggle = false,
+    bool remove = false,
     bool strict = false,
-    bool Function()? isCurrent,
+    required bool Function() canAct,
+    String? txid,
   }) async {
     // The network's spelling (`👍️` on Telegram): the same chip as everyone
     // else's, and the key the capability check knows.
@@ -813,13 +820,11 @@ abstract final class ConversationMessageActions {
     // redaction arrives (about a second): giving it again now would be a
     // duplicate the server refuses.
     if (unresolvedSource || manager.replacing(scope(event), emoji)) {
-      _notice(
-        context,
-        'Waiting for the source network to confirm the reaction.',
-      );
-      return false;
+      return ConversationReactionResult.pending;
     }
-    final removing = toggle && present();
+    // Nothing to take back; [perform] would add a reaction instead.
+    if (remove && !present()) return ConversationReactionResult.removed;
+    final removing = remove || toggle && present();
     // A network that keeps one reaction per person (or a few) replaces the
     // oldest: hide it now, like WhatsApp and Messenger; the bridge redacts
     // it once the new one is through (BR-01).
@@ -841,9 +846,7 @@ abstract final class ConversationMessageActions {
         emoji,
       ).any((e) => e.status == EventStatus.synced),
       allowed: () =>
-          context.mounted &&
-          (isCurrent?.call() ??
-              identical(Matrix.of(context).client, event.room.client)) &&
+          canAct() &&
           canReact(
             event,
             timeline,
@@ -854,7 +857,11 @@ abstract final class ConversationMessageActions {
           (!removing ||
               ownReactions(event, timeline, emoji).every((e) => e.canRedact)),
       add: () async {
-        final id = await event.room.sendReaction(event.eventId, emoji);
+        final id = await event.room.sendReaction(
+          event.eventId,
+          emoji,
+          txid: txid,
+        );
         if (id == null || !id.startsWith(r'$')) {
           throw StateError('Reaction acceptance unknown');
         }
@@ -882,6 +889,31 @@ abstract final class ConversationMessageActions {
       manager.restoreReplaced(by: addingKey);
     }
     reconcile(event, timeline);
+    return result;
+  }
+
+  static Future<bool> react(
+    BuildContext context,
+    Event event,
+    Timeline timeline,
+    String emoji, {
+    bool toggle = false,
+    bool strict = false,
+    bool Function()? isCurrent,
+  }) async {
+    emoji = networkSpelling(event.room, emoji);
+    final removing = toggle && ownReactions(event, timeline, emoji).isNotEmpty;
+    final result = await performReaction(
+      event,
+      timeline,
+      emoji,
+      toggle: toggle,
+      strict: strict,
+      canAct: () =>
+          context.mounted &&
+          (isCurrent?.call() ??
+              identical(Matrix.of(context).client, event.room.client)),
+    );
     if (context.mounted) {
       switch (result) {
         case ConversationReactionResult.denied:

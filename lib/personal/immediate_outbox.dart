@@ -95,6 +95,8 @@ class ImmediateOutbox {
   final String Function() _newActionId;
   final _tails = <String, Future<void>>{};
   final _submissions = <String, Future<ImmediateSendResult>>{};
+  final _actions = <String, Future<ImmediateSendResult>>{};
+  static final _validId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
   /// Live actions created by this instance (this process). Records of an
   /// earlier process are not in here and are resumed, never duplicated.
@@ -121,6 +123,15 @@ class ImmediateOutbox {
     String? actionId,
     bool fresh = false,
     ImmediateDurable? onDurable,
+  }) => _start(payload, actionId: actionId, fresh: fresh, onDurable: onDurable);
+
+  Future<ImmediateSendResult> _start(
+    Map<String, dynamic> payload, {
+    String? actionId,
+    bool fresh = false,
+    // [actionId] names a record that does not exist yet ([sendAction]).
+    bool isNew = false,
+    ImmediateDurable? onDurable,
   }) async {
     late final Map<String, dynamic> frozen;
     late final String canonical;
@@ -141,6 +152,7 @@ class ImmediateOutbox {
       frozen,
       actionId,
       fresh && actionId == null,
+      isNew,
       onDurable,
     );
     if (!coalesce) return operation;
@@ -152,6 +164,104 @@ class ImmediateOutbox {
         _submissions.remove(indexKey);
       }
     }
+  }
+
+  /// Sends [payload] as the user action [actionId] another surface named
+  /// (a watch), whose request may be repeated after a lost answer or a
+  /// restart: however often it is called, one ID is one record and one
+  /// Matrix transaction. An accepted action returns its result; any other
+  /// one is tried again with its stored payload. The text never came from a
+  /// draft, so the attempt starts consumed: it neither resumes an attempt a
+  /// composer draft may still hold, nor is it resumed by one. An accepted
+  /// action is completed here.
+  Future<ImmediateSendResult> sendAction(
+    String actionId,
+    Map<String, dynamic> payload, {
+    ImmediateDurable? onDurable,
+  }) {
+    final running = _actions[actionId];
+    if (running != null) return running;
+    final operation = _sendAction(actionId, payload, onDurable).whenComplete(
+      () {
+        _actions.remove(actionId);
+      },
+    );
+    return _actions[actionId] = operation;
+  }
+
+  Future<ImmediateSendResult> _sendAction(
+    String actionId,
+    Map<String, dynamic> payload,
+    ImmediateDurable? onDurable,
+  ) async {
+    if (!_validId.hasMatch(actionId)) return _failure('', 'invalidActionId');
+    Map<String, dynamic>? record;
+    try {
+      final pointer = await get('immediate:action:$actionId');
+      // A finished record's slot is reused by the next identical text, so
+      // the outcome of a named action also lives in its pointer.
+      final ended = pointer?['ended'];
+      if (ended != null) {
+        return ended == 'completed'
+            ? ImmediateSendResult(
+                state: ImmediateSendState.accepted,
+                actionId: actionId,
+                transactionId: 'immediate-$actionId',
+                eventId: pointer?['eventId'] as String?,
+              )
+            // Deleted by the user from its bubble: never sent behind their
+            // back.
+            : _failure(actionId, 'actionDiscarded');
+      }
+      final key = pointer?['indexKey'];
+      final stored = key is String ? await get(key) : null;
+      // A pointer without its record: the process ended between the two
+      // writes, so nothing was sent and the action starts again.
+      if (stored?['actionId'] == actionId) record = stored;
+    } catch (_) {
+      return _failure(actionId, 'storageUnavailable');
+    }
+    final ImmediateSendResult result;
+    if (record == null) {
+      result = await _start(
+        payload,
+        actionId: actionId,
+        isNew: true,
+        onDurable: onDurable,
+      );
+    } else if (record['state'] == 'accepted') {
+      result = _result(record);
+    } else {
+      final stored = record['payload'];
+      if (stored is! Map) return _failure(actionId, 'actionUnavailable');
+      result = await send(
+        Map<String, dynamic>.from(stored),
+        actionId: actionId,
+        onDurable: onDurable,
+      );
+    }
+    if (result.state == ImmediateSendState.accepted) {
+      try {
+        // No draft waits for this text: free its slot right away.
+        await complete(actionId);
+      } catch (_) {
+        // Stays accepted; a repeat still finds the record.
+      }
+    }
+    return result;
+  }
+
+  /// Records in the pointer of a named action ([sendAction]) how it ended,
+  /// before its record becomes free for another message of the same text.
+  Future<void> _endNamed(
+    String actionId,
+    String ended,
+    Map<String, dynamic> record,
+  ) async {
+    final key = 'immediate:action:$actionId';
+    final pointer = await get(key);
+    if (pointer?['named'] != true || pointer!['ended'] != null) return;
+    await put(key, {...pointer, 'ended': ended, 'eventId': ?record['eventId']});
   }
 
   /// Explicit same-device retry of [actionId] with its stored payload and
@@ -212,6 +322,7 @@ class ImmediateOutbox {
     Map<String, dynamic> frozen,
     String? requestedId,
     bool fresh,
+    bool isNew,
     ImmediateDurable? onDurable,
   ) async {
     // Choosing (and creating) the record is serialized per content, so two
@@ -219,7 +330,7 @@ class ImmediateOutbox {
     // runs under the record's own key: different slots send concurrently.
     final slot = await _serialize(
       'alloc:$indexKey',
-      () => _allocate(indexKey, canonical, frozen, requestedId, fresh),
+      () => _allocate(indexKey, canonical, frozen, requestedId, fresh, isNew),
     );
     if (slot is ImmediateSendResult) return slot;
     final (key, id) = slot as (String, String);
@@ -232,10 +343,11 @@ class ImmediateOutbox {
     Map<String, dynamic> frozen,
     String? requestedId,
     bool fresh,
+    bool isNew,
   ) async {
     var id = requestedId ?? '';
     try {
-      if (requestedId != null) {
+      if (requestedId != null && !isNew) {
         final pointer = await get('immediate:action:$requestedId');
         final key = pointer?['indexKey'];
         if (key is! String || !_belongs(key, indexKey)) {
@@ -262,6 +374,8 @@ class ImmediateOutbox {
         }
         if (record != null && !_terminal(record['state'])) {
           final existing = record['actionId'] as String;
+          // A named action is its own message, whatever else says the same.
+          if (isNew) continue;
           // The same text sent again in this process is another message.
           if (fresh && _created.contains(existing)) continue;
           // No draft holds that attempt's text any more: this is a new
@@ -274,14 +388,17 @@ class ImmediateOutbox {
           }
           return (key, existing);
         }
-        id = _newActionId();
-        if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
-          return _failure('', 'invalidActionId');
+        if (!isNew) {
+          id = _newActionId();
+          if (!_validId.hasMatch(id)) return _failure('', 'invalidActionId');
+          if (await get('immediate:action:$id') != null) {
+            return _failure(id, 'actionIdAlreadyUsed');
+          }
         }
-        if (await get('immediate:action:$id') != null) {
-          return _failure(id, 'actionIdAlreadyUsed');
-        }
-        await put('immediate:action:$id', {'indexKey': key});
+        await put('immediate:action:$id', {
+          'indexKey': key,
+          if (isNew) ...{'consumed': true, 'named': true},
+        });
         // Created in its pre-transport state: [_transmit] then needs no
         // second write before the bubble and the network (one durable
         // commit fewer per message; same crash and retry semantics, since
@@ -390,6 +507,7 @@ class ImmediateOutbox {
         if (record['state'] != 'accepted') {
           throw const ImmediateOutboxFailure('notAccepted');
         }
+        await _endNamed(actionId, 'completed', record);
         await put(indexKey, {...record, 'state': 'completed'});
       });
       _created.remove(actionId);
@@ -436,10 +554,9 @@ class ImmediateOutbox {
           );
         }
         if (_terminal(record['state'])) return;
-        await put(indexKey, {
-          ...record,
-          'state': record['state'] == 'accepted' ? 'completed' : 'discarded',
-        });
+        final ended = record['state'] == 'accepted' ? 'completed' : 'discarded';
+        await _endNamed(actionId, ended, record);
+        await put(indexKey, {...record, 'state': ended});
       });
       _created.remove(actionId);
     } on ImmediateOutboxFailure {

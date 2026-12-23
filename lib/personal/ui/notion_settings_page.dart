@@ -23,6 +23,12 @@ enum NotionSettingsCategory {
     'notifications',
     'Previews, sound and troubleshooting',
   ),
+  watch(
+    'Watch',
+    Icons.watch_outlined,
+    'watch',
+    'ChatLoom on your wrist and quick replies',
+  ),
   security(
     'Privacy & security',
     Icons.shield_outlined,
@@ -100,6 +106,9 @@ class NotionSettingsData {
   final Map<NotionSettingsCategory, String> summaries;
   final String? status;
   final bool notificationsAvailable;
+
+  /// Watches talk to the Android app only.
+  final bool watchAvailable;
   const NotionSettingsData({
     required this.name,
     required this.avatar,
@@ -107,6 +116,7 @@ class NotionSettingsData {
     this.summaries = const {},
     this.status,
     this.notificationsAvailable = true,
+    this.watchAvailable = false,
   });
 }
 
@@ -236,7 +246,9 @@ class NotionSettingsPage extends StatelessWidget {
                         c.index < NotionSettingsCategory.reminders.index &&
                         c != NotionSettingsCategory.account &&
                         (data.notificationsAvailable ||
-                            c != NotionSettingsCategory.notifications),
+                            c != NotionSettingsCategory.notifications) &&
+                        (data.watchAvailable ||
+                            c != NotionSettingsCategory.watch),
                   ))
                     row(category),
                   const Padding(

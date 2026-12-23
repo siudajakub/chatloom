@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/round_video/round_capture_controller.dart';
 import 'package:chatloom/personal/round_video/round_playback_coordinator.dart';
+import 'package:chatloom/personal/wear/watch_bridge.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/personal_secure_storage.dart';
 import 'package:chatloom/widgets/app_lock_biometrics.dart';
@@ -183,6 +184,8 @@ class AppLockController extends ChangeNotifier with WidgetsBindingObserver {
     );
     _pincode = pincode;
     _notify();
+    // A watch without a screen lock must stop showing chats now.
+    WatchBridge.lockChanged();
   }
 
   /// No account is signed in: the lock is cleared (FluffyChat behaviour).

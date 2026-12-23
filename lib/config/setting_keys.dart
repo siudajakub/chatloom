@@ -136,6 +136,18 @@ enum AppSettings<T> {
     true,
   ),
 
+  /// ChatLoom on the watch (Settings › Watch). On by default: without a
+  /// watch that has the app nothing runs.
+  personalWatchEnabled<bool>('pl.personal.watch.enabled', true),
+
+  /// Quick replies offered on the watch, a JSON list; empty means the
+  /// defaults (`WatchSettings.quickReplies`).
+  personalWatchQuickReplies<String>('pl.personal.watch.quick_replies', ''),
+
+  /// Watches that have talked to this phone and whether each has a screen
+  /// lock: hashed ids and times only (`KnownWatches`).
+  personalWatchNodes<String>('pl.personal.watch.nodes', ''),
+
   /// Inbox encryption notice dismissed until its issues change: an account
   /// hash and issue signatures (see `E2eeNoticeDismissal`), no ids.
   personalE2eeNoticeDismissed<String>('pl.personal.e2ee_notice.dismissed', ''),
