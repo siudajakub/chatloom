@@ -1,0 +1,9 @@
+{"v":1,"id":"5f0c9c1e-0001","ok":true,"result":{
+ "chat":{"id":"p:anna","title":"Anna Nowak","avatar":"a:1","networks":["whatsapp","messenger"],"group":false,"preview":"See you at 6","ts":1798045200000,"unread":2,"markedUnread":false,"muted":false,"pinned":true,"canSend":true,"sendVia":"whatsapp","voice":"opus","ephemeral":false},
+ "messages":[
+  {"id":"$1","sender":"Anna","own":false,"ts":1798041600000,"kind":"text","text":"Are we still on for today?","canReact":true,"canReply":true,"network":"whatsapp"},
+  {"id":"$2","sender":"You","own":true,"ts":1798041660000,"kind":"text","text":"Yes! Where?","status":"read","replyTo":{"sender":"Anna","text":"Are we still on for today?"},"reactions":[{"key":"❤️","count":1,"own":false}],"canReact":true,"canReply":true},
+  {"id":"$3","sender":"Anna","own":false,"ts":1798043400000,"kind":"voice","text":"Voice message","media":{"durationMs":14000,"playable":true},"transcript":{"state":"done","text":"Let's meet at the cafe by the station.","gist":"Meet at the station cafe","canRequest":false},"canReact":true,"canReply":true},
+  {"id":"$4","sender":"Anna","own":false,"ts":1798045000000,"kind":"poll","text":"Poll: Time?","poll":{"question":"Time?","closed":false,"multi":false,"options":[{"id":"o1","text":"6 pm","votes":1,"own":true},{"id":"o2","text":"7 pm","votes":0,"own":false}]},"canReact":false,"canReply":true},
+  {"id":"$5","sender":"Anna","own":false,"ts":1798045200000,"kind":"hologram","text":"See you at 6","futureField":true}
+ ],"cursor":"c1","hasMore":true,"reactions":["👍","❤️","😂"]}}
