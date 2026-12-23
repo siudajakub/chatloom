@@ -32,6 +32,7 @@ jobs:
           name: watch-tests
           path: |
             wear/app/src/test/screenshots/
+            wear/app/build/surfaces/
             wear/app/build/reports/tests/
             wear/app/build/test-results/
           retention-days: 3

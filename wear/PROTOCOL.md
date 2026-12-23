@@ -18,6 +18,11 @@ Capabilities: `chatloom_phone`, `chatloom_watch`.
 | `/chatloom/v1/voice/<actionId>` | Channel | watch → phone | recorded file, then the `sendVoice` request |
 | `/chatloom/v1/media/<requestId>` | Channel | phone → watch | file for a `media` request |
 
+Both channels carry an 8-byte big-endian length, then the file. A broken
+channel can look like a normal end of stream, so a file shorter than its length
+is discarded; a cut-off voice message is never sent. If the voice file does not
+arrive, the phone answers `not_ready`: nothing was sent and a retry is safe.
+
 Bodies are one byte (`0` plain, `1` gzip) and then UTF-8 JSON, at most 95 KB in
 total. The Kotlin side of each app wraps and unwraps; Dart sees JSON text.
 

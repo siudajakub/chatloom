@@ -17,6 +17,7 @@ NotionSettingsPage _index({
     name: 'Fictional account',
     avatar: const Icon(Icons.person_outline),
     selectedPath: path,
+    watchAvailable: true,
   ),
   actions: NotionSettingsActions(open: open),
 );
