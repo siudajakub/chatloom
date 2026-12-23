@@ -40,7 +40,7 @@ Write (separate SSH key and gateway mode):
 |---|---|
 | `draft_message` | stores exact text, recipient, optional reply and file; returns a preview; sends nothing |
 | `send_message` | sends a draft; repeats `draft_id`, `chat_id` and the exact `text`; asks the user first |
-| `list_drafts`, `discard_draft` | unsent drafts (30 min lifetime) |
+| `list_drafts`, `discard_draft` | unsent drafts (24 h lifetime; an open confirmation dialog keeps a draft alive) |
 | `edit_message` | edits one of the user's own messages; asks the user first |
 | `react` | add or remove an emoji reaction |
 | `mark_read` | mark read (may send read receipts) or unread |

@@ -361,7 +361,8 @@ class SendTests(Base):
         time.sleep(1.2)
         _, text, _ = self.client.call("send_message", draft_id=d["draft_id"], chat_id="!wa1:beeper.local",
                                       text="Będę o 18.")
-        self.assertIn("no_draft", text)
+        self.assertIn("draft_expired", text)
+        self.assertEqual(self.mock.state["sent"], [])
 
     def test_rate_limit(self):
         self.restart(CHATLOOM_MCP_SEND_PER_HOUR="2")
@@ -495,6 +496,37 @@ class ReviewFindingTests(Base):
         self.assertFalse(result["result"].get("isError"), result)
         self.assertEqual(json.loads(self.client.proc.stdout.readline())["id"], "ping-1")
         self.assertEqual(len(self.mock.state["sent"]), 1)
+
+    def answer_late(self, result):
+        """Answer the dialog only after the draft's own lifetime has passed."""
+        self.env["CHATLOOM_MCP_DRAFT_TTL_SECONDS"] = "1"
+        self.elicit_client()
+        d = self.draft()
+        self.start_call(self.client, "send_message", draft_id=d["draft_id"], chat_id="!wa1:beeper.local",
+                        text="Będę o 18.")
+        ask = json.loads(self.client.proc.stdout.readline())
+        time.sleep(1.3)
+        other = McpClient(self.env)  # another process rewriting the drafts file must not drop it
+        try:
+            other.call("draft_message", chat_id="!tg1:beeper.local", text="inny")
+        finally:
+            other.close()
+        self.client.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": ask["id"], "result": result}) + "\n")
+        self.client.proc.stdin.flush()
+        return d, json.loads(self.client.proc.stdout.readline())["result"]
+
+    def test_late_confirmation_still_sends_once(self):
+        _, result = self.answer_late({"action": "accept", "content": {"confirm": True}})
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual(len(self.mock.state["sent"]), 1)
+
+    def test_late_decline_sends_nothing_and_draft_expires(self):
+        d, result = self.answer_late({"action": "cancel"})
+        self.assertIn("not_confirmed", result["content"][0]["text"])
+        _, text, _ = self.client.call("send_message", draft_id=d["draft_id"], chat_id="!wa1:beeper.local",
+                                      text="Będę o 18.")
+        self.assertIn("draft_expired", text)
+        self.assertEqual(self.mock.state["sent"], [])
 
     def test_elicitation_decline_keeps_draft(self):
         self.elicit_client()

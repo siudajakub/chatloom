@@ -67,7 +67,8 @@ STT_DAILY_MINUTES = _env_int("CHATLOOM_MCP_STT_DAILY_MINUTES", 60)
 STT_MAX_MINUTES = _env_int("CHATLOOM_MCP_STT_MAX_MINUTES", 20)
 SEND_PER_HOUR = _env_int("CHATLOOM_MCP_SEND_PER_HOUR", 20)
 SEND_PER_DAY = _env_int("CHATLOOM_MCP_SEND_PER_DAY", 100)
-DRAFT_TTL = _env_int("CHATLOOM_MCP_DRAFT_TTL_SECONDS", 1800)
+DRAFT_TTL = _env_int("CHATLOOM_MCP_DRAFT_TTL_SECONDS", 86400)
+CONFIRM_HOLD = 86400  # a draft whose confirmation dialog is open stays valid this long
 ATTACH_ROOTS = [
     os.path.realpath(os.path.expanduser(p))
     for p in _env("CHATLOOM_MCP_ATTACH_ROOTS", f"{HOME}:{tempfile.gettempdir()}").split(":") + [MEDIA_DIR]
@@ -1017,7 +1018,10 @@ DEFINITE_FAILURES = re.compile(
 def check_draft(drafts: dict, draft_id: str, chat_id: str, text: str) -> dict:
     draft = drafts.get(draft_id)
     if not draft:
-        raise ToolError("unknown, expired or already used draft; call draft_message again", "no_draft")
+        stored = read_json(DRAFTS(), {})
+        if isinstance(stored, dict) and draft_id in stored:
+            raise ToolError("the draft expired, nothing was sent; call draft_message again", "draft_expired")
+        raise ToolError("unknown or already used draft; call draft_message again", "no_draft")
     if draft["chat_id"] != chat_id:
         raise ToolError("chat_id does not match the draft", "draft_mismatch")
     if draft["text"] != text:
@@ -1065,9 +1069,21 @@ def t_send_message(args):
         text = ""
     if not isinstance(text, str):
         raise ToolError("text must be a string", "bad_args")
-    with state_lock():
-        draft = check_draft(load_drafts(), draft_id, chat_id, text)
-    confirm_with_user(draft_confirmation(draft))
+    with state_lock():  # J may answer much later: the draft must not expire while the dialog is open
+        drafts = load_drafts()
+        draft = check_draft(drafts, draft_id, chat_id, text)
+        expires = draft["expires"]
+        draft["expires"] = max(expires, now() + CONFIRM_HOLD)
+        write_json(DRAFTS(), drafts)
+    try:
+        confirm_with_user(draft_confirmation(draft))
+    except ToolError:
+        with state_lock():  # not confirmed: back to the normal lifetime
+            drafts = load_drafts()
+            if draft_id in drafts:
+                drafts[draft_id]["expires"] = expires
+                write_json(DRAFTS(), drafts)
+        raise
     with state_lock():  # re-check and consume atomically: a draft is never sent twice
         drafts = load_drafts()
         draft = check_draft(drafts, draft_id, chat_id, text)
