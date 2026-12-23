@@ -98,6 +98,10 @@ class ImmediateOutbox {
   final _actions = <String, Future<ImmediateSendResult>>{};
   static final _validId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
+  /// [ImmediateSendResult.errorCode] of a named action whose unsent bubble
+  /// the user deleted.
+  static const discardedCode = 'actionDiscarded';
+
   /// Live actions created by this instance (this process). Records of an
   /// earlier process are not in here and are resumed, never duplicated.
   final _created = <String>{};
@@ -198,21 +202,8 @@ class ImmediateOutbox {
     Map<String, dynamic>? record;
     try {
       final pointer = await get('immediate:action:$actionId');
-      // A finished record's slot is reused by the next identical text, so
-      // the outcome of a named action also lives in its pointer.
-      final ended = pointer?['ended'];
-      if (ended != null) {
-        return ended == 'completed'
-            ? ImmediateSendResult(
-                state: ImmediateSendState.accepted,
-                actionId: actionId,
-                transactionId: 'immediate-$actionId',
-                eventId: pointer?['eventId'] as String?,
-              )
-            // Deleted by the user from its bubble: never sent behind their
-            // back.
-            : _failure(actionId, 'actionDiscarded');
-      }
+      final ended = _endOf(actionId, pointer);
+      if (ended != null) return ended;
       final key = pointer?['indexKey'];
       final stored = key is String ? await get(key) : null;
       // A pointer without its record: the process ended between the two
@@ -239,6 +230,10 @@ class ImmediateOutbox {
         actionId: actionId,
         onDurable: onDurable,
       );
+      // Sent or deleted from its bubble while this was starting.
+      if (result.errorCode == 'actionCompleted') {
+        return await endedAction(actionId) ?? result;
+      }
     }
     if (result.state == ImmediateSendState.accepted) {
       try {
@@ -250,6 +245,33 @@ class ImmediateOutbox {
     }
     return result;
   }
+
+  /// How the named action [actionId] ended: accepted, or deleted by the user
+  /// ([discardedCode]). Null when it never started or may be tried again.
+  Future<ImmediateSendResult?> endedAction(String actionId) async {
+    try {
+      return _endOf(actionId, await get('immediate:action:$actionId'));
+    } catch (_) {
+      return _failure(actionId, 'storageUnavailable');
+    }
+  }
+
+  /// A finished record's slot is reused by the next identical text, so the
+  /// outcome of a named action also lives in its pointer.
+  static ImmediateSendResult? _endOf(
+    String actionId,
+    Map<String, dynamic>? pointer,
+  ) => switch (pointer?['ended']) {
+    null => null,
+    'completed' => ImmediateSendResult(
+      state: ImmediateSendState.accepted,
+      actionId: actionId,
+      transactionId: 'immediate-$actionId',
+      eventId: pointer?['eventId'] as String?,
+    ),
+    // Deleted by the user from its bubble: never sent behind their back.
+    _ => _failure(actionId, discardedCode),
+  };
 
   /// Records in the pointer of a named action ([sendAction]) how it ended,
   /// before its record becomes free for another message of the same text.

@@ -11,6 +11,7 @@ import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
 import java.io.File
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
@@ -68,18 +69,18 @@ internal class GmsPhoneTransport(private val context: Context) : PhoneTransport 
         return sent
     }
 
-    suspend fun receiveFile(channel: ChannelClient.Channel, target: File): Boolean {
+    /** Null when the channel broke before [read] had everything. */
+    suspend fun <T : Any> receiveFile(channel: ChannelClient.Channel, read: (InputStream) -> T): T? {
         val received = quietly {
             val input = channels.getInputStream(channel).await()
-            blocking(channel) { input.use { ChannelFile.read(it, target) } }
-            true
-        } ?: false
+            blocking(channel) { input.use(read) }
+        }
         close(channel)
         return received
     }
 
     /** A blocked pipe ignores thread interrupts; only closing the channel frees it. */
-    private suspend fun blocking(channel: ChannelClient.Channel, block: () -> Unit) =
+    private suspend fun <T> blocking(channel: ChannelClient.Channel, block: () -> T): T =
         suspendCancellableCoroutine { waiter ->
             waiter.invokeOnCancellation { close(channel) }
             Dispatchers.IO.asExecutor().execute { waiter.resumeWith(runCatching(block)) }

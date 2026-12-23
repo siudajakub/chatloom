@@ -3048,7 +3048,8 @@ class ChatController extends State<ChatPageWithRoom>
           'Tried to delete a failed to send event that did not fail',
         );
       }
-      await event.cancelSend();
+      // Its outbox attempt goes too: nothing may send it later.
+      await MessageDeliveryActions.discard(event);
       if (mounted) setTimelineState(() {});
     } catch (e, s) {
       if (!mounted) return;

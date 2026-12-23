@@ -24,8 +24,6 @@ internal data class PendingSend(
     val state: String = SENDING,
     /** An earlier attempt may have arrived: a later "not reached" does not make it a definite failure. */
     val uncertain: Boolean = false,
-    /** The user's own messages that were already there, so an older one is never taken for this one. */
-    val seen: List<String> = emptyList(),
     val settledAt: Long = 0,
     val ephemeral: Boolean = false,
 ) {
@@ -59,10 +57,11 @@ internal class WatchStore(
     private val threads = File(content, "threads")
     private val images = File(content, "images")
     private val media = File(content, "media")
-    private val shortLived = File(root, "short-lived")
     private val outbox = File(root, "outbox.json")
     private val voice = File(root, "voice")
     private val secureMark = File(root, "secure")
+    private val reportedMark = File(root, "secure-reported")
+    private val accountMark = File(root, "account")
 
     fun inbox(filter: InboxFilter): Inbox? = read(inboxFile(filter), Inbox.serializer())
 
@@ -132,13 +131,6 @@ internal class WatchStore(
 
     fun mediaFile(chatId: String, messageId: String) = File(media, key("$chatId\n$messageId"))
 
-    /** A player needs a file; for a disappearing chat it lives here for minutes and never past a restart. */
-    fun shortLivedFile(chatId: String, messageId: String) = File(shortLived, key("$chatId\n$messageId"))
-
-    fun wipeShortLived() {
-        shortLived.deleteRecursively()
-    }
-
     fun trimMedia() = trim(media, MEDIA_BYTES) { it.length() }
 
     fun outbox(): List<PendingSend> = read(outbox, ListSerializer(PendingSend.serializer())).orEmpty()
@@ -152,24 +144,61 @@ internal class WatchStore(
 
     fun voiceFile(actionId: String) = File(voice, actionId)
 
+    /** Copies: until the send itself is stored, the recording belongs to the recorder. */
+    fun keepVoice(actionId: String, recording: File): Boolean {
+        val target = voiceFile(actionId)
+        val kept = try {
+            target.parentFile?.mkdirs()
+            recording.inputStream().use { from -> target.outputStream().use { from.copyTo(it); it.fd.sync() } }
+            target.length() > 0
+        } catch (_: IOException) {
+            false
+        }
+        if (!kept) target.delete()
+        return kept
+    }
+
     fun deleteVoiceExcept(actionIds: Set<String>) {
         voice.listFiles()?.filterNot { it.name in actionIds }?.forEach { it.delete() }
     }
 
     /** What the watch lock was when the cache was filled; null when unknown. */
     var filledSecure: Boolean?
-        get() = try {
-            when (secureMark.readText()) { "1" -> true; "0" -> false; else -> null }
-        } catch (_: IOException) {
-            null
-        }
-        set(value) {
-            if (value == null) secureMark.delete() else writeBytes(secureMark, (if (value) "1" else "0").toByteArray())
-        }
+        get() = mark(secureMark).toFlag()
+        set(value) = setMark(secureMark, value?.let { if (it) "1" else "0" })
+
+    /** The lock state the phone was last told; null when it was never told any. */
+    var reportedSecure: Boolean?
+        get() = mark(reportedMark).toFlag()
+        set(value) = setMark(reportedMark, value?.let { if (it) "1" else "0" })
+
+    /** The phone's hash of the account that everything here belongs to. */
+    var account: String?
+        get() = mark(accountMark)?.takeIf { it.isNotEmpty() }
+        set(value) = setMark(accountMark, value)
+
+    private fun mark(file: File): String? = try {
+        file.readText()
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun setMark(file: File, value: String?) {
+        if (value == null) file.delete() else writeBytes(file, value.toByteArray())
+    }
+
+    private fun String?.toFlag(): Boolean? = when (this) { "1" -> true; "0" -> false; else -> null }
 
     fun wipeContent() {
         content.deleteRecursively()
-        wipeShortLived()
+    }
+
+    /** The account last: a wipe cut short is then finished by the phone's next refusal. */
+    fun wipeAccount() {
+        wipeContent()
+        outbox.delete()
+        voice.deleteRecursively()
+        account = null
     }
 
     private fun <T> read(file: File, serializer: KSerializer<T>): T? {
@@ -193,7 +222,7 @@ internal class WatchStore(
         return try {
             file.parentFile?.mkdirs()
             part.outputStream().use { it.write(bytes); if (durable) it.fd.sync() }
-            part.renameTo(file)
+            part.renameTo(file).also { if (!it) part.delete() }
         } catch (_: IOException) {
             part.delete()
             false

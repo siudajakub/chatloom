@@ -79,11 +79,13 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 import pl.personal.chatloom.wear.data.Outcome
 import pl.personal.chatloom.wear.data.Recording
+import pl.personal.chatloom.wear.data.VoiceAudio
+import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
-import pl.personal.chatloom.wear.ui.Services
 import pl.personal.chatloom.wear.ui.Times
 import pl.personal.chatloom.wear.ui.components.LocalAmbient
 import pl.personal.chatloom.wear.ui.state.StateAction
@@ -93,7 +95,8 @@ import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 
-class VoiceViewModel(services: Services, format: VoiceFormat, private val saved: SavedStateHandle) : ViewModel() {
+class VoiceViewModel(app: AppViewModel, format: VoiceFormat, private val saved: SavedStateHandle) : ViewModel() {
+    private val services = app.services
     val recorder = RecorderController(
         engine = services.recorder(),
         scope = viewModelScope,
@@ -101,6 +104,9 @@ class VoiceViewModel(services: Services, format: VoiceFormat, private val saved:
         newFile = { extension -> File(services.recordings.apply { mkdirs() }, "${UUID.randomUUID()}.$extension") },
         now = SystemClock::elapsedRealtime,
     )
+
+    // Hidden content includes what the user was just saying into it.
+    private val forget = app.onWipe(recorder::close)
 
     init {
         // A finished note survives the process; an unfinished one was closed when the screen paused.
@@ -117,7 +123,10 @@ class VoiceViewModel(services: Services, format: VoiceFormat, private val saved:
         }
     }
 
-    override fun onCleared() = recorder.close()
+    override fun onCleared() {
+        forget()
+        recorder.close()
+    }
 }
 
 private const val DraftId = "recording"
@@ -140,7 +149,14 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, onSent: () -> Unit) {
     LaunchedEffect(ambient) { if (ambient) recorder.interrupt() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { recorder.interrupt() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { if (allowed()) refused = false }
-    DisposableEffect(Unit) { onDispose { recorder.interrupt(); app.player.stop() } }
+    val here = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose {
+            here.set(false)
+            recorder.interrupt()
+            app.player.stop()
+        }
+    }
 
     if (refused) {
         StateScreen(
@@ -156,17 +172,23 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, onSent: () -> Unit) {
         when (val now = state) {
             is RecorderState.Recorded -> Review(
                 now.recording,
-                onPlay = { app.player.toggle(DraftId) { Outcome.Ok(now.recording.file) } },
+                onPlay = { app.player.toggle(DraftId) { Outcome.Ok(VoiceAudio.Stored(now.recording.file)) } },
                 onDiscard = {
                     app.player.stop()
                     recorder.discard()
                 },
                 onSend = {
                     app.player.stop()
-                    recorder.handOver()?.let {
-                        app.repository.sendVoice(chatId, it)
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        onSent()
+                    recorder.handOver()?.let { recording ->
+                        app.sendVoice(
+                            chatId, recording,
+                            onStored = {
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                if (here.get()) onSent()
+                            },
+                            // Not stored: the note is the user's again, if there still is a screen to keep it on.
+                            onFailed = { if (here.get()) recorder.restore(recording) else recording.file.delete() },
+                        )
                     }
                 },
             )

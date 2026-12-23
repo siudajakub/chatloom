@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,7 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import pl.personal.chatloom.wear.data.Message
 import pl.personal.chatloom.wear.data.Outcome
+import pl.personal.chatloom.wear.data.PendingSend
 import pl.personal.chatloom.wear.data.Poll
 import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
@@ -82,11 +84,14 @@ import pl.personal.chatloom.wear.ui.LocalNow
 import pl.personal.chatloom.wear.ui.LocalTimes
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.Picture
+import pl.personal.chatloom.wear.ui.components.WakingPhone
 import pl.personal.chatloom.wear.ui.components.networkName
 import pl.personal.chatloom.wear.ui.components.rememberPicture
+import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.reply.EmojiButton
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
+import pl.personal.chatloom.wear.ui.state.blocked
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
@@ -109,16 +114,28 @@ fun MessageScreen(
     onReply: () -> Unit,
     onImage: (String) -> Unit,
     onMoreReactions: () -> Unit,
+    onGone: () -> Unit,
 ) {
     val app = LocalApp.current
     val loaded by model.thread.collectAsStateWithLifecycle()
     val hello by app.repository.hello.collectAsStateWithLifecycle()
     // Kept, so a message that scrolls out of the loaded window does not vanish while it is read.
     var kept by remember { mutableStateOf<Message?>(null) }
-    val message = loaded.value?.messages?.firstOrNull { it.id == messageId } ?: kept
-    if (hello.hidden) return BlockedScreen(Blocked.Hidden) {}
+    if (loaded.value == null) kept = null
+    // A pending message goes on under the phone's id once it is sent.
+    val found = loaded.value?.messages?.firstOrNull { it.id == messageId || messageId == PendingSend.LOCAL_PREFIX + it.actionId }
+    val gone = found == null && kept?.id?.startsWith(PendingSend.LOCAL_PREFIX) == true
+    LaunchedEffect(gone) { if (gone) onGone() }
+    // Deleted on the phone before it was sent: there is nothing left to show or to retry.
+    if (gone) return
+    val message = found ?: kept
     if (message == null) {
-        if (loaded.value != null) BlockedScreen(Blocked.NotFound) {}
+        val link by app.repository.link.collectAsStateWithLifecycle()
+        when (val block = blocked(loaded, link, hello.hidden)) {
+            null -> BlockedScreen(Blocked.NotFound) {}
+            Blocked.Loading -> LoadingChat(null)
+            else -> BlockedScreen(block, onRetry = model::retryLoad)
+        }
         return
     }
     if (kept != message) kept = message
@@ -391,7 +408,10 @@ fun ImageScreen(ref: String) {
                     },
                     contentScale = ContentScale.Fit,
                 )
-                Picture.Loading -> CircularProgressIndicator(Modifier.size(32.dp))
+                Picture.Loading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(Modifier.size(32.dp))
+                    if (rememberSlow(true)) Text(WakingPhone, style = Type.Preview, color = Ink.TextSecondary)
+                }
                 Picture.Failed -> ActionButton("Load again", retry, Modifier.padding(horizontal = 24.dp), icon = Icons.Outlined.Refresh)
             }
         }

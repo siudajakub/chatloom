@@ -32,6 +32,13 @@ class SurfaceStateTest {
     }
 
     @Test
+    fun withoutPreviewsOnlyTheCountIsShown() {
+        assertEquals(SurfaceState.CountOnly(5), surfaceState(inbox.copy(glance = false), true, true))
+        assertEquals(SurfaceState.CountOnly(0), surfaceState(Inbox(glance = false), null, false))
+        assertEquals(SurfaceState.Hidden(5), surfaceState(inbox.copy(glance = false, hidden = true), true, true))
+    }
+
+    @Test
     fun texts() {
         assertEquals("Anna · 2", Chat("a", "Anna", unread = 2).tileTitle())
         assertEquals("Anna · 99+", Chat("a", "Anna", unread = 120).tileTitle())

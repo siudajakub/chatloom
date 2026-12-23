@@ -22,6 +22,7 @@ import 'package:chatloom/personal/round_video/round_playback_coordinator.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
 import 'package:chatloom/personal/voice_playback.dart';
 import 'package:chatloom/personal/voice_played_storage.dart';
+import 'package:chatloom/personal/wear/watch_bridge.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:chatloom/utils/desktop_sync_pause.dart';
 import 'package:chatloom/utils/init_with_restore.dart';
@@ -111,6 +112,7 @@ class MatrixState extends State<Matrix> {
     final i = widget.clients.indexWhere((c) => c == cl);
     if (i != -1) {
       _activeClient = i;
+      WatchBridge.accountChanged();
     } else {
       Logs().w('Tried to set an unknown client ${cl!.userID} as active');
     }

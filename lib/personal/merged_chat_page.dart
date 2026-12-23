@@ -1958,7 +1958,8 @@ class _MergedChatPageState extends State<_MergedChatView>
   Future<void> deleteErrorEventAction(Event event) async {
     if (event.status != EventStatus.error) return;
     try {
-      await event.cancelSend();
+      // Its outbox attempt goes too: nothing may send it later.
+      await MessageDeliveryActions.discard(event);
     } catch (_) {
       _notify('The unsent message could not be removed.');
     }

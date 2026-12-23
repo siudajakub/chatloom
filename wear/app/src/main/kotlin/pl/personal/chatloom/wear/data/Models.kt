@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class Hello(
     val protocol: Int = 1,
+    val account: String? = null,
     val accent: String = "#0A7CFF",
     val bubbleTop: String = "#1868C3",
     val bubbleBottom: String = "#0E5BB4",
@@ -20,7 +21,11 @@ data class Hello(
 
 @Serializable
 data class Inbox(
+    /** Whose list this is; null when the phone does not say. */
+    val account: String? = null,
     val hidden: Boolean = false,
+    /** False: names and text only inside the app, not on the tile. */
+    val glance: Boolean = true,
     val unread: Int = 0,
     val updatedAt: Long = 0,
     val chats: List<Chat> = emptyList(),
@@ -78,6 +83,8 @@ data class Message(
     val media: Media? = null,
     val transcript: Transcript? = null,
     val poll: Poll? = null,
+    /** Set on own messages that were sent from a watch. */
+    val actionId: String? = null,
 )
 
 @Serializable data class Quote(val sender: String = "", val text: String = "")

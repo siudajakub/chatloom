@@ -18,6 +18,10 @@ const watchMaxText = 4000;
 /// A refusal the watch understands. It never carries text, names or ids.
 enum WatchError implements Exception {
   disabled('disabled'),
+
+  /// The watch deletes its chats and unsent messages on this one: only when
+  /// it is certain ([notReady] is the passing state).
+  signedOut('signed_out'),
   notReady('not_ready'),
   contentHidden('content_hidden'),
   notFound('not_found'),
@@ -106,6 +110,12 @@ class WatchParams {
     return value;
   }
 
+  /// The account the watch means. Anything but text is no account at all.
+  String? get account {
+    final value = _values['account'];
+    return value is String ? value : null;
+  }
+
   String get actionId {
     final value = text('actionId', max: 64);
     return _action.hasMatch(value) ? value : throw WatchError.badRequest;
@@ -161,8 +171,8 @@ String watchClip(String text, [int max = watchMaxText]) {
   return text.substring(0, last & 0xFC00 == 0xD800 ? max - 1 : max);
 }
 
-/// The time one request may take. The watch gives up after 30 s; the phone
-/// answers before that, whatever its own work does.
+/// The time one request may take, whatever its own work does. The watch
+/// waits 52 s: this, and up to 25 s for the phone to start.
 class WatchBudget {
   final Duration limit;
   final _clock = Stopwatch()..start();

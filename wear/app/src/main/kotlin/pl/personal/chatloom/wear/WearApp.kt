@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -17,6 +18,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -32,7 +34,7 @@ import java.time.Clock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import pl.personal.chatloom.wear.data.InboxFilter
+import pl.personal.chatloom.wear.data.Failure
 import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.LocalNow
@@ -61,6 +63,7 @@ import pl.personal.chatloom.wear.ui.reply.EmojiScreen
 import pl.personal.chatloom.wear.ui.reply.ReplyScreen
 import pl.personal.chatloom.wear.ui.reply.emojiChoices
 import pl.personal.chatloom.wear.ui.reply.rememberSendOnce
+import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.theme.ChatLoomTheme
 import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 import pl.personal.chatloom.wear.ui.voice.VoiceScreen
@@ -77,7 +80,7 @@ object Routes {
     fun voice(id: String, format: VoiceFormat) = "voice/${Uri.encode(id)}/${format.name}"
     fun message(id: String, message: String) = "message/${Uri.encode(id)}/${Uri.encode(message)}"
     fun reactions(id: String, message: String) = "reactions/${Uri.encode(id)}/${Uri.encode(message)}"
-    fun image(ref: String) = "image/${Uri.encode(ref)}"
+    fun image(id: String, ref: String) = "image/${Uri.encode(id)}/${Uri.encode(ref)}"
     fun actions(id: String) = "actions/${Uri.encode(id)}"
     fun mute(id: String) = "mute/${Uri.encode(id)}"
     fun remind(id: String) = "remind/${Uri.encode(id)}"
@@ -97,11 +100,17 @@ fun WearApp(
     val times = remember(clock) { Times(clock.zone, DateFormat.is24HourFormat(context)) }
     val now by rememberMinute(clock)
     val haptics = LocalHapticFeedback.current
-    // Hidden chats must not stay behind as decoded pictures.
-    LaunchedEffect(hello.hidden) { if (hello.hidden) { app.images.clear(); app.known.clear() } }
+    LaunchedEffect(hello.hidden) { if (hello.hidden) app.close(Failure.ContentHidden) else app.unhidden() }
+    val closed = hello.hidden || app.closed != null
+    // The chat list says what happened; every screen above it held content.
+    val wiped = remember { mutableIntStateOf(app.wipes) }
+    LaunchedEffect(closed, app.wipes) {
+        if (closed || wiped.intValue != app.wipes) navigation.popBackStack(Routes.Chats, inclusive = false)
+        wiped.intValue = app.wipes
+    }
     LaunchedEffect(openChat) {
         openChat.collect { id ->
-            navigation.navigate(Routes.chat(id)) { popUpTo(Routes.Chats) }
+            if (app.closed == null) navigation.navigate(Routes.chat(id)) { popUpTo(Routes.Chats) }
         }
     }
     ChatLoomTheme(hello) {
@@ -114,7 +123,10 @@ fun WearApp(
             LocalHapticFeedback provides remember(haptics) { SparingHaptics(haptics) },
         ) {
             Box(Modifier.fillMaxSize()) {
-                AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation) }
+                // Covered means covered for TalkBack too.
+                Box(if (ambient) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
+                    AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation) }
+                }
                 NoticeOverlay(app, Modifier.align(Alignment.BottomCenter))
                 // Over the screens, not instead of them: they keep their state and are back at once.
                 if (ambient) AmbientScreen()
@@ -161,107 +173,146 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
             )
         }
         composable(Routes.Filter) { entry ->
-            val owner = remember(entry) { navigation.getBackStackEntry(Routes.Chats) }
-            val model = chatsModel(app, owner)
-            val state by model.state.collectAsStateWithLifecycle()
-            val hello by app.repository.hello.collectAsStateWithLifecycle()
-            FilterScreen(state.filter, hello.unread) {
-                model.select(it)
-                back()
+            Page(app) {
+                val owner = remember(entry) { navigation.getBackStackEntry(Routes.Chats) }
+                val model = chatsModel(app, owner)
+                val state by model.state.collectAsStateWithLifecycle()
+                val hello by app.repository.hello.collectAsStateWithLifecycle()
+                FilterScreen(state.filter, hello.unread) {
+                    model.select(it)
+                    back()
+                }
             }
         }
         composable("search/{query}") { entry ->
             val query = entry.text("query")
-            SearchScreen(
-                viewModel(entry) { SearchViewModel(app.repository, query) }, query,
-                onChat = { chat -> navigation.navigate(Routes.chat(chat)) { launchSingleTop = true } },
-                onActions = { chat -> navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
-            )
+            Page(app) {
+                SearchScreen(
+                    viewModel(entry) { SearchViewModel(app.repository, query) }, query,
+                    onChat = { chat -> navigation.navigate(Routes.chat(chat)) { launchSingleTop = true } },
+                    onActions = { chat -> navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
+                )
+            }
         }
         composable("chat/{id}", id) { entry ->
             val chat = entry.text("id")
-            ChatScreen(
-                chatModel(app, entry, chat),
-                onReply = remember(chat) { { navigation.navigate(Routes.reply(chat)) { launchSingleTop = true } } },
-                onMessage = { navigation.navigate(Routes.message(chat, it)) { launchSingleTop = true } },
-                onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
-            )
+            val model = chatModel(app, entry, chat)
+            Page(app, model) {
+                ChatScreen(
+                    model,
+                    onReply = remember(chat) { { navigation.navigate(Routes.reply(chat)) { launchSingleTop = true } } },
+                    onMessage = { navigation.navigate(Routes.message(chat, it)) { launchSingleTop = true } },
+                    onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
+                )
+            }
         }
         composable("reply/{id}?to={to}", id + to) { entry ->
             val chat = entry.text("id")
             val replyTo = entry.arguments?.getString("to")
             val model = sharedChatModel(app, navigation, entry, chat)
-            ReplyScreen(
-                model, replyTo,
-                onSent = remember(chat) { { toChat() } },
-                onVoice = {
-                    VoiceFormat.of((model.thread.value.value?.chat ?: app.known[chat])?.voice.orEmpty())
-                        ?.let { navigation.navigate(Routes.voice(chat, it)) { launchSingleTop = true } }
-                },
-                onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo)) { launchSingleTop = true } },
-                onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
-            )
+            Page(app, model) {
+                ReplyScreen(
+                    model, replyTo,
+                    onSent = remember(chat) { { toChat() } },
+                    onVoice = {
+                        VoiceFormat.of((model.thread.value.value?.chat ?: app.known[chat])?.voice.orEmpty())
+                            ?.let { navigation.navigate(Routes.voice(chat, it)) { launchSingleTop = true } }
+                    },
+                    onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo)) { launchSingleTop = true } },
+                    onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
+                )
+            }
         }
         composable("emoji/{id}?to={to}", id + to) { entry ->
             val chat = entry.text("id")
-            val send = rememberSendOnce(chat, entry.arguments?.getString("to"), remember(chat) { { toChat() } })
             val model = sharedChatModel(app, navigation, entry, chat)
-            val thread by model.thread.collectAsStateWithLifecycle()
-            val hello by app.repository.hello.collectAsStateWithLifecycle()
-            EmojiScreen("Send emoji", emojiChoices(thread.value?.reactions?.ifEmpty { null } ?: hello.reactions), onPick = send)
+            Page(app, model) {
+                val send = rememberSendOnce(chat, entry.arguments?.getString("to"), remember(chat) { { toChat() } })
+                val thread by model.thread.collectAsStateWithLifecycle()
+                val hello by app.repository.hello.collectAsStateWithLifecycle()
+                EmojiScreen("Send emoji", emojiChoices(thread.value?.reactions?.ifEmpty { null } ?: hello.reactions), onPick = send)
+            }
         }
         composable("voice/{id}/{format}", id) { entry ->
             val chat = entry.text("id")
-            val model = viewModel(entry) {
-                VoiceViewModel(app.services, VoiceFormat.valueOf(entry.text("format")), createSavedStateHandle())
-            }
-            VoiceScreen(model, chat, onSent = { toChat() })
+            val model = viewModel(entry) { VoiceViewModel(app, VoiceFormat.valueOf(entry.text("format")), createSavedStateHandle()) }
+            Page(app, sharedChatModel(app, navigation, entry, chat)) { VoiceScreen(model, chat, onSent = { toChat() }) }
         }
         composable("message/{id}/{message}", id) { entry ->
             val chat = entry.text("id")
             val message = entry.text("message")
-            MessageScreen(
-                sharedChatModel(app, navigation, entry, chat), message,
-                onReply = { navigation.navigate(Routes.reply(chat, message)) { launchSingleTop = true } },
-                onImage = { navigation.navigate(Routes.image(it)) { launchSingleTop = true } },
-                onMoreReactions = { navigation.navigate(Routes.reactions(chat, message)) { launchSingleTop = true } },
-            )
+            val model = sharedChatModel(app, navigation, entry, chat)
+            Page(app, model) {
+                MessageScreen(
+                    model, message,
+                    onReply = { navigation.navigate(Routes.reply(chat, message)) { launchSingleTop = true } },
+                    onImage = { navigation.navigate(Routes.image(chat, it)) { launchSingleTop = true } },
+                    onMoreReactions = { navigation.navigate(Routes.reactions(chat, message)) { launchSingleTop = true } },
+                    onGone = { toChat() },
+                )
+            }
         }
         composable("reactions/{id}/{message}", id) { entry ->
             val chat = entry.text("id")
             val model = sharedChatModel(app, navigation, entry, chat)
-            val thread by model.thread.collectAsStateWithLifecycle()
-            val hello by app.repository.hello.collectAsStateWithLifecycle()
-            val message = thread.value?.messages?.firstOrNull { it.id == entry.text("message") }
-            EmojiScreen(
-                "React", (thread.value?.reactions?.ifEmpty { null } ?: hello.reactions),
-                chosen = message?.reactions?.filter { it.own }?.map { it.key }?.toSet().orEmpty(),
-            ) { key ->
-                message?.let { app.toggleReaction(chat, it, key) }
-                back()
+            Page(app, model) {
+                val thread by model.thread.collectAsStateWithLifecycle()
+                val hello by app.repository.hello.collectAsStateWithLifecycle()
+                val message = thread.value?.messages?.firstOrNull { it.id == entry.text("message") }
+                EmojiScreen(
+                    "React", (thread.value?.reactions?.ifEmpty { null } ?: hello.reactions),
+                    chosen = message?.reactions?.filter { it.own }?.map { it.key }?.toSet().orEmpty(),
+                ) { key ->
+                    message?.let { app.toggleReaction(chat, it, key) }
+                    back()
+                }
             }
         }
-        composable("image/{ref}") { entry -> ImageScreen(entry.text("ref")) }
+        composable("image/{id}/{ref}", id) { entry ->
+            Page(app, sharedChatModel(app, navigation, entry, entry.text("id"))) { ImageScreen(entry.text("ref")) }
+        }
         composable("actions/{id}", id) { entry ->
             val chat = entry.text("id")
-            ActionsScreen(
-                chat, onDone = { back() }, onLeaveChat = { navigation.popBackStack(Routes.Chats, false) },
-                onMute = { navigation.navigate(Routes.mute(chat)) { launchSingleTop = true } },
-                onRemind = { navigation.navigate(Routes.remind(chat)) { launchSingleTop = true } },
-            )
+            Page(app) {
+                ActionsScreen(
+                    chat, onDone = { back() }, onLeaveChat = { navigation.popBackStack(Routes.Chats, false) },
+                    onMute = { navigation.navigate(Routes.mute(chat)) { launchSingleTop = true } },
+                    onRemind = { navigation.navigate(Routes.remind(chat)) { launchSingleTop = true } },
+                )
+            }
         }
-        composable("mute/{id}", id) { entry -> MuteScreen(entry.text("id")) { navigation.popBackStack("actions/{id}", true) } }
-        composable("remind/{id}", id) { entry -> RemindScreen(entry.text("id")) { navigation.popBackStack("actions/{id}", true) } }
+        composable("mute/{id}", id) { entry ->
+            Page(app) { MuteScreen(entry.text("id")) { navigation.popBackStack("actions/{id}", true) } }
+        }
+        composable("remind/{id}", id) { entry ->
+            Page(app) { RemindScreen(entry.text("id")) { navigation.popBackStack("actions/{id}", true) } }
+        }
     }
+}
+
+/**
+ * Any screen above the chat list. Once content is closed it leaves the
+ * composition in the same frame, with every picture and text it remembered;
+ * the navigation back to the list may take its time after that.
+ */
+@Composable
+private fun Page(app: AppViewModel, model: ChatViewModel? = null, content: @Composable () -> Unit) {
+    val hello by app.repository.hello.collectAsStateWithLifecycle()
+    if (hello.hidden || app.closed != null) return
+    if (model != null) {
+        val loaded by model.thread.collectAsStateWithLifecycle()
+        GuardContent(loaded)
+    }
+    content()
 }
 
 @Composable
 private fun chatsModel(app: AppViewModel, owner: NavBackStackEntry): ChatsViewModel =
-    viewModel(owner) { ChatsViewModel(app.repository, createSavedStateHandle()) }
+    viewModel(owner) { ChatsViewModel(app.repository, createSavedStateHandle(), app::report) }
 
 @Composable
 private fun chatModel(app: AppViewModel, owner: NavBackStackEntry, chat: String): ChatViewModel =
-    viewModel(owner, key = chat) { ChatViewModel(app.repository, chat) }
+    viewModel(owner, key = chat) { ChatViewModel(app.repository, chat, app::report) }
 
 /** The chat's own instance when the chat is open below, a fresh one otherwise. */
 @Composable

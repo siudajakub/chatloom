@@ -9,15 +9,16 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaDataSource
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,12 +27,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.personal.chatloom.wear.data.Failure
 import pl.personal.chatloom.wear.data.Outcome
+import pl.personal.chatloom.wear.data.VoiceAudio
 
-/** One prepared file at a time. */
+/** One prepared recording at a time. */
 interface PlayerEngine {
     /** False when neither a speaker nor headphones can play. */
     fun hasOutput(): Boolean
-    suspend fun prepare(file: File, onEnd: () -> Unit, onInterrupted: () -> Unit): Long
+    suspend fun prepare(audio: VoiceAudio, onEnd: () -> Unit, onInterrupted: () -> Unit): Long
     fun start(): Boolean
     fun pause()
     fun release()
@@ -56,7 +58,7 @@ class VoicePlayer(
     val state: StateFlow<Playback> = _state.asStateFlow()
     private var job: Job? = null
 
-    fun toggle(id: String, source: suspend () -> Outcome<File>) {
+    fun toggle(id: String, source: suspend () -> Outcome<VoiceAudio>) {
         val now = _state.value
         when {
             now.id != id || now.phase == PlayPhase.Idle -> load(id, source)
@@ -67,7 +69,7 @@ class VoicePlayer(
         }
     }
 
-    private fun load(id: String, source: suspend () -> Outcome<File>) {
+    private fun load(id: String, source: suspend () -> Outcome<VoiceAudio>) {
         stop()
         if (!engine.hasOutput()) {
             onError("Connect headphones to listen")
@@ -75,17 +77,24 @@ class VoicePlayer(
         }
         _state.value = Playback(id, PlayPhase.Loading)
         job = scope.launch {
-            val file = when (val result = source()) {
+            val result = source()
+            // Stopped while loading: whatever arrives now belongs to nobody, and
+            // another message may already be playing.
+            ensureActive()
+            val audio = when (result) {
                 is Outcome.Ok -> result.value
                 is Outcome.Failed -> return@launch fail("Couldn't play. ${failureText(result.reason)}")
             }
             val duration = try {
-                engine.prepare(file, onEnd = ::stop, onInterrupted = ::pause)
+                engine.prepare(audio, onEnd = ::stop, onInterrupted = ::pause)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
+                // Releasing a player in the middle of its preparation fails like a damaged file.
+                ensureActive()
                 return@launch fail("Couldn't play this message")
             }
+            ensureActive()
             _state.value = Playback(id, PlayPhase.Paused, 0, duration)
             resume()
         }
@@ -110,6 +119,7 @@ class VoicePlayer(
         _state.value = _state.value.copy(phase = PlayPhase.Paused, positionMs = engine.positionMs)
     }
 
+    /** Safe at any time, also while loading. Releasing the engine drops sound held in memory. */
     fun stop() {
         job?.cancel()
         job = null
@@ -120,6 +130,25 @@ class VoicePlayer(
     private fun fail(text: String) {
         stop()
         onError(text)
+    }
+}
+
+/** Sound that must not touch the disk. The player reads it on threads of its own. */
+internal class BytesSource(@Volatile private var bytes: ByteArray) : MediaDataSource() {
+    override fun getSize(): Long = bytes.size.toLong()
+
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        val all = bytes
+        if (size == 0) return 0
+        if (position < 0 || position >= all.size) return -1
+        val from = position.toInt()
+        val count = minOf(size, all.size - from)
+        all.copyInto(buffer, offset, from, from + count)
+        return count
+    }
+
+    override fun close() {
+        bytes = ByteArray(0)
     }
 }
 
@@ -140,7 +169,7 @@ class AndroidPlayer(private val context: Context) : PlayerEngine {
         )
     }
 
-    override suspend fun prepare(file: File, onEnd: () -> Unit, onInterrupted: () -> Unit): Long {
+    override suspend fun prepare(audio: VoiceAudio, onEnd: () -> Unit, onInterrupted: () -> Unit): Long {
         release()
         interrupted = onInterrupted
         val next = MediaPlayer()
@@ -149,7 +178,10 @@ class AndroidPlayer(private val context: Context) : PlayerEngine {
         next.setOnCompletionListener { onEnd() }
         next.setOnErrorListener { _, _, _ -> onEnd(); true }
         withContext(Dispatchers.IO) {
-            next.setDataSource(file.path)
+            when (audio) {
+                is VoiceAudio.Stored -> next.setDataSource(audio.file.path)
+                is VoiceAudio.InMemory -> next.setDataSource(BytesSource(audio.bytes))
+            }
             next.prepare()
         }
         return next.duration.toLong()

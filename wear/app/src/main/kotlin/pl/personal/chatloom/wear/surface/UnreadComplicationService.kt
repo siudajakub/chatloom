@@ -15,13 +15,18 @@ import androidx.wear.watchface.complications.datasource.SuspendingComplicationDa
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pl.personal.chatloom.wear.R
+import pl.personal.chatloom.wear.data.WatchGraph
 
 /** The unread count. There is no natural maximum, so no ranged value is offered. */
 class UnreadComplicationService : SuspendingComplicationDataSourceService() {
     override fun getPreviewData(type: ComplicationType): ComplicationData? = data(type, 3)
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
-        val unread = withContext(Dispatchers.IO) { Surfaces.read(this@UnreadComplicationService).unread }
+        val unread = withContext(Dispatchers.IO) {
+            // Read from its file here; after that it is in memory.
+            WatchGraph.launchToken(applicationContext)
+            Surfaces.read(this@UnreadComplicationService).unread
+        }
         return data(request.complicationType, unread)
     }
 
@@ -38,6 +43,7 @@ class UnreadComplicationService : SuspendingComplicationDataSourceService() {
                     this,
                     0,
                     Intent(Intent.ACTION_MAIN).setComponent(ComponentName(this, Surfaces.ACTIVITY))
+                        .putExtra(Surfaces.EXTRA_LAUNCH_TOKEN, WatchGraph.launchToken(applicationContext))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),

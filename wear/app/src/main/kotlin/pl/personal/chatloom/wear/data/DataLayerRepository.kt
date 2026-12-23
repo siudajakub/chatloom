@@ -3,12 +3,15 @@ package pl.personal.chatloom.wear.data
 
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,9 +77,26 @@ internal class DataLayerRepository(
 
     private class Fetched<T>(val epoch: Int, val outcome: Outcome<T>)
 
+    /** A media file on its way; without a [target] it stays in memory. */
+    private class Incoming(val target: File?, val epoch: Int, val arrived: CompletableDeferred<Outcome<VoiceAudio>>)
+
     private val lock = Any()
     private var epoch = 0
     private var lastSecure: Boolean? = null
+    private var reportedSecure: Boolean? = null
+
+    /** The phone's hash of its account. Unknown: ask `hello` before anything else. */
+    private var account: String? = null
+
+    /** Counts the changes of [account] that wiped the user's own unsent messages too. */
+    private var accounts = 0
+
+    /** Why the phone refuses everything at the moment; shown instead of content until it answers again. */
+    private var refused: Failure? = null
+
+    /** `signed_out` answers in a row, although `hello` had just named an account. */
+    private var refusals = 0
+    private var helloFailure: Failure? = null
     private var surface: Any? = null
 
     private val linkState = MutableStateFlow(Link.Connecting)
@@ -87,11 +107,11 @@ internal class DataLayerRepository(
     }
     private val threads = LinkedHashMap<String, ThreadState>(16, 0.75f, true)
     private val lanes = HashMap<String, Job>()
-    private val client = PhoneClient(transport, onLink = { linkState.value = it })
+    private val client = PhoneClient(transport, onLink = { linkState.value = it }, onReported = ::onReported)
     private val images = ImageMemory(4 * 1024 * 1024)
     private val imageSlots = Semaphore(2)
     private val privateRefs = HashSet<String>()
-    private val mediaWaiting = HashMap<String, Pair<File, CompletableDeferred<Boolean>>>()
+    private val mediaWaiting = HashMap<String, Incoming>()
     private var helloDone = false
     private val greeting = Refresher(scope) { fetchHello() }
     private val shownFilters = MutableStateFlow<Map<InboxFilter, Int>>(emptyMap())
@@ -108,7 +128,6 @@ internal class DataLayerRepository(
 
     /** The first job on [io]: nothing is written before the old state is read. */
     private val restored = scope.launch(io) {
-        store.wipeShortLived()
         val secure = transport.secure
         if (store.filledSecure == true && !secure) store.wipeContent()
         store.filledSecure = secure
@@ -119,8 +138,12 @@ internal class DataLayerRepository(
         }.map { if (it.state == PendingSend.SENDING) it.copy(state = PendingSend.UNCONFIRMED, uncertain = true) else it }
         val hello = store.hello()
         val main = store.inbox(InboxFilter.Main)
+        val reported = store.reportedSecure
+        val owner = store.account
         synchronized(lock) {
             lastSecure = secure
+            reportedSecure = reported
+            account = owner
             outbox.update { old + it }
             surface = main?.surfaceKey()
             if (epoch == 0) {
@@ -149,7 +172,7 @@ internal class DataLayerRepository(
         live.enter(LiveUpdates.INBOX)
         shownFilters.update { it + (filter to (it[filter] ?: 0) + 1) }
         try {
-            if (!helloDone) greeting.kick()
+            if (!helloDone) greeting.ensure()
             state.refresher.kick()
             emitAll(state.flow)
         } finally {
@@ -199,12 +222,27 @@ internal class DataLayerRepository(
         }
     }
 
-    private suspend fun inboxPage(filter: InboxFilter, offset: Int): Fetched<Inbox> {
-        val page = query("inbox", Inbox.serializer()) {
-            put("filter", filter.wire)
-            put("offset", offset)
-            put("limit", PAGE)
+    /** An answer may be the first to tell that the phone has changed its account. */
+    private fun owned(page: Fetched<Inbox>): Fetched<Inbox> {
+        val owner = (page.outcome as? Outcome.Ok)?.value?.account
+        val current = synchronized(lock) {
+            // An answer from before the last wipe says nothing about today's account.
+            if (epoch != page.epoch || !adopt(owner)) return page
+            epoch
         }
+        greeting.kick()
+        refreshVisible()
+        return Fetched(current, page.outcome)
+    }
+
+    private suspend fun inboxPage(filter: InboxFilter, offset: Int): Fetched<Inbox> {
+        val page = owned(
+            query("inbox", Inbox.serializer()) {
+                put("filter", filter.wire)
+                put("offset", offset)
+                put("limit", PAGE)
+            },
+        )
         val value = (page.outcome as? Outcome.Ok)?.value
         if (value?.hidden != true) return page
         hide(value.unread)
@@ -257,7 +295,13 @@ internal class DataLayerRepository(
             state.offset = maxOf(state.offset, before.chats.size) + value.chats.size
             val more = value.hasMore && value.chats.isNotEmpty()
             state.flow.update {
-                it.copy(value = current.copy(chats = current.chats + value.chats.filter { c -> known.add(c.id) }, hasMore = more))
+                it.copy(
+                    value = current.copy(
+                        chats = current.chats + value.chats.filter { c -> known.add(c.id) },
+                        hasMore = more,
+                        glance = value.glance,
+                    ),
+                )
             }
         }
         return Outcome.Ok(Unit)
@@ -265,19 +309,21 @@ internal class DataLayerRepository(
 
     override suspend fun search(query: String): Outcome<Inbox> {
         restored.join()
-        val found = query("inbox", Inbox.serializer()) {
-            put("filter", "all")
-            put("query", query)
-            put("offset", 0)
-            put("limit", PAGE)
-        }
+        val found = owned(
+            query("inbox", Inbox.serializer()) {
+                put("filter", "all")
+                put("query", query)
+                put("offset", 0)
+                put("limit", PAGE)
+            },
+        )
         val value = (found.outcome as? Outcome.Ok)?.value ?: return found.outcome
         if (value.hidden) {
             hide(value.unread)
             return Outcome.Failed(Failure.ContentHidden)
         }
-        commit(found.epoch) { value.chats.forEach { if (it.ephemeral) it.avatar?.let(privateRefs::add) } }
-        return found.outcome
+        val current = commit(found.epoch) { value.chats.forEach { if (it.ephemeral) it.avatar?.let(privateRefs::add) } }
+        return if (current) found.outcome else Outcome.Failed(Failure.ContentHidden)
     }
 
     // Thread
@@ -289,7 +335,7 @@ internal class DataLayerRepository(
         try {
             val state = threadState(chatId)
             readCachedThread(chatId, state)
-            if (!helloDone) greeting.kick()
+            if (!helloDone) greeting.ensure()
             state.refresher.kick()
             emitAll(
                 combine(state.flow, outbox.map { all -> all.filter { it.chatId == chatId } }.distinctUntilChanged()) { loaded, pending ->
@@ -336,6 +382,7 @@ internal class DataLayerRepository(
                     val old = state.flow.value.takeUnless { it.stale && it.error == null }?.value
                     setThread(chatId, state, merged(old, outcome.value))
                     settleSeen(chatId, outcome.value.messages)
+                    settleLost(chatId, outcome.value.messages)
                 }
             }
         }
@@ -407,77 +454,88 @@ internal class DataLayerRepository(
 
     // Sending
 
-    override fun sendText(chatId: String, text: String, replyTo: String?) {
-        if (text.isBlank()) return
-        val quoted = replyTo?.takeUnless { it.isLocal() }?.let { id -> loadedMessages(chatId).firstOrNull { it.id == id } }
-        enqueue(
+    override suspend fun sendText(chatId: String, text: String, replyTo: String?): Outcome<Unit> {
+        if (text.isBlank()) return Outcome.Failed(Failure.Internal)
+        val target = replyTo?.takeUnless { it.isLocal() }
+        return enqueue {
+            val quoted = target?.let { id -> loadedMessages(chatId).firstOrNull { it.id == id } }
             PendingSend(
                 actionId = UUID.randomUUID().toString(),
                 chatId = chatId,
                 createdAt = now(),
                 text = text,
-                replyTo = replyTo?.takeUnless { it.isLocal() },
+                replyTo = target,
                 quote = quoted?.let { Quote(it.sender, it.text.take(QUOTE_CHARS)) },
-                seen = ownIds(chatId),
                 ephemeral = isEphemeral(chatId),
-            ),
-        )
+            )
+        }
     }
 
-    override fun sendVoice(chatId: String, recording: Recording) {
-        val actionId = UUID.randomUUID().toString()
+    override suspend fun sendVoice(chatId: String, recording: Recording): Outcome<Unit> {
         val step = if (recording.waveform.size <= 100) 1 else (recording.waveform.size + 99) / 100
-        val target = store.voiceFile(actionId)
-        enqueue(
+        return enqueue(recording.file) {
+            val actionId = UUID.randomUUID().toString()
             PendingSend(
                 actionId = actionId,
                 chatId = chatId,
                 createdAt = now(),
                 kind = "voice",
-                file = target.path,
+                file = store.voiceFile(actionId).path,
                 durationMs = recording.durationMs,
                 waveform = recording.waveform.chunked(step) { it.max().coerceIn(0, 1024) },
-                seen = ownIds(chatId),
                 ephemeral = isEphemeral(chatId),
-            ),
-        ) {
-            // Out of the recorder's hands: it may clean its folder at any time.
-            try {
-                target.parentFile?.mkdirs()
-                if (!recording.file.renameTo(target)) {
-                    recording.file.copyTo(target, overwrite = true)
-                    recording.file.delete()
-                }
-            } catch (_: IOException) {
-                target.delete()
-            }
+            )
         }
     }
 
-    /** Shows and stores the send before anything leaves the watch. */
-    private fun enqueue(send: PendingSend, takeOver: () -> Unit = {}) {
-        synchronized(lock) {
-            outbox.update { it + send }
-            val stored = scope.launch(io) {
-                takeOver()
-                store.saveOutbox(outbox.value)
+    /**
+     * Stores the send, then shows it, then lets it go. In [scope]: a screen that
+     * closes meanwhile must not leave a message stored but never sent.
+     */
+    private suspend fun enqueue(recording: File? = null, make: () -> PendingSend): Outcome<Unit> {
+        val before = synchronized(lock) { accounts }
+        return scope.async(io) {
+            restored.join()
+            val send = make()
+            val stored = (recording == null || store.keepVoice(send.actionId, recording)) &&
+                store.saveOutbox(outbox.value + send)
+            val accepted = stored && synchronized(lock) {
+                // Written for an account that has gone since: its wipe also takes the stored copy.
+                (accounts == before).also {
+                    if (it) {
+                        outbox.update { all -> all + send }
+                        launchAttempt(send)
+                    }
+                }
             }
-            launchAttempt(send, stored)
-        }
+            if (accepted) {
+                recording?.delete()
+                Outcome.Ok(Unit)
+            } else {
+                if (recording != null) store.voiceFile(send.actionId).delete()
+                Outcome.Failed(Failure.Internal)
+            }
+        }.await()
     }
 
     /** Under [lock]. One send per chat at a time, so messages arrive in the order they were written. */
-    private fun launchAttempt(send: PendingSend, stored: Job) {
+    private fun launchAttempt(send: PendingSend, stored: Deferred<Boolean>? = null) {
         val previous = lanes[send.chatId]
         lanes[send.chatId] = scope.launch {
-            restored.join()
             previous?.join()
-            stored.join()
-            settle(send.actionId, attempt(send))
+            val outcome = if (stored?.await() == false) NOT_SENT else attempt(send)
+            settle(send.actionId, outcome)
         }
     }
 
     private suspend fun attempt(send: PendingSend): Outcome<JsonObject> {
+        val sender = when (val known = knownAccount()) {
+            is Outcome.Ok -> known.value
+            // That was the greeting's answer: the message itself has not left.
+            is Outcome.Failed -> return if (known.reason in UNCERTAIN) NOT_SENT else known
+        }
+        // Wiped together with its account while it waited.
+        if (outbox.value.none { it.actionId == send.actionId }) return NOT_SENT
         val file = send.file?.let(::File)
         if (file != null && !file.exists()) return Outcome.Failed(Failure.NotFound)
         return client.call(
@@ -490,6 +548,7 @@ internal class DataLayerRepository(
                     withTimeoutOrNull(SLOW_MS) { transport.sendFile(node, Paths.VOICE + send.actionId, file) } == true
             },
         ) {
+            put("account", sender)
             put("chatId", send.chatId)
             put("actionId", send.actionId)
             if (file == null) {
@@ -504,9 +563,19 @@ internal class DataLayerRepository(
 
     private fun settle(actionId: String, outcome: Outcome<JsonObject>) {
         val failure = (outcome as? Outcome.Failed)?.reason
+        var wiped = false
         val chatId = synchronized(lock) {
             val send = outbox.value.firstOrNull { it.actionId == actionId } ?: return
             if (send.state == PendingSend.SENT) return
+            // The send is still here, so the refusal is about the account it was written for.
+            if (failure == Failure.SignedOut) {
+                wiped = true
+                return@synchronized send.chatId
+            }
+            if ((outcome as? Outcome.Ok)?.value?.string("state") == "cancelled") {
+                drop(setOf(actionId))
+                return@synchronized send.chatId
+            }
             val state = when (outcome) {
                 is Outcome.Ok -> when (outcome.value.string("state")) {
                     "sent" -> PendingSend.SENT
@@ -515,19 +584,14 @@ internal class DataLayerRepository(
                     else -> PendingSend.UNCONFIRMED
                 }
                 is Outcome.Failed -> when (outcome.reason) {
-                    // The phone may have acted; only a retry with the same action id can tell.
-                    Failure.Timeout, Failure.Internal -> PendingSend.UNCONFIRMED
+                    in UNCERTAIN -> PendingSend.UNCONFIRMED
                     else -> if (send.uncertain) PendingSend.UNCONFIRMED else PendingSend.FAILED
                 }
             }
-            val uncertain = when (outcome) {
-                is Outcome.Ok -> state == PendingSend.UNCONFIRMED
-                is Outcome.Failed -> state == PendingSend.UNCONFIRMED
-            }
-            editSend(actionId) { 
+            editSend(actionId) {
                 it.copy(
                     state = state,
-                    uncertain = uncertain,
+                    uncertain = state == PendingSend.UNCONFIRMED,
                     settledAt = now(),
                     file = it.file.takeUnless { state == PendingSend.SENT },
                 )
@@ -540,8 +604,11 @@ internal class DataLayerRepository(
             }
             send.chatId
         }
+        if (wiped) return signedOut(null)
         if (failure == Failure.ContentHidden) hide(null)
+        if (failure == Failure.Disabled) disabled()
         if (failure == null) {
+            accepted()
             if (live.shows(chatId)) threadState(chatId).refresher.kick()
             refreshShownInboxes()
         }
@@ -555,25 +622,41 @@ internal class DataLayerRepository(
         val time = now()
         val done = mine.filter { send ->
             val real = found[send.actionId]
-            when {
-                real != null -> send.state != PendingSend.SENDING && real.status in setOf("sent", "read")
-                // Confirmed, but not recognisable (edited, deleted at once, already far up).
-                send.state == PendingSend.SENT -> time - send.settledAt > UNSEEN_MS
-                else -> false
-            }
+            if (real != null) real.status == "sent" || real.status == "read"
+            // Confirmed by an answer, but not on this page (deleted at once, already far up).
+            else send.state == PendingSend.SENT && time - send.settledAt > UNSEEN_MS
         }.mapTo(HashSet()) { it.actionId }
-        if (done.isEmpty()) return
-        outbox.update { all -> all.filterNot { it.actionId in done } }
+        if (done.isNotEmpty()) drop(done)
+    }
+
+    /**
+     * Under [lock], for a page fresh from the phone. A send the phone was still
+     * working on is not there any more: only a retry with its action id can tell
+     * what became of it.
+     */
+    private fun settleLost(chatId: String, messages: List<Message>) {
+        val queued = outbox.value.filter {
+            it.chatId == chatId && it.state == PendingSend.QUEUED && now() - it.settledAt > UNSEEN_MS
+        }
+        val found = PendingMessages.match(messages, queued)
+        queued.filter { it.actionId !in found }.forEach { send ->
+            editSend(send.actionId) { it.copy(state = PendingSend.UNCONFIRMED, uncertain = true) }
+        }
+    }
+
+    /** Under [lock]. */
+    private fun drop(actionIds: Set<String>) {
+        outbox.update { all -> all.filterNot { it.actionId in actionIds } }
         scope.launch(io) {
-            done.forEach { store.voiceFile(it).delete() }
+            actionIds.forEach { store.voiceFile(it).delete() }
             store.saveOutbox(outbox.value)
         }
     }
 
     /** Under [lock]. */
-    private fun editSend(actionId: String, edit: (PendingSend) -> PendingSend): Job {
+    private fun editSend(actionId: String, edit: (PendingSend) -> PendingSend): Deferred<Boolean> {
         outbox.update { all -> all.map { if (it.actionId == actionId) edit(it) else it } }
-        return scope.launch(io) { store.saveOutbox(outbox.value) }
+        return scope.async(io) { store.saveOutbox(outbox.value) }
     }
 
     override fun retry(chatId: String, messageId: String) {
@@ -681,13 +764,13 @@ internal class DataLayerRepository(
             is Outcome.Ok -> outcome.value.transcript
             is Outcome.Failed -> return outcome
         }
-        commit(fetched.epoch) {
+        val current = commit(fetched.epoch) {
             val state = threads[chatId] ?: return@commit
             val thread = state.flow.value.value ?: return@commit
             val messages = thread.messages.map { if (it.id == messageId) it.copy(transcript = transcript) else it }
             state.flow.update { it.copy(value = thread.copy(messages = messages)) }
         }
-        return Outcome.Ok(transcript)
+        return if (current) Outcome.Ok(transcript) else Outcome.Failed(Failure.ContentHidden)
     }
 
     @kotlinx.serialization.Serializable
@@ -703,8 +786,7 @@ internal class DataLayerRepository(
         images[key]?.let { return it }
         val before = synchronized(lock) { epoch }
         withContext(io) { store.image(ref, size) }?.let { stored ->
-            commit(before) { images[key] = stored }
-            return stored
+            return if (commit(before) { images[key] = stored }) stored else null
         }
         return imageSlots.withPermit {
             images[key]?.let { return it }
@@ -737,47 +819,71 @@ internal class DataLayerRepository(
     @kotlinx.serialization.Serializable
     private data class ImageAnswer(val data: String = "")
 
-    override suspend fun voiceFile(chatId: String, messageId: String): Outcome<File> {
+    override suspend fun voiceAudio(chatId: String, messageId: String): Outcome<VoiceAudio> {
         restored.join()
         guardLock()
+        val private = isEphemeral(chatId)
         if (messageId.isLocal()) {
             val own = store.voiceFile(messageId.removePrefix(PendingSend.LOCAL_PREFIX))
-            return if (own.exists()) Outcome.Ok(own) else Outcome.Failed(Failure.NotFound)
+            return withContext(io) { if (private) inMemory(own) else stored(own) }
         }
-        val private = isEphemeral(chatId)
-        val target = if (private) store.shortLivedFile(chatId, messageId) else store.mediaFile(chatId, messageId)
-        if (withContext(io) { target.exists() }) return Outcome.Ok(target)
+        val target = if (private) null else store.mediaFile(chatId, messageId)
+        if (target != null && withContext(io) { target.exists() }) return Outcome.Ok(VoiceAudio.Stored(target))
 
         val requestId = UUID.randomUUID().toString()
-        val arrived = CompletableDeferred<Boolean>()
-        synchronized(lock) { mediaWaiting[requestId] = target to arrived }
+        val arrived = CompletableDeferred<Outcome<VoiceAudio>>()
+        val before = synchronized(lock) {
+            mediaWaiting[requestId] = Incoming(target, epoch, arrived)
+            epoch
+        }
         try {
             val fetched = query("media", JsonObject.serializer(), retryNotReady = false, timeoutMs = SLOW_MS, id = requestId) {
                 put("chatId", chatId)
                 put("messageId", messageId)
             }
             if (fetched.outcome is Outcome.Failed) return fetched.outcome
-            if (withTimeoutOrNull(SLOW_MS) { arrived.await() } != true) return Outcome.Failed(Failure.Timeout)
-            if (synchronized(lock) { epoch } != fetched.epoch) {
-                withContext(io) { target.delete() }
-                return Outcome.Failed(Failure.ContentHidden)
-            }
-            scope.launch(io) { store.trimMedia() }
-            if (private) scope.launch {
-                delay(SHORT_LIVED_MS)
-                withContext(io) { target.delete() }
-            }
-            return Outcome.Ok(target)
+            val audio = withTimeoutOrNull(SLOW_MS) { arrived.await() } ?: Outcome.Failed(Failure.Timeout)
+            if (synchronized(lock) { epoch } != before) return Outcome.Failed(Failure.ContentHidden)
+            if (target != null) scope.launch(io) { store.trimMedia() }
+            return audio
         } finally {
             synchronized(lock) { mediaWaiting.remove(requestId) }
         }
     }
 
-    /** Where the file of [requestId] belongs, or null when nobody asked for it. */
-    fun mediaTarget(requestId: String): File? = synchronized(lock) { mediaWaiting[requestId]?.first }
+    private fun stored(file: File): Outcome<VoiceAudio> =
+        if (file.exists()) Outcome.Ok(VoiceAudio.Stored(file)) else Outcome.Failed(Failure.NotFound)
 
-    fun onMediaReceived(requestId: String, complete: Boolean) {
-        synchronized(lock) { mediaWaiting[requestId]?.second }?.complete(complete)
+    private fun inMemory(file: File): Outcome<VoiceAudio> = try {
+        if (file.length() > MEMORY_AUDIO_BYTES) Outcome.Failed(Failure.TooLarge)
+        else Outcome.Ok(VoiceAudio.InMemory(file.readBytes()))
+    } catch (_: IOException) {
+        Outcome.Failed(Failure.NotFound)
+    }
+
+    /** Reads the file of [requestId] to where it belongs; null when nobody asked for it. Blocking. */
+    fun mediaReader(requestId: String): ((InputStream) -> Outcome<VoiceAudio>)? {
+        val incoming = synchronized(lock) { mediaWaiting[requestId] } ?: return null
+        val target = incoming.target ?: return { input ->
+            ChannelFile.readBytes(input, MEMORY_AUDIO_BYTES)?.let { Outcome.Ok(VoiceAudio.InMemory(it)) }
+                ?: Outcome.Failed(Failure.TooLarge)
+        }
+        return { input ->
+            ChannelFile.read(input, target)
+            // Checked here and not by the caller, who may have stopped waiting. A
+            // wipe from now on finds the file by itself.
+            if (synchronized(lock) { epoch } == incoming.epoch) {
+                Outcome.Ok(VoiceAudio.Stored(target))
+            } else {
+                target.delete()
+                Outcome.Failed(Failure.ContentHidden)
+            }
+        }
+    }
+
+    /** [audio] is null when the transfer broke. */
+    fun onMediaReceived(requestId: String, audio: Outcome<VoiceAudio>?) {
+        synchronized(lock) { mediaWaiting[requestId] }?.arrived?.complete(audio ?: Outcome.Failed(Failure.Timeout))
     }
 
     override suspend fun openOnPhone(chatId: String?): Outcome<Unit> {
@@ -820,6 +926,11 @@ internal class DataLayerRepository(
     suspend fun onPublishedInbox(body: ByteArray) {
         restored.join()
         guardLock()
+        // What the phone publishes depends on a lock state it does not know yet.
+        if (synchronized(lock) { reportedSecure } != transport.secure) greeting.ensure()
+        val refusing = synchronized(lock) { refused != null }
+        // The account or the switch may have changed: only an answer clears the refusal.
+        if (refusing) refreshVisible()
         val inbox = Frame.unwrap(body)?.let {
             runCatching { WireJson.decodeFromString(Inbox.serializer(), it) }.getOrNull()
         } ?: return
@@ -829,16 +940,37 @@ internal class DataLayerRepository(
             if (current.value != null && inbox.updatedAt < current.value.updatedAt) return
         }
         if (inbox.hidden) {
-            hide(inbox.unread)
-        } else if (!transport.secure && !contentAllowed) {
+            // A phone that refuses publishes an empty, hidden list as well.
+            if (!refusing) {
+                if (synchronized(lock) { adopt(inbox.account) }) greeting.kick()
+                hide(inbox.unread)
+                // Hidden here can also mean "not on the watch face": the screens ask for themselves.
+                refreshVisible()
+            }
+            return settleDisk()
+        }
+        if (inbox.account == null && synchronized(lock) { account } != null) {
+            // Nobody knows whose rows these are: the phone's answers do.
+            greeting.ensure()
+            state.refresher.kick()
+            return settleDisk()
+        }
+        val changed = synchronized(lock) { adopt(inbox.account) }
+        if (changed) {
+            greeting.kick()
+            refreshVisible()
+        }
+        if (!transport.secure && !contentAllowed) {
             // Possibly published while the watch still had a lock: ask instead. Not
             // waited for: the answer arrives on the thread this may be running on.
             state.refresher.kick()
-        } else if (InboxFilter.Main in shownFilters.value) {
+        } else if (InboxFilter.Main in shownFilters.value && !changed) {
             state.refresher.kick()
         } else {
             synchronized(lock) {
-                val old = state.flow.value.value?.chats.orEmpty()
+                // Wiped or signed out since: these rows have no owner here any more.
+                if (inbox.account != account) return@synchronized
+                val old = state.flow.value.value?.takeIf { it.account == inbox.account }?.chats.orEmpty()
                 val known = old.associateBy { it.id }
                 // Previews of disappearing chats are left out of the published copy only.
                 val first = inbox.chats.map { new -> known[new.id]?.takeIf { new.ephemeral && it.ts == new.ts } ?: new }
@@ -849,7 +981,10 @@ internal class DataLayerRepository(
         settleDisk()
     }
 
-    fun onPhoneChanged() = live.wake()
+    fun onPhoneChanged() {
+        live.wake()
+        if (synchronized(lock) { refused != null }) refreshVisible()
+    }
 
     private suspend fun settleDisk() = withContext(io) { }
 
@@ -861,7 +996,11 @@ internal class DataLayerRepository(
             chatId?.let { put("chatId", it) }
         }.outcome
         return when ((outcome as? Outcome.Failed)?.reason) {
-            null -> LiveUpdates.Answer.Ok
+            null -> {
+                // Answered without looking at the account, so the greeting has to tell.
+                if (synchronized(lock) { refused != null }) greeting.ensure()
+                LiveUpdates.Answer.Ok
+            }
             Failure.PhoneUnreachable, Failure.NoPhoneApp, Failure.Timeout, Failure.NotReady -> LiveUpdates.Answer.NoAnswer
             else -> LiveUpdates.Answer.Refused
         }
@@ -869,13 +1008,52 @@ internal class DataLayerRepository(
 
     private suspend fun fetchHello() {
         restored.join()
-        val fetched = query("hello", Hello.serializer()) { put("appVersion", appVersion) }
-        val hello = (fetched.outcome as? Outcome.Ok)?.value ?: return
+        val hello = when (val outcome = query("hello", Hello.serializer()) { put("appVersion", appVersion) }.outcome) {
+            is Outcome.Ok -> outcome.value
+            is Outcome.Failed -> {
+                synchronized(lock) { helloFailure = outcome.reason }
+                return
+            }
+        }
+        val changed = synchronized(lock) {
+            helloFailure = null
+            adopt(hello.account)
+        }
         if (hello.hidden) hide(hello.unread)
         synchronized(lock) {
             helloDone = true
             helloState.value = hello
             if (!hello.hidden) scope.launch(io) { store.saveHello(hello) }
+        }
+        // Once: a phone that names an account and then refuses it must not be asked in a circle.
+        if (synchronized(lock) { refusals } <= 1) accepted()
+        if (changed) refreshVisible()
+    }
+
+    /** Under [lock]. Takes on the phone's account; true when everything of another one had to go for it. */
+    private fun adopt(owner: String?): Boolean {
+        if (owner == null || owner == account) return false
+        val other = account != null
+        if (other) forget(null)
+        account = owner
+        scope.launch(io) { store.account = owner }
+        return other
+    }
+
+    /** The account to put into a request, from the phone itself when it is not known yet. */
+    private suspend fun knownAccount(): Outcome<String> {
+        synchronized(lock) { account }?.let { return Outcome.Ok(it) }
+        greeting.ensure().join()
+        return synchronized(lock) {
+            account?.let { Outcome.Ok(it) } ?: Outcome.Failed(helloFailure ?: Failure.NotReady)
+        }
+    }
+
+    private fun onReported(secure: Boolean) {
+        synchronized(lock) {
+            if (reportedSecure == secure) return
+            reportedSecure = secure
+            scope.launch(io) { store.reportedSecure = secure }
         }
     }
 
@@ -898,17 +1076,33 @@ internal class DataLayerRepository(
         guardLock()
         var tries = 0
         while (true) {
+            val sender = if (method in WITHOUT_ACCOUNT) null else when (val known = knownAccount()) {
+                is Outcome.Ok -> known.value
+                is Outcome.Failed -> return Fetched(if (known.reason in REFUSALS) NEVER else synchronized(lock) { epoch }, known)
+            }
             val before = synchronized(lock) { epoch }
-            val answer = client.call(method, id, timeoutMs, params = params)
+            val answer = client.call(method, id, timeoutMs) {
+                sender?.let { put("account", it) }
+                params()
+            }
             if (answer is Outcome.Failed) {
                 // The phone app is still starting; reads can simply be repeated.
                 if (retryNotReady && answer.reason == Failure.NotReady && tries++ < 2) {
                     delay(NOT_READY_MS)
                     continue
                 }
-                if (answer.reason != Failure.ContentHidden) return Fetched(before, answer)
-                hide(null)
-                return Fetched(synchronized(lock) { epoch }, answer)
+                when (answer.reason) {
+                    Failure.ContentHidden -> hide(null)
+                    Failure.Disabled -> disabled()
+                    Failure.SignedOut -> if (method == "hello") nobodySignedIn() else signedOut(sender)
+                    else -> return Fetched(before, answer)
+                }
+                // A refusal is on every screen by now: there is nothing left to apply.
+                return Fetched(if (answer.reason in REFUSALS) NEVER else synchronized(lock) { epoch }, answer)
+            }
+            if (sender != null) {
+                synchronized(lock) { refusals = 0 }
+                accepted()
             }
             val value = runCatching { WireJson.decodeFromJsonElement(decoder, (answer as Outcome.Ok).value) }
             return Fetched(before, value.fold({ Outcome.Ok(it) }, { Outcome.Failed(Failure.Internal) }))
@@ -935,7 +1129,65 @@ internal class DataLayerRepository(
         }
     }
 
+    /** `signed_out` for a request of [sender], or of the current account when that is null. */
+    private fun signedOut(sender: String?) {
+        synchronized(lock) {
+            // An answer to the account before this one.
+            if (sender != null && sender != account) return
+            refusals++
+            forget(Failure.SignedOut)
+        }
+        greeting.kick()
+    }
+
+    /** The phone's own word: nothing to ask until something changes. */
+    private fun nobodySignedIn() = synchronized(lock) {
+        refusals = 0
+        forget(Failure.SignedOut)
+    }
+
+    /** Under [lock]. Nothing of an account that has gone may stay, unsent messages and recordings included. */
+    private fun forget(reason: Failure?) {
+        accounts++
+        account = null
+        outbox.value = emptyList()
+        lanes.clear()
+        wipe(Loaded(null, error = reason), Loaded(null, error = reason))
+        helloDone = false
+        helloState.value = Hello()
+        refused = reason
+        scope.launch(io) { store.wipeAccount() }
+    }
+
+    /** The feature is off on the phone: as for hidden content, but the user's unsent messages stay. */
+    private fun disabled() = synchronized(lock) {
+        val lists = Loaded<Inbox>(null, error = Failure.Disabled)
+        val chats = Loaded<Thread>(null, error = Failure.Disabled)
+        if (refused == Failure.Disabled && inboxes.values.all { it.flow.value.value == null }) {
+            inboxes.values.forEach { it.flow.value = lists }
+            threads.values.forEach { it.flow.value = chats }
+        } else {
+            wipe(lists, chats)
+        }
+        helloDone = false
+        refused = Failure.Disabled
+    }
+
+    /** The phone answers normally again: old refusals go, and what is on screen loads. */
+    private fun accepted() {
+        synchronized(lock) {
+            if (refused == null) return
+            refused = null
+            inboxes.values.forEach { state -> state.flow.update { it.withoutRefusal() } }
+            threads.values.forEach { state -> state.flow.update { it.withoutRefusal() } }
+        }
+        refreshVisible()
+    }
+
+    private fun <T> Loaded<T>.withoutRefusal() = if (error != null && error in REFUSALS) copy(error = null) else this
+
     private fun hide(unread: Int?) = synchronized(lock) {
+        refused = null
         val main = inboxes.getValue(InboxFilter.Main).flow.value.value
         val hidden = Inbox(hidden = true, unread = unread ?: main?.unread ?: 0, updatedAt = now())
         if (main?.hidden == true && threads.values.all { it.flow.value.value == null }) {
@@ -974,8 +1226,6 @@ internal class DataLayerRepository(
     private fun loadedMessages(chatId: String): List<Message> =
         synchronized(lock) { threads[chatId]?.flow?.value?.value?.messages.orEmpty() }
 
-    private fun ownIds(chatId: String) = loadedMessages(chatId).filter { it.own }.takeLast(PAGE).map { it.id }
-
     private fun String.isLocal() = startsWith(PendingSend.LOCAL_PREFIX)
 
     private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
@@ -988,18 +1238,27 @@ internal class DataLayerRepository(
         const val QUOTE_CHARS = 200
         const val SEND_PREFIX = "send-"
         const val APP_LINK = "pl.personal.chat://chat"
-        const val SLOW_MS = 60_000L
+
+        /** Voice and media: the phone first waits for the file or fetches it. */
+        const val SLOW_MS = 80_000L
         const val TRANSCRIBE_MS = 120_000L
         const val NOT_READY_MS = 2_000L
         const val UNSEEN_MS = 60_000L
-        const val SHORT_LIVED_MS = 10 * 60_000L
+        const val MEMORY_AUDIO_BYTES = 8 * 1024 * 1024
         const val KEEP_UNSENT_MS = 3 * 24 * 60 * 60_000L
+
+        /** The phone may have acted; only a retry with the same action id can tell. */
+        val UNCERTAIN = setOf(Failure.Timeout, Failure.Internal)
+        val REFUSALS = setOf(Failure.SignedOut, Failure.Disabled)
+        val WITHOUT_ACCOUNT = setOf("hello", "subscribe")
+        val NOT_SENT = Outcome.Failed(Failure.NotReady)
         val GONE = setOf(Failure.NotFound, Failure.NotAllowed, Failure.Unsupported, Failure.TooLarge)
     }
 }
 
 /** What the tile and the complication draw; anything else changing is no reason to redraw them. */
-internal fun Inbox.surfaceKey(): Any = listOf(hidden, unread, recentChats().map { it.copy(ts = 0, link = null) })
+internal fun Inbox.surfaceKey(): Any =
+    if (!glance) listOf(hidden, unread) else listOf(hidden, unread, recentChats().map { it.copy(ts = 0, link = null) })
 
 internal fun Inbox.recentChats(): List<Chat> =
     chats.filterNot { it.muted }.sortedByDescending { it.ts }.take(3)

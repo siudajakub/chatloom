@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import 'dart:typed_data';
-
 import 'package:flutter/services.dart';
 
 /// A paired watch that has ChatLoom installed.

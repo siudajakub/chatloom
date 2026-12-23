@@ -28,8 +28,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -164,6 +166,34 @@ fun NoticeOverlay(app: AppViewModel, modifier: Modifier = Modifier) {
     ) {
         Text(notice.text, style = Type.Preview, color = Ink.Text, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
+}
+
+const val WakingPhone = "Waking up your phone…"
+private const val SlowAfterMs = 5_000L
+
+/** True once something has been [waiting] for longer than an awake phone needs. */
+@Composable
+fun rememberSlow(waiting: Boolean): Boolean {
+    var slow by remember(waiting) { mutableStateOf(false) }
+    LaunchedEffect(waiting) {
+        if (waiting) {
+            delay(SlowAfterMs)
+            slow = true
+        }
+    }
+    return waiting && slow
+}
+
+/** Lies over the skeleton, so nothing below it moves when it appears. */
+@Composable
+fun WakingNote(waiting: Boolean, modifier: Modifier = Modifier) {
+    if (!rememberSlow(waiting)) return
+    Text(
+        WakingPhone,
+        modifier.padding(bottom = 24.dp).clip(Radius.Pill).background(Ink.Border).padding(horizontal = 14.dp, vertical = 7.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        style = Type.Preview, color = Ink.Text, textAlign = TextAlign.Center,
+    )
 }
 
 /** Rows in the shape of the list to come. Breathes for a while, then rests; still under reduced motion. */

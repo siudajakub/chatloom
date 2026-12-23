@@ -2389,6 +2389,11 @@ class PersonalClient extends ChangeNotifier {
     }, onDurable: onDurable);
   }
 
+  /// How an action of [sendImmediateAction] ended, before anything else is
+  /// decided about repeating it ([ImmediateOutbox.endedAction]).
+  Future<ImmediateSendResult?> endedImmediateAction(String actionId) async =>
+      (await _immediateOutbox()).endedAction(actionId);
+
   Future<void> completeImmediate(String actionId) async =>
       _immediate?.complete(actionId);
 

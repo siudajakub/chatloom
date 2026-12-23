@@ -138,6 +138,9 @@ enum AppSettings<T> {
 
   /// ChatLoom on the watch (Settings › Watch). On by default: without a
   /// watch that has the app nothing runs.
+  ///
+  /// `WearBridge.isEnabled` (Android) reads the same key and default
+  /// natively: change them only together.
   personalWatchEnabled<bool>('pl.personal.watch.enabled', true),
 
   /// Quick replies offered on the watch, a JSON list; empty means the
@@ -147,6 +150,13 @@ enum AppSettings<T> {
   /// Watches that have talked to this phone and whether each has a screen
   /// lock: hashed ids and times only (`KnownWatches`).
   personalWatchNodes<String>('pl.personal.watch.nodes', ''),
+
+  /// Random key of the account name a watch gets instead of the Matrix ID
+  /// (`WatchAccount`). It never leaves the phone.
+  personalWatchAccountKey<String>('pl.personal.watch.account_key', ''),
+
+  /// That name of the account a watch was last greeted with.
+  personalWatchAccount<String>('pl.personal.watch.account', ''),
 
   /// Inbox encryption notice dismissed until its issues change: an account
   /// hash and issue signatures (see `E2eeNoticeDismissal`), no ids.

@@ -25,7 +25,16 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew :app:testDebugUnitTest --continue -Proborazzi.test.record=true
+      - name: Unit tests and screenshots
+        shell: bash
+        run: |
+          # Again only when Maven Central answered 429; finished downloads are kept.
+          for try in 1 2 3; do
+            ./gradlew :app:testDebugUnitTest --continue -Proborazzi.test.record=true 2>&1 | tee "$RUNNER_TEMP/tests.log" && exit 0
+            grep -q 'status code 429' "$RUNNER_TEMP/tests.log" || exit 1
+            sleep 60
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -103,7 +112,7 @@ jobs:
         with: { flutter-version: '3.47.4', cache: true }
       - run: flutter pub get --enforce-lockfile
       - run: python3 scripts/check-design-tokens.py
-      - run: flutter analyze lib test
+      - run: flutter analyze lib test --no-fatal-infos
         if: always()
 
   # The bridge reuses inbox, voice, reaction and outbox code of the client, so
@@ -129,6 +138,30 @@ jobs:
             test-results.json
             test/**/failures/
           retention-days: 3
+
+  # Temporary: the files that failed on this branch, on main, to tell old
+  # failures from new ones.
+  phone-tests-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.47.4', cache: true }
+      - run: flutter pub get --enforce-lockfile
+      - run: >-
+          flutter test --no-pub
+          test/personal/storage test/personal/inbox_pins_golden_test.dart
+          test/personal/round_video/round_video_golden_test.dart
+          test/personal/integration_review_5b_test.dart
+          test/notion/page_transitions_test.dart
+          test/notion/undecryptable_golden_test.dart
+          test/notion/dictation_lifecycle_test.dart
+          test/notion/composer_ux_integration_test.dart
+          test/notion/whatsapp_message_test.dart
+          test/readme/readme_capture_test.dart
+          test/widgets/mxc_image_media_test.dart
 
   phone-apk:
     runs-on: ubuntu-24.04

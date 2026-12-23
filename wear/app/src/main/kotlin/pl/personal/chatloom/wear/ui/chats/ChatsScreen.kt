@@ -3,6 +3,7 @@ package pl.personal.chatloom.wear.ui.chats
 
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,10 +58,14 @@ import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.ScreenTitle
 import pl.personal.chatloom.wear.ui.components.SkeletonRow
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
+import pl.personal.chatloom.wear.ui.components.WakingNote
+import pl.personal.chatloom.wear.ui.components.WakingPhone
+import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.components.rememberTextInput
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
 import pl.personal.chatloom.wear.ui.state.EmptyScreen
+import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.state.blocked
 import pl.personal.chatloom.wear.ui.state.offline
 import pl.personal.chatloom.wear.ui.theme.Ink
@@ -87,10 +92,14 @@ fun ChatsScreen(
     val paging by model.paging.collectAsStateWithLifecycle()
     val link by app.repository.link.collectAsStateWithLifecycle()
     val hello by app.repository.hello.collectAsStateWithLifecycle()
+    val retrying by model.retrying.collectAsStateWithLifecycle()
     val inbox = state.inbox.value
-    val block = blocked(state.inbox, link, hello.hidden || inbox?.hidden == true)
+    // Another filter starts empty; that is no content taken back.
+    key(state.filter) { GuardContent(state.inbox, inbox?.hidden == true) }
+    LaunchedEffect(state.inbox, app.closed) { app.inboxAnswered(state.inbox) }
+    val block = app.closed?.blocked() ?: blocked(state.inbox, link, hello.hidden || inbox?.hidden == true)
     if (block != null && block != Blocked.Loading) {
-        BlockedScreen(block, model::retry)
+        BlockedScreen(block, retrying, model::retry)
         return
     }
     val search = rememberTextInput("Search by name", search = true, onText = onSearch)
@@ -208,6 +217,7 @@ private fun ChatList(
                 if (hasMore) item(key = "more") { MoreRow(paging, onMore) }
             }
         }
+        WakingNote(loading, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -221,7 +231,10 @@ private fun MoreRow(paging: Paging, onRetry: () -> Unit) {
     if (paging == Paging.Failed) {
         ActionButton("Couldn't load more", onRetry, icon = Icons.Outlined.Refresh, secondary = "Tap to try again")
     } else {
-        CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp).semantics { contentDescription = "Loading more chats" })
+        Column(Modifier.padding(12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            CircularProgressIndicator(Modifier.size(24.dp).semantics { contentDescription = "Loading more chats" })
+            if (rememberSlow(paging == Paging.Loading)) Text(WakingPhone, style = Type.Meta, color = Ink.TextSecondary)
+        }
     }
 }
 
@@ -231,10 +244,11 @@ fun SearchScreen(model: SearchViewModel, query: String, onChat: (String) -> Unit
     val loaded by model.state.collectAsStateWithLifecycle()
     val link by app.repository.link.collectAsStateWithLifecycle()
     val hello by app.repository.hello.collectAsStateWithLifecycle()
+    LaunchedEffect(loaded.error) { loaded.error?.let(app::report) }
     // A failed search can be repeated, so only its own answer decides here.
     val block = blocked(loaded, pl.personal.chatloom.wear.data.Link.Connected, hello.hidden || loaded.value?.hidden == true)
     when {
-        block != null && block != Blocked.Loading -> BlockedScreen(block, model::search)
+        block != null && block != Blocked.Loading -> BlockedScreen(block, onRetry = model::search)
         loaded.value?.chats?.isEmpty() == true -> EmptyScreen("No chats found", "Nothing matches \"$query\".")
         else -> ChatList(loaded, link.offline, onChat, onActions) { item(key = "title") { ScreenTitle(query) } }
     }

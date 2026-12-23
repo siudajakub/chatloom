@@ -14,6 +14,7 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,6 +24,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -35,8 +37,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.personal.chatloom.wear.Routes
 import pl.personal.chatloom.wear.data.Failure
+import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.data.Message
 import pl.personal.chatloom.wear.demo.DemoScreen
+import pl.personal.chatloom.wear.ui.components.WakingPhone
+import pl.personal.chatloom.wear.ui.voice.PlayPhase
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -93,6 +98,50 @@ class BehaviourTest {
         scrollTo("Send: On my way")
         said("Send: On my way").performClick()
         assertEquals(listOf("text p:anna a3 On my way"), calls("text"))
+    }
+
+    @Test fun `a second tap while the watch stores the message changes nothing`() {
+        val disk = CompletableDeferred<Unit>()
+        phone.holdStore = disk
+        ui.show(rule, DemoScreen.ReplyDraft)
+        text("Send").doubleTap()
+        text("Send").performClick()
+        assertEquals("not closed before it is stored", "I'm running ten minutes late, sorry!", ui.app.draft("p:anna"))
+        rule.runOnIdle { disk.complete(Unit) }
+        rule.waitForIdle()
+        assertEquals(1, calls("text").size)
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `a message the watch cannot store stays as a draft`() {
+        phone.failStore = true
+        ui.show(rule, DemoScreen.ReplyDraft)
+        text("Send").performClick()
+        rule.mainClock.advanceTimeBy(100)
+        assertEquals("Not sent. The watch couldn't save it, try again", ui.app.notice?.text)
+        assertEquals("I'm running ten minutes late, sorry!", ui.app.draft("p:anna"))
+        text("I'm running ten minutes late, sorry!").assertExists()
+        phone.failStore = false
+        text("Send").performClick()
+        rule.waitForIdle()
+        assertEquals(1, calls("text").size)
+        assertNull(ui.app.draft("p:anna"))
+    }
+
+    @Test fun `a message deleted on the phone leaves without a word`() {
+        ui.show(rule, DemoScreen.Reply)
+        scrollTo("Send: On my way")
+        said("Send: On my way").performClick()
+        rule.waitForIdle()
+        val pending = phone.threadState("p:anna").value.value!!.messages.last().id
+        rule.runOnIdle { ui.navigation.navigate(Routes.message("p:anna", pending)) }
+        rule.waitForIdle()
+        rule.runOnIdle { phone.cancel("p:anna") }
+        rule.waitForIdle()
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+        gone("On my way")
+        gone("New")
+        assertNull(ui.app.notice)
     }
 
     @Test fun `retry asks once with the same message`() {
@@ -196,6 +245,67 @@ class BehaviourTest {
         text("Set a screen lock on this watch to read chats here.").assertIsDisplayed()
         gone("See you at six by the main entrance")
         assertTrue(ui.app.known.isEmpty())
+    }
+
+    @Test fun `an open photo goes with the content`() {
+        ui.show(rule, DemoScreen.Image)
+        rule.waitUntil(10_000) { ui.app.images.cached("photo:cabin", 480) != null }
+        said("Photo").assertExists()
+        rule.runOnIdle { phone.block(null, hidden = true) }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithContentDescription("Photo").fetchSemanticsNodes().size)
+        assertNull(ui.app.images.cached("photo:cabin", 480))
+        assertEquals(Routes.Chats, ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `drafts and quotes go with the content`() {
+        ui.show(rule, DemoScreen.ReplyDraft)
+        rule.runOnIdle { phone.block(null, hidden = true) }
+        rule.waitForIdle()
+        gone("I'm running ten minutes late, sorry!")
+        assertNull(ui.app.draft("p:anna"))
+    }
+
+    @Test fun `playback stops when the phone signs out`() {
+        ui.show(rule, DemoScreen.MessageVoice)
+        said("Play voice message").performClick()
+        rule.waitUntil(10_000) { ui.app.player.state.value.phase == PlayPhase.Playing }
+        rule.runOnIdle { phone.block(Failure.SignedOut) }
+        rule.waitForIdle()
+        assertEquals(PlayPhase.Idle, ui.app.player.state.value.phase)
+        assertTrue(ui.player.released > 0)
+        text("Sign in to ChatLoom on your phone.").assertIsDisplayed()
+    }
+
+    @Test fun `any refused action closes the content, a fresh list opens it again`() {
+        phone.failWith = Failure.SignedOut
+        ui.show(rule, DemoScreen.Actions)
+        scrollTo("Unpin")
+        text("Unpin").performClick()
+        rule.waitForIdle()
+        text("Sign in to ChatLoom on your phone.").assertIsDisplayed()
+        phone.failWith = null
+        rule.runOnIdle { phone.unblock() }
+        rule.waitForIdle()
+        gone("Sign in to ChatLoom on your phone.")
+        rule.onNode(hasContentDescription("Anna Nowak", substring = true)).assertExists()
+    }
+
+    @Test fun `content taken back without a reason closes the chat too`() {
+        ui.show(rule, DemoScreen.Message)
+        rule.runOnIdle { phone.threadState("p:anna").value = Loaded(null) }
+        rule.waitForIdle()
+        gone("See you at six by the main entrance")
+        assertEquals(Routes.Chats, ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `a sleeping phone gets time before the watch explains the wait`() {
+        ui.show(rule, DemoScreen.ChatLoading)
+        gone(WakingPhone)
+        rule.mainClock.advanceTimeBy(5_500)
+        rule.waitForIdle()
+        text(WakingPhone).assertIsDisplayed()
+        gone("Couldn't load")
     }
 
     @Test fun `cached chats stay usable without the phone`() {
@@ -331,5 +441,36 @@ class BehaviourTest {
         said("Send voice message").doubleTap()
         assertEquals(1, calls("voice").size)
         assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+    }
+
+    private fun record() {
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        ui.show(rule, DemoScreen.Voice)
+        said("Start recording").performClick()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(4))
+    }
+
+    @Test fun `a running recording is stopped and deleted with the content`() {
+        record()
+        rule.runOnIdle { phone.block(null, hidden = true) }
+        rule.waitForIdle()
+        assertEquals(1, ui.recorder.stops)
+        assertEquals(false, ui.recorder.file!!.exists())
+        assertEquals(emptyList<String>(), calls("voice"))
+    }
+
+    @Test fun `a recording the watch cannot store stays on the screen`() {
+        record()
+        phone.failStore = true
+        said("Stop recording").performClick()
+        rule.waitForIdle()
+        said("Send voice message").performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<String>(), calls("voice"))
+        assertTrue(ui.recorder.file!!.exists())
+        phone.failStore = false
+        said("Send voice message").performClick()
+        rule.waitForIdle()
+        assertEquals(1, calls("voice").size)
     }
 }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import pl.personal.chatloom.wear.data.Failure
 import pl.personal.chatloom.wear.data.Inbox
 import pl.personal.chatloom.wear.data.InboxFilter
 import pl.personal.chatloom.wear.data.Loaded
@@ -25,7 +26,11 @@ enum class Paging { Idle, Loading, Failed }
 data class ChatsState(val filter: InboxFilter, val inbox: Loaded<Inbox> = Loaded(null))
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class ChatsViewModel(private val repository: WatchRepository, private val saved: SavedStateHandle) : ViewModel() {
+class ChatsViewModel(
+    private val repository: WatchRepository,
+    private val saved: SavedStateHandle,
+    private val report: (Failure) -> Unit = {},
+) : ViewModel() {
     private val attempt = MutableStateFlow(0)
     private val filter = saved.getStateFlow(FilterKey, InboxFilter.Main.name).map(InboxFilter::valueOf)
 
@@ -36,6 +41,9 @@ class ChatsViewModel(private val repository: WatchRepository, private val saved:
     private val _paging = MutableStateFlow(Paging.Idle)
     val paging: StateFlow<Paging> = _paging
 
+    private val _retrying = MutableStateFlow(false)
+    val retrying: StateFlow<Boolean> = _retrying
+
     private fun current() = InboxFilter.valueOf(saved[FilterKey] ?: InboxFilter.Main.name)
 
     fun select(filter: InboxFilter) {
@@ -45,7 +53,13 @@ class ChatsViewModel(private val repository: WatchRepository, private val saved:
     }
 
     fun retry() {
+        if (_retrying.value) return
+        _retrying.value = true
         attempt.value++
+        viewModelScope.launch {
+            repository.refreshInbox(current())
+            _retrying.value = false
+        }
     }
 
     fun loadMore() {
@@ -54,6 +68,7 @@ class ChatsViewModel(private val repository: WatchRepository, private val saved:
         _paging.value = Paging.Loading
         viewModelScope.launch {
             val result = repository.loadMoreInbox(filter)
+            (result as? Outcome.Failed)?.let { report(it.reason) }
             if (filter == current()) _paging.value = if (result is Outcome.Ok) Paging.Idle else Paging.Failed
         }
     }

@@ -10,6 +10,7 @@ import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/message_delivery.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
+import 'package:chatloom/personal/wear/watch_actions.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:chatloom/widgets/adaptive_dialogs/show_modal_action_popup.dart';
@@ -297,6 +298,7 @@ abstract final class MessageDeliveryActions {
       await TelegramRoundService.of(e.room.client).discard(round);
     } else if (_isFile(e)) {
       // Never sent after its bubble is gone; this device's copy goes.
+      await WatchActions.deleting(e);
       await OutgoingMedia.discard(e);
     }
     await e.cancelSend();

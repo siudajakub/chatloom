@@ -41,5 +41,8 @@ class PhoneWearListenerService : WearableListenerService() {
         super.onDestroy()
     }
 
-    private companion object { const val STAY_MS = 60_000L }
+    private companion object {
+        /** A voice file, a cold start and an answer in a row: 25 + 25 + 24 s. */
+        const val STAY_MS = 80_000L
+    }
 }

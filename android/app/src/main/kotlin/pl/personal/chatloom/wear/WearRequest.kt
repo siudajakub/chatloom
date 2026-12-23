@@ -26,6 +26,7 @@ internal object WearPaths {
 /** What the native side has to know about a request; the rest passes through to Dart unread. */
 internal class WearRequest private constructor(private val body: JSONObject, val id: String, val method: String) {
     val isVoice get() = method == "sendVoice"
+    val isMedia get() = method == "media"
     val actionId: String? get() = body.optJSONObject("params")?.optString("actionId")
 
     /** The path is ours alone: one that came from the watch is dropped, for every method. */
@@ -47,6 +48,12 @@ internal class WearRequest private constructor(private val body: JSONObject, val
             if (id.length in 1..128 && method.length in 1..32) WearRequest(body, id, method) else null
         } catch (_: JSONException) {
             null
+        }
+
+        fun isOk(response: String): Boolean = try {
+            JSONObject(response).optBoolean("ok")
+        } catch (_: JSONException) {
+            false
         }
 
         fun error(id: String, code: String): String =

@@ -10,9 +10,11 @@ import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/personal/message_notification.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/storage/personal_store.dart';
+import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_bridge.dart';
 import 'package:chatloom/personal/wear/watch_requests.dart';
 import 'package:chatloom/personal/wear/watch_transport.dart';
+import 'package:chatloom/utils/client_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:matrix/matrix.dart';
 import 'package:matrix/src/models/timeline_chunk.dart';
@@ -70,10 +72,26 @@ class WatchDatabase extends ConversationDatabase {
 
   /// Downloaded media by address.
   final media = <Uri, Uint8List>{};
+
+  /// Runs while a download is on its way.
+  void Function()? onDownload;
+
+  /// An unsent bubble was removed from the chat.
+  void Function(String eventId)? onRemove;
   @override
   int get maxFileSize => 1024 * 1024;
   @override
-  Future<Uint8List?> getFile(Uri mxcUri) async => media[mxcUri];
+  Future<Uint8List?> getFile(Uri mxcUri) async {
+    onDownload?.call();
+    return media[mxcUri];
+  }
+
+  @override
+  Future<void> removeEvent(String eventId, String roomId) async {
+    events.removeWhere((event) => event.eventId == eventId);
+    onRemove?.call(eventId);
+  }
+
   @override
   Future<List<Event>> getEventList(
     Room room, {
@@ -91,13 +109,22 @@ class WatchDatabase extends ConversationDatabase {
 }
 
 class WatchClient extends Client {
-  WatchClient() : this._(WatchDatabase());
-  WatchClient._(this.fixtures)
-    : super('offline watch fixture', database: fixtures);
+  WatchClient({String name = 'offline watch fixture', String userId = owner})
+    : this._(name, userId, WatchDatabase());
+  WatchClient._(super.clientName, this._userId, this.fixtures)
+    : super(database: fixtures);
   final WatchDatabase fixtures;
+  final String _userId;
   bool loggedIn = true;
+
+  /// The account reports itself that it is signed out.
+  void signOut() {
+    loggedIn = false;
+    onLoginStateChanged.add(LoginState.loggedOut);
+  }
+
   @override
-  String get userID => owner;
+  String get userID => _userId;
   @override
   String? get deviceID => 'FIXTUREDEVICE';
   @override
@@ -239,6 +266,9 @@ class FakeTransport implements WatchTransport {
   final files = <({String request, String path, bool existed})>[];
   final shrunk = <int>[];
 
+  /// Runs while a picture is made small.
+  void Function()? onShrink;
+
   @override
   void listen(WatchRequestHandler handler) => this.handler = handler;
   @override
@@ -271,6 +301,7 @@ class FakeTransport implements WatchTransport {
     required int maxBytes,
   }) async {
     shrunk.add(maxPx);
+    onShrink?.call();
     return Uint8List.fromList([1, 2, 3]);
   }
 }
@@ -278,26 +309,37 @@ class FakeTransport implements WatchTransport {
 class FakePhone extends WatchPhone {
   FakePhone(this.personal, this.temporary);
   PersonalClient personal;
+
+  /// The private data of further accounts.
+  final others = <Client, PersonalClient>{};
   final Directory temporary;
   bool review = false;
+
+  /// Runs once, while a message is checked before it is sent.
+  void Function()? beforeSending;
   int catchUps = 0;
   int loads = 0;
   Object? loadFailure;
   final cleared = <String>[];
 
   @override
-  PersonalClient personalOf(Client client) => personal;
+  PersonalClient personalOf(Client client) => others[client] ?? personal;
   @override
   Future<void> loadInbox(Client client) async {
     loads++;
     if (loadFailure != null) throw loadFailure!;
-    await personal.loadLocal();
+    await personalOf(client).loadLocal();
   }
 
   @override
   Future<void> catchUp(Client client) async => catchUps++;
   @override
-  Future<bool> needsTrustReview(Room room) async => review;
+  Future<bool> needsTrustReview(Room room) async {
+    beforeSending?.call();
+    beforeSending = null;
+    return review;
+  }
+
   @override
   Future<Directory> temporaryDirectory() async => temporary;
   @override
@@ -321,15 +363,54 @@ class WatchFixture {
   late FakePhone phone;
   late WatchBridge bridge;
   bool appLock = false;
-  int _requests = 0;
 
-  PersonalClient _open() {
+  /// The accounts of this phone, and the one open in the app if there is one.
+  late final clients = [client];
+  Client? active;
+
+  /// The name the watch has for the account of the phone; null for a watch
+  /// that sends none.
+  String? get account => WatchAccount.of(active ?? client);
+  bool sendsAccount = true;
+  int _requests = 0;
+  int? _lockAt;
+
+  /// The user sets the app lock right before its [count]th reading from now
+  /// on: somewhere inside a running request.
+  void lockBeforeReading(int count) => _lockAt = count;
+
+  Future<bool> _readLock() async {
+    final left = _lockAt;
+    if (left != null) {
+      _lockAt = left > 1 ? left - 1 : null;
+      if (left == 1) appLock = true;
+    }
+    return appLock;
+  }
+
+  PersonalClient _open([WatchClient? other]) {
+    final account = other ?? client;
     final personal = PersonalClient.forTesting(
-      client,
+      account,
       openStore: () async => store,
     );
-    PersonalClient.debugUse(client, personal);
+    PersonalClient.debugUse(account, personal);
     return personal;
+  }
+
+  Future<void> _register() => AppSettings.store.setStringList(
+    ClientManager.clientNamespace,
+    [for (final client in clients) client.clientName],
+  );
+
+  /// Another account of this phone, in the same private store.
+  Future<WatchClient> signIn(String name) async {
+    final other = WatchClient(name: name, userId: '@$name:example.invalid');
+    final personal = phone.others[other] = _open(other);
+    addTearDown(personal.dispose);
+    clients.add(other);
+    await _register();
+    return other;
   }
 
   static Future<WatchFixture> create() async {
@@ -342,7 +423,8 @@ class WatchFixture {
       MemoryStore(),
       Directory.systemTemp.createTempSync('watch-bridge-test'),
     );
-    debugAppLockConfigured = () async => fixture.appLock;
+    await fixture._register();
+    debugAppLockConfigured = fixture._readLock;
     addTearDown(() {
       debugAppLockConfigured = null;
       WatchBridge.debugInstance = null;
@@ -355,8 +437,8 @@ class WatchFixture {
   }
 
   Future<void> attach() => bridge.attach(
-    clients: () => [client],
-    active: () => throw StateError('No app surface'),
+    clients: () => clients,
+    active: () => active ?? (throw StateError('No app surface')),
   );
 
   /// The process ends and starts again: only stored records survive.
@@ -366,7 +448,8 @@ class WatchFixture {
     personal = _open();
     phone = FakePhone(personal, temporary)
       ..review = phone.review
-      ..loadFailure = phone.loadFailure;
+      ..loadFailure = phone.loadFailure
+      ..others.addAll(phone.others);
     bridge = WatchBridge(transport, phone: phone);
     return attach();
   }
@@ -376,20 +459,22 @@ class WatchFixture {
     Map<String, Object?> params = const {},
     bool secure = true,
     String node = 'watch-1',
-  }) async =>
-      jsonDecode(
-            await transport.handler!(
-              node,
-              jsonEncode({
-                'v': 1,
-                'id': 'request-${++_requests}',
-                'method': method,
-                'secure': secure,
-                'params': params,
-              }),
-            ),
-          )
-          as Map<String, dynamic>;
+  }) async {
+    await WatchAccount.prepare();
+    final named =
+        sendsAccount && !const {'hello', 'subscribe'}.contains(method);
+    final answer = await transport.handler!(
+      node,
+      jsonEncode({
+        'v': 1,
+        'id': 'request-${++_requests}',
+        'method': method,
+        'secure': secure,
+        'params': {'account': ?(named ? account : null), ...params},
+      }),
+    );
+    return jsonDecode(answer) as Map<String, dynamic>;
+  }
 
   Future<Map<String, dynamic>> ok(
     String method, {

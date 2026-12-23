@@ -18,6 +18,9 @@ import pl.personal.chatloom.wear.data.recentChats
 internal object Surfaces {
     /** Extra of MainActivity: the chat to open. */
     const val EXTRA_CHAT_ID = "chatId"
+
+    /** Extra of MainActivity: proves that the chat id is ours, see [WatchGraph.launchToken]. */
+    const val EXTRA_LAUNCH_TOKEN = "launchToken"
     const val ACTIVITY = "pl.personal.chatloom.wear.MainActivity"
 
     fun requestUpdate(context: Context) {
@@ -42,6 +45,9 @@ internal sealed interface SurfaceState {
     val unread: Int
 
     data class Hidden(override val unread: Int) : SurfaceState
+
+    /** The user wants no names or text at a glance. */
+    data class CountOnly(override val unread: Int) : SurfaceState
     data object Empty : SurfaceState { override val unread = 0 }
     data class Chats(override val unread: Int, val chats: List<Chat>) : SurfaceState
 }
@@ -50,6 +56,7 @@ internal fun surfaceState(inbox: Inbox?, filledSecure: Boolean?, secure: Boolean
     inbox == null -> SurfaceState.Empty
     // The lock was removed after this was stored: the phone would hide it now.
     inbox.hidden || (filledSecure == true && !secure) -> SurfaceState.Hidden(inbox.unread)
+    !inbox.glance -> SurfaceState.CountOnly(inbox.unread)
     else -> inbox.recentChats().let {
         if (it.isEmpty() && inbox.unread == 0) SurfaceState.Empty else SurfaceState.Chats(inbox.unread, it)
     }

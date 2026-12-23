@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HourglassEmpty
@@ -43,11 +44,13 @@ import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.components.ActionButton
+import pl.personal.chatloom.wear.ui.components.WakingPhone
+import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 
-data class StateAction(val label: String, val icon: ImageVector, val run: () -> Unit)
+data class StateAction(val label: String, val icon: ImageVector, val enabled: Boolean = true, val run: () -> Unit)
 
 /** A whole screen saying what is wrong and the one thing to do about it. */
 @Composable
@@ -72,7 +75,7 @@ fun StateScreen(icon: ImageVector, title: String, body: String, action: StateAct
                 item {
                     ActionButton(
                         it.label, it.run, Modifier.padding(top = 4.dp).transformedHeight(this, spec),
-                        icon = it.icon, filled = true, transformation = SurfaceTransformation(spec),
+                        icon = it.icon, filled = true, enabled = it.enabled, transformation = SurfaceTransformation(spec),
                     )
                 }
             }
@@ -80,11 +83,15 @@ fun StateScreen(icon: ImageVector, title: String, body: String, action: StateAct
     }
 }
 
+/** [retrying]: the phone may take most of a minute to wake up, and a second tap would not hurry it. */
 @Composable
-fun BlockedScreen(blocked: Blocked, onRetry: () -> Unit) {
+fun BlockedScreen(blocked: Blocked, retrying: Boolean = false, onRetry: () -> Unit) {
     val app = LocalApp.current
     val context = LocalContext.current
-    val retry = StateAction("Try again", Icons.Outlined.Refresh, onRetry)
+    val slow = rememberSlow(retrying)
+    val retry = StateAction(
+        if (slow) WakingPhone else if (retrying) "Trying…" else "Try again", Icons.Outlined.Refresh, enabled = !retrying, run = onRetry,
+    )
     val openPhone = StateAction("Open on phone", Icons.Outlined.Smartphone) {
         app.act("open", "Couldn't open", { app.say("Check your phone") }) { openOnPhone(null) }
     }
@@ -105,6 +112,9 @@ fun BlockedScreen(blocked: Blocked, onRetry: () -> Unit) {
         }
         Blocked.Disabled -> StateScreen(
             Icons.Outlined.PhonelinkLock, "Watch access is off", "Turn it on in the ChatLoom settings on your phone.", retry,
+        )
+        Blocked.SignedOut -> StateScreen(
+            Icons.AutoMirrored.Outlined.Login, "Signed out", "Sign in to ChatLoom on your phone.", openPhone,
         )
         Blocked.NoPhoneApp -> StateScreen(
             Icons.Outlined.InstallMobile, "ChatLoom isn't on your phone", "Install or update it on the phone paired with this watch.", retry,

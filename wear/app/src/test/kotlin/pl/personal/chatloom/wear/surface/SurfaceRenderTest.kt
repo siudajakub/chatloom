@@ -24,10 +24,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import pl.personal.chatloom.wear.data.Chat
+import pl.personal.chatloom.wear.data.WatchGraph
 
 /** Lays the tile out with the system's own renderer; the pictures are for looking at (build/surfaces). */
 @RunWith(RobolectricTestRunner::class)
@@ -54,6 +56,8 @@ class SurfaceRenderTest {
     private fun check(name: String, dp: Int, rows: Int) {
         assertEquals(rows, descriptions(render("$name-chats", dp, chats)).count { "Anna" in it || "Marek" in it || "Ola" in it })
         assertNotNull(render("$name-hidden", dp, SurfaceState.Hidden(3)))
+        val count = render("$name-count", dp, SurfaceState.CountOnly(3))
+        assertTrue(descriptions(count).none { "Anna" in it })
         assertNotNull(render("$name-empty", dp, SurfaceState.Empty))
     }
 
@@ -72,7 +76,7 @@ class SurfaceRenderTest {
                 .compress(Bitmap.CompressFormat.PNG, 100, it)
         }.toByteArray()
         val element = materialScopeWithResources(activity, scope, device, allowDynamicTheme = false) {
-            layout(state, mapOf("a" to avatar))
+            layout(state, mapOf("a" to avatar), "token")
         }
         val parent = FrameLayout(activity).apply { setBackgroundColor(Color.BLACK) }
         activity.setContentView(parent)
@@ -100,7 +104,9 @@ class SurfaceRenderTest {
     @Test
     fun theComplicationOffersShortTextOnly() {
         val service = Robolectric.setupService(UnreadComplicationService::class.java)
-        assertNotNull(service.getPreviewData(ComplicationType.SHORT_TEXT))
+        val data = service.getPreviewData(ComplicationType.SHORT_TEXT)!!
+        val token = shadowOf(data.tapAction!!).savedIntent.getStringExtra(Surfaces.EXTRA_LAUNCH_TOKEN)
+        assertEquals(WatchGraph.launchToken(service), token)
         assertNull(service.getPreviewData(ComplicationType.RANGED_VALUE))
     }
 }

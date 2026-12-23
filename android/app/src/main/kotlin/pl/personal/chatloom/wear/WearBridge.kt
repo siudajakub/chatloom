@@ -28,6 +28,7 @@ internal class WearBridge private constructor(private val context: Context) {
     val hold = WearHold()
     private val main = Handler(Looper.getMainLooper())
     private val voice = WearVoiceInbox(File(context.cacheDir, "wear_voice"))
+    private val media = WearMediaRequests()
 
     /** Transfers can take a minute each; images only milliseconds. Neither may wait for the other. */
     private val transfers: ExecutorService = Executors.newFixedThreadPool(3)
@@ -79,9 +80,15 @@ internal class WearBridge private constructor(private val context: Context) {
         val request = WearFrame.unwrap(event.data)?.let(WearRequest::parse) ?: return
         val started = SystemClock.elapsedRealtime()
         val work = begin()
+        if (request.isMedia) {
+            media.asked(node, request.id)
+            // Dart may never answer, for example when its engine ends.
+            main.postDelayed({ media.answered(node, request.id, ok = false) }, WORK_LIMIT_MS)
+        }
         val answer = { json: String? ->
             // The watch must hear something, or it waits for its whole timeout.
             val text = json ?: WearRequest.error(request.id, "internal")
+            if (request.isMedia) media.answered(node, request.id, ok = WearRequest.isOk(text))
             val body = WearFrame.wrap(text) ?: WearFrame.wrap(WearRequest.error(request.id, "too_large"))!!
             log("${request.method} ${body.size} B, ${SystemClock.elapsedRealtime() - started} ms")
             messages.sendMessage(node, WearPaths.RESPONSE, body).addOnCompleteListener { hold.end(work) }
@@ -144,13 +151,18 @@ internal class WearBridge private constructor(private val context: Context) {
     fun sendFile(nodeId: String, requestId: String, path: String, done: (String?) -> Unit) {
         val file = File(path)
         if (!WearPaths.isToken(requestId) || !isOurs(file)) return done("bad_request")
+        if (!isEnabled() || !media.claim(nodeId, requestId)) return done("refused")
         val work = begin()
         transfers.execute {
             var channel: ChannelClient.Channel? = null
             val failure = try {
-                channel = Tasks.await(channels.openChannel(nodeId, WearPaths.MEDIA + requestId), GMS_WAIT_S, TimeUnit.SECONDS)
-                val limit = closeAfter(channel)
-                val output = Tasks.await(channels.getOutputStream(channel), GMS_WAIT_S, TimeUnit.SECONDS)
+                // Again, because the file may have waited for a free thread.
+                if (!mayLeave(nodeId, requestId)) throw IOException("Refused")
+                val opened = Tasks.await(channels.openChannel(nodeId, WearPaths.MEDIA + requestId), GMS_WAIT_S, TimeUnit.SECONDS)
+                channel = opened
+                if (!media.started(nodeId, requestId) { channels.close(opened) } || !isEnabled()) throw IOException("Refused")
+                val limit = closeAfter(opened)
+                val output = Tasks.await(channels.getOutputStream(opened), GMS_WAIT_S, TimeUnit.SECONDS)
                 output.use { WearChannelFile.write(file, it) }
                 limit.cancel(false)
                 null
@@ -160,9 +172,24 @@ internal class WearBridge private constructor(private val context: Context) {
             }
             // After success the watch closes it: here that could cut off the last bytes.
             channel?.let { if (failure != null) channels.close(it) else closeAfter(it) }
+            media.ended(nodeId, requestId)
             hold.end(work)
             main.post { done(failure) }
         }
+    }
+
+    private fun mayLeave(nodeId: String, requestId: String) = isEnabled() && media.mayLeave(nodeId, requestId)
+
+    /**
+     * Settings > Watch, read where Dart's shared_preferences keep it
+     * (`AppSettings.personalWatchEnabled`, on by default): the switch counts
+     * from the moment it is moved, whatever Dart is still working on.
+     */
+    private fun isEnabled(): Boolean = try {
+        context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            .getBoolean("flutter.pl.personal.watch.enabled", true)
+    } catch (_: ClassCastException) {
+        false
     }
 
     /** Only files this app made: Dart passes the path, but a mistake must not send a database away. */
@@ -184,6 +211,8 @@ internal class WearBridge private constructor(private val context: Context) {
     }
 
     fun publishInbox(json: String, done: (String?) -> Unit) {
+        // Switching off publishes an empty list: also the moment to stop what is still leaving.
+        if (!isEnabled()) media.refuseAll()
         val body = WearFrame.wrap(json) ?: return done("too_large")
         val item = PutDataMapRequest.create(WearPaths.INBOX).apply { dataMap.putByteArray(WearPaths.INBOX_KEY, body) }
         // Not urgent would mean up to half an hour, also for hiding the content.

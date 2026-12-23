@@ -233,7 +233,7 @@ fun VoiceContent(message: Message, chatId: String, transcriptLines: Int = 3) {
     Column(Modifier.padding(end = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlayButton(playback.phase, message.media?.playable == true, message.own) {
-                app.player.toggle(message.id) { app.repository.voiceFile(chatId, message.id) }
+                app.player.toggle(message.id) { app.repository.voiceAudio(chatId, message.id) }
             }
             Track(playback.progress, message.quietInk, message.ink, Modifier.width(44.dp))
             Spacer(Modifier.width(8.dp))

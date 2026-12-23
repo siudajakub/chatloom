@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear.data
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -49,7 +53,7 @@ class DataLayerRepositoryTest {
 
         init {
             phone.receive = { node, body -> repo.onMessage(node, Paths.RESPONSE, body) }
-            phone.answers["hello"] = { """{"protocol":1,"accent":"#112233"}""" }
+            phone.answers["hello"] = { """{"protocol":1,"account":"acc","accent":"#112233"}""" }
             phone.answers["subscribe"] = { "{}" }
         }
 
@@ -62,8 +66,14 @@ class DataLayerRepositoryTest {
         fun kill() = scope.cancel()
     }
 
-    private fun inbox(vararg chats: String, hasMore: Boolean = false, unread: Int = 0, at: Long = start) =
-        """{"unread":$unread,"updatedAt":$at,"hasMore":$hasMore,"chats":[${chats.joinToString(",")}]}"""
+    private fun inbox(
+        vararg chats: String,
+        hasMore: Boolean = false,
+        unread: Int = 0,
+        at: Long = start,
+        account: String? = "acc",
+        glance: Boolean = true,
+    ) = """{"account":${account?.let { "\"$it\"" }},"glance":$glance,"unread":$unread,"updatedAt":$at,"hasMore":$hasMore,"chats":[${chats.joinToString(",")}]}"""
 
     private fun chat(id: String, extra: String = "") = """{"id":"$id","title":"T$id","preview":"secret $id","ts":$start$extra}"""
     private fun message(id: String, text: String, own: Boolean = false, ts: Long = start, extra: String = "") =
@@ -74,6 +84,14 @@ class DataLayerRepositoryTest {
             (cursor?.let { ""","cursor":"$it"}""" } ?: "}")
 
     private fun disk() = root.walk().filter { it.isFile }.joinToString("\n") { it.readText() }
+
+    private fun wire(text: String): ByteArray = ByteArrayOutputStream().also { bytes ->
+        DataOutputStream(bytes).run { writeLong(text.length.toLong()); writeBytes(text) }
+    }.toByteArray()
+
+    /** What the listener service does with an opened channel. */
+    private fun App.receive(requestId: String, body: ByteArray): Outcome<VoiceAudio> =
+        repo.mediaReader(requestId)!!(ByteArrayInputStream(body)).also { repo.onMediaReceived(requestId, it) }
 
     private fun Loaded<Thread>.shown() = value?.messages.orEmpty().map { it.id to it.status }
 
@@ -115,10 +133,10 @@ class DataLayerRepositoryTest {
     }
 
     @Test
-    fun aSilentPhoneTimesOutAfterThirtySeconds() = runTest {
+    fun aSilentPhoneIsGivenTheTimeOfAColdStart() = runTest {
         val app = App(this)
         val result = async { app.repo.pin("a", true) }
-        advanceTimeBy(29_000)
+        advanceTimeBy(51_000)
         assertFalse(result.isCompleted)
         advanceTimeBy(1_100)
         assertEquals(Outcome.Failed(Failure.Timeout), result.await())
@@ -229,6 +247,23 @@ class DataLayerRepositoryTest {
     }
 
     @Test
+    fun goingBackToTheListSubscribesToTheListAtOnce() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("c")) }
+        app.phone.answers["messages"] = { thread(message("1", "a")) }
+        val (_, list) = app.watch(app.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        list.cancel()
+        val (_, chat) = app.watch(app.repo.thread("c"))
+        advanceTimeBy(20_000)
+        assertEquals("c", app.phone.sent("subscribe").last().text("chatId"))
+        app.watch(app.repo.inbox(InboxFilter.Main))
+        chat.cancel()
+        advanceTimeBy(5_000)
+        assertNull(app.phone.sent("subscribe").last().text("chatId"))
+    }
+
+    @Test
     fun aReturningPhoneRefreshesWhatIsShown() = runTest {
         val app = App(this)
         app.phone.phone = Phone.Unreachable
@@ -281,6 +316,9 @@ class DataLayerRepositoryTest {
 
         app.phone.answers["messages"] = FakePhone.after(5_000, thread(message("1", "hush"), message("2", "late")))
         app.event("""{"v":1,"type":"chat","chatId":"c"}""")
+        runCurrent()
+        app.phone.answers["inbox"] = { """{"hidden":true,"unread":4}""" }
+        app.phone.answers["messages"] = { "!content_hidden" }
         app.repo.onPublishedInbox(Frame.wrap("""{"hidden":true,"unread":4,"updatedAt":${start + 1}}""")!!)
         runCurrent()
         assertTrue(list.last().value!!.hidden)
@@ -288,7 +326,6 @@ class DataLayerRepositoryTest {
         assertEquals(Failure.ContentHidden, seen.last().error)
         assertNull(seen.last().value)
         assertTrue(app.repo.hello.value.hidden)
-        app.phone.answers["inbox"] = { """{"hidden":true,"unread":4}""" }
         advanceTimeBy(6_000)
         assertNull(seen.last().value)
         assertFalse("hush" in disk())
@@ -335,6 +372,252 @@ class DataLayerRepositoryTest {
         assertEquals("a", seen.last().value!!.chats.single().id)
     }
 
+    @Test
+    fun aHiddenWatchFaceDoesNotHideTheScreens() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("a")) }
+        val (list, _) = app.watch(app.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        app.repo.onPublishedInbox(Frame.wrap("""{"hidden":true,"unread":1,"updatedAt":${start + 1}}""")!!)
+        runCurrent()
+        assertEquals("a", list.last().value!!.chats.single().id)
+    }
+
+    @Test
+    fun aChangedWatchLockIsReportedAtOnceAndOnlyOnce() = runTest {
+        val first = App(this)
+        first.phone.secure = false
+        first.repo.onPublishedInbox(Frame.wrap("""{"hidden":true,"unread":1,"updatedAt":$start}""")!!)
+        runCurrent()
+        assertEquals(listOf(false), first.phone.sent("hello").map { it.secure })
+        first.kill()
+
+        val second = App(this)
+        val published = Frame.wrap("""{"hidden":true,"unread":2,"updatedAt":${start + 60_000}}""")!!
+        second.repo.onPublishedInbox(published)
+        runCurrent()
+        assertEquals(listOf(true), second.phone.sent("hello").map { it.secure })
+        second.repo.onPublishedInbox(published)
+        runCurrent()
+        assertEquals(1, second.phone.sent("hello").size)
+    }
+
+    // Account
+
+    @Test
+    fun everyRequestButTwoNamesTheAccount() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("c")) }
+        app.phone.answers["messages"] = { thread(message("1", "hi")) }
+        listOf("pin", "react", "sendText", "image", "transcribe").forEach { app.phone.answers[it] = { "{}" } }
+        app.watch(app.repo.inbox(InboxFilter.Main))
+        app.watch(app.repo.thread("c"))
+        app.repo.pin("c", true)
+        app.repo.react("c", "1", "+", false)
+        app.repo.image("r", 100)
+        app.repo.transcribe("c", "1")
+        app.repo.sendText("c", "hey")
+        runCurrent()
+        val (without, with) = app.phone.requests.partition { it.method in setOf("hello", "subscribe") }
+        assertEquals("hello", app.phone.requests.first { it.method != "subscribe" }.method)
+        assertTrue(without.all { it.text("account") == null })
+        assertEquals(7, with.map { it.method }.toSet().size)
+        assertTrue(with.all { it.text("account") == "acc" })
+    }
+
+    @Test
+    fun signingOutOnThePhoneLeavesNothingOnTheWatch() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("c")) }
+        app.phone.answers["messages"] = { thread(message("1", "hush")) }
+        val (list, _) = app.watch(app.repo.inbox(InboxFilter.Main))
+        val (seen, _) = app.watch(app.repo.thread("c"))
+        runCurrent()
+        app.phone.phone = Phone.Unreachable
+        app.repo.sendText("c", "unsent")
+        app.repo.sendVoice("c", Recording(File(root, "rec.ogg").apply { writeText("recorded") }, 1_000, listOf(1)))
+        runCurrent()
+        assertTrue(listOf("hush", "unsent", "recorded").all { it in disk() })
+
+        app.phone.phone = Phone.Found("phone")
+        app.phone.answers["pin"] = { "!signed_out" }
+        app.phone.answers["hello"] = { "!signed_out" }
+        val hellos = app.phone.sent("hello").size
+        assertEquals(Outcome.Failed(Failure.SignedOut), app.repo.pin("c", true))
+        runCurrent()
+        assertEquals(Loaded<Inbox>(null, error = Failure.SignedOut), list.last())
+        assertEquals(Loaded<Thread>(null, error = Failure.SignedOut), seen.last())
+        listOf("hush", "unsent", "recorded", "secret").forEach { assertFalse(it, it in disk()) }
+        assertNull(app.store.account)
+        assertEquals(hellos + 1, app.phone.sent("hello").size)
+
+        // Opening the list while nobody is signed in says so, too.
+        val (unread, _) = app.watch(app.repo.inbox(InboxFilter.Unread))
+        runCurrent()
+        assertEquals(Loaded<Inbox>(null, error = Failure.SignedOut), unread.last())
+
+        app.phone.answers["hello"] = { """{"account":"new"}""" }
+        app.phone.answers["inbox"] = { inbox(chat("n"), account = "new") }
+        app.repo.onPhoneChanged()
+        runCurrent()
+        assertEquals("n" to null, list.last().value!!.chats.single().id to list.last().error)
+        assertEquals("new", app.phone.sent("inbox").last().text("account"))
+        assertEquals("new", app.store.account)
+    }
+
+    @Test
+    fun aPhoneThatKeepsRefusingIsNotAskedInACircle() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { "!signed_out" }
+        val (list, _) = app.watch(app.repo.inbox(InboxFilter.Main))
+        advanceTimeBy(10_000)
+        assertEquals(Loaded<Inbox>(null, error = Failure.SignedOut), list.last())
+        assertTrue(app.phone.requests.map { it.method }.toString(), app.phone.requests.size <= 8)
+
+        app.phone.answers["inbox"] = { inbox(chat("a")) }
+        app.repo.refreshInbox(InboxFilter.Main)
+        runCurrent()
+        assertEquals("a" to null, list.last().value!!.chats.single().id to list.last().error)
+    }
+
+    @Test
+    fun anotherAccountStartsEmpty() = runTest {
+        val first = App(this)
+        first.phone.answers["messages"] = { thread(message("1", "hush")) }
+        first.phone.answers["inbox"] = { inbox(chat("a")) }
+        first.repo.refreshInbox(InboxFilter.Main)
+        first.watch(first.repo.thread("c"))
+        runCurrent()
+        first.phone.phone = Phone.Unreachable
+        first.repo.sendText("c", "unsent")
+        runCurrent()
+        first.kill()
+
+        val second = App(this)
+        second.phone.answers["hello"] = { """{"account":"other"}""" }
+        second.phone.answers["inbox"] = FakePhone.after(5_000, inbox(chat("n"), account = "other"))
+        val (list, _) = second.watch(second.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        assertTrue(list.any { it.value?.chats?.firstOrNull()?.id == "a" })
+        assertEquals(Loaded<Inbox>(null), list.last())
+        listOf("secret", "hush", "unsent").forEach { assertFalse(it, it in disk()) }
+        // The answer to the old account's request is dropped, the next one counts.
+        advanceTimeBy(5_500)
+        assertNull(list.last().value)
+        advanceTimeBy(5_000)
+        assertEquals("n", list.last().value!!.chats.single().id)
+        assertTrue(second.phone.sent("sendText").isEmpty())
+    }
+
+    @Test
+    fun aPublishedListOfAnotherAccountReplacesEverything() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("a"), chat("b")) }
+        app.phone.answers["messages"] = { thread(message("1", "hush")) }
+        app.repo.refreshInbox(InboxFilter.Main)
+        val (_, viewer) = app.watch(app.repo.thread("c"))
+        runCurrent()
+        viewer.cancel()
+        advanceTimeBy(5_000)
+        app.phone.phone = Phone.Unreachable
+        app.repo.sendText("c", "unsent")
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("b"), chat("n"), at = start + 1, account = "other"))!!)
+        runCurrent()
+        assertEquals(listOf("b", "n"), app.store.inbox(InboxFilter.Main)!!.chats.map { it.id })
+        assertEquals("other", app.store.account)
+        assertTrue(app.store.outbox().isEmpty())
+        listOf("secret a", "hush", "unsent").forEach { assertFalse(it, it in disk()) }
+
+        // The same account again: rows further down the list stay.
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("z"), at = start + 2, account = "other"))!!)
+        assertEquals(listOf("z", "b", "n"), app.store.inbox(InboxFilter.Main)!!.chats.map { it.id })
+    }
+
+    @Test
+    fun aPublishedListWithoutAnOwnerIsNotTakenOver() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("a")) }
+        app.repo.refreshInbox(InboxFilter.Main)
+        runCurrent()
+        val hellos = app.phone.sent("hello").size
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("x"), at = start + 1, account = null))!!)
+        runCurrent()
+        assertEquals(listOf("a"), app.store.inbox(InboxFilter.Main)!!.chats.map { it.id })
+        assertEquals(hellos + 1, app.phone.sent("hello").size)
+    }
+
+    @Test
+    fun anAnswerOfAnotherAccountStartsEmptyToo() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("a")) }
+        app.phone.answers["messages"] = { thread(message("1", "hush")) }
+        val (list, _) = app.watch(app.repo.inbox(InboxFilter.Main))
+        app.watch(app.repo.thread("c"))
+        runCurrent()
+        app.phone.answers["hello"] = { """{"account":"other"}""" }
+        app.phone.answers["messages"] = { "!not_found" }
+        app.phone.answers["inbox"] = { inbox(chat("n"), account = "other") }
+        app.repo.refreshInbox(InboxFilter.Main)
+        runCurrent()
+        assertEquals(listOf("n"), list.last().value!!.chats.map { it.id })
+        assertEquals("other", app.phone.sent("inbox").last().text("account"))
+        assertTrue(app.phone.sent("inbox").size.toString(), app.phone.sent("inbox").size <= 4)
+        listOf("secret a", "hush").forEach { assertFalse(it, it in disk()) }
+    }
+
+    @Test
+    fun noNamesAtAGlanceSurvivesAFullListAndARestart() = runTest {
+        val first = App(this)
+        first.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 2, at = start + 1))!!)
+        runCurrent()
+        val redraws = first.redraws
+        first.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 2, at = start + 2, glance = false))!!)
+        runCurrent()
+        assertEquals(redraws + 1, first.redraws)
+        first.phone.answers["inbox"] = { inbox(chat("a"), chat("b"), unread = 2, at = start + 3, glance = false) }
+        val (list, _) = first.watch(first.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        assertEquals(2, list.last().value!!.chats.size)
+        assertEquals(redraws + 1, first.redraws)
+        first.kill()
+
+        App(this)
+        runCurrent()
+        assertFalse(WatchStore(root).inbox(InboxFilter.Main)!!.glance)
+    }
+
+    @Test
+    fun aSwitchedOffPhoneShowsNoContentUntilItIsSwitchedOnAgain() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("c")) }
+        app.phone.answers["messages"] = { thread(message("1", "hush")) }
+        val (list, _) = app.watch(app.repo.inbox(InboxFilter.Main))
+        val (seen, _) = app.watch(app.repo.thread("c"))
+        runCurrent()
+        val normal = app.phone.answers.toMap()
+        app.phone.answers["sendText"] = { "!disabled" }
+        app.phone.answers["inbox"] = { "!disabled" }
+        app.phone.answers["messages"] = { "!disabled" }
+        app.repo.sendText("c", "unsent")
+        runCurrent()
+        assertEquals(Loaded<Inbox>(null, error = Failure.Disabled), list.last())
+        assertEquals(Loaded<Thread>(null, error = Failure.Disabled), seen.last())
+        assertFalse("hush" in disk())
+        assertEquals("unsent", app.store.outbox().single().text)
+
+        // The empty list of a switched-off phone is not a question of the watch lock.
+        app.repo.onPublishedInbox(Frame.wrap("""{"hidden":true,"updatedAt":${start + 1}}""")!!)
+        runCurrent()
+        assertEquals(Failure.Disabled, list.last().error)
+
+        app.phone.answers.putAll(normal)
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("c"), at = start + 2))!!)
+        runCurrent()
+        assertEquals("c" to null, list.last().value!!.chats.single().id to list.last().error)
+        assertEquals("hush", seen.last().value!!.messages.first().text)
+        assertNull(seen.last().error)
+    }
+
     // Published inbox
 
     @Test
@@ -342,11 +625,13 @@ class DataLayerRepositoryTest {
         val app = App(this)
         app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 1, at = start + 1))!!)
         assertEquals(1, app.redraws)
+        runCurrent()
         app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 1, at = start + 2))!!)
         assertEquals(1, app.redraws)
         app.repo.onPublishedInbox(Frame.wrap(inbox(chat("b"), unread = 9, at = start))!!)
         assertEquals(1, app.store.inbox(InboxFilter.Main)!!.unread)
-        assertTrue(app.phone.requests.isEmpty())
+        // Only the first one, because the phone had never heard about the lock.
+        assertEquals(listOf("hello"), app.phone.requests.map { it.method })
     }
 
     // Sending
@@ -356,7 +641,11 @@ class DataLayerRepositoryTest {
         val app = App(this)
         var real = thread(message("1", "hi"))
         app.phone.answers["messages"] = { real }
-        app.phone.answers["sendText"] = { real = thread(message("1", "hi"), message("2", "hey", own = true)); """{"state":"sent"}""" }
+        app.phone.answers["sendText"] = { request ->
+            val sent = message("2", "hey", own = true, extra = ""","actionId":"${request.text("actionId")}"""")
+            real = thread(message("1", "hi"), sent)
+            """{"state":"sent"}"""
+        }
         val (seen, _) = app.watch(app.repo.thread("c"))
         runCurrent()
         seen.clear()
@@ -408,7 +697,7 @@ class DataLayerRepositoryTest {
         app.phone.answers["messages"] = { thread(message("1", "hi")) }
         val (seen, _) = app.watch(app.repo.thread("c"))
         app.repo.sendText("c", "hey")
-        advanceTimeBy(31_000)
+        advanceTimeBy(53_000)
         assertEquals("unconfirmed", seen.last().value!!.messages.last().status)
         advanceTimeBy(300_000)
         val request = app.phone.sent("sendText").single()
@@ -476,7 +765,7 @@ class DataLayerRepositoryTest {
         val pending = app.store.outbox().single()
         assertEquals(PendingSend.FAILED, pending.state)
         assertTrue(pending.waveform.size <= 100 && pending.waveform.max() <= 1024)
-        assertEquals(Outcome.Ok(File(pending.file!!)), app.repo.voiceFile("c", pending.localId))
+        assertEquals(Outcome.Ok(VoiceAudio.Stored(File(pending.file!!))), app.repo.voiceAudio("c", pending.localId))
 
         app.phone.takesFiles = true
         app.phone.answers["sendVoice"] = { request ->
@@ -490,6 +779,74 @@ class DataLayerRepositoryTest {
         app.phone.respond("send-" + pending.actionId, """{"state":"sent"}""")
         runCurrent()
         assertFalse(File(pending.file).exists())
+    }
+
+    @Test
+    fun anOwnMessageWithoutTheActionIdSettlesNothing() = runTest {
+        val app = App(this)
+        app.phone.answers["messages"] = { thread(message("1", "hi")) }
+        val (seen, _) = app.watch(app.repo.thread("c"))
+        runCurrent()
+        app.repo.sendText("c", "hey")
+        advanceTimeBy(53_000)
+        app.phone.answers["messages"] = { thread(message("1", "hi"), message("2", "hey", own = true, ts = start + 1_000)) }
+        app.event("""{"v":1,"type":"chat","chatId":"c"}""")
+        advanceTimeBy(200_000)
+        assertEquals(1, seen.last().shown().count { it.second == "unconfirmed" })
+        assertEquals("hey", app.store.outbox().single().text)
+    }
+
+    @Test
+    fun aMessageDeletedOnThePhoneIsDroppedWithItsRecording() = runTest {
+        val app = App(this)
+        app.phone.answers["messages"] = { thread(message("1", "hi")) }
+        app.phone.answers["sendVoice"] = { """{"state":"queued"}""" }
+        val (seen, _) = app.watch(app.repo.thread("c"))
+        runCurrent()
+        val recording = File(root, "rec.ogg").apply { writeText("voice") }
+        assertEquals(Outcome.Ok(Unit), app.repo.sendVoice("c", Recording(recording, 1_000, listOf(1))))
+        runCurrent()
+        val pending = app.store.outbox().single()
+        assertTrue(File(pending.file!!).exists())
+
+        // Gone from the phone without a word: not known, until the retry tells.
+        advanceTimeBy(70_000)
+        app.event("""{"v":1,"type":"chat","chatId":"c"}""")
+        runCurrent()
+        assertEquals(pending.localId to "unconfirmed", seen.last().shown().last())
+        app.phone.answers["sendVoice"] = { """{"state":"cancelled"}""" }
+        app.repo.retry("c", pending.localId)
+        runCurrent()
+        assertEquals(listOf("1"), seen.last().value!!.messages.map { it.id })
+        assertTrue(app.store.outbox().isEmpty())
+        assertFalse(File(pending.file).exists())
+    }
+
+    @Test
+    fun whatCannotBeStoredIsNotSent() = runTest {
+        val app = App(this)
+        app.phone.answers["messages"] = { thread(message("1", "hi")) }
+        val (seen, _) = app.watch(app.repo.thread("c"))
+        runCurrent()
+        // A file cannot replace a folder that is not empty.
+        File(root, "outbox.json/x").mkdirs()
+        val recording = File(root, "rec.ogg").apply { writeText("voice") }
+        assertEquals(Outcome.Failed(Failure.Internal), app.repo.sendText("c", "hey"))
+        assertEquals(Outcome.Failed(Failure.Internal), app.repo.sendVoice("c", Recording(recording, 1_000, listOf(1))))
+        runCurrent()
+        assertEquals("voice", recording.readText())
+        assertEquals(1, seen.last().value!!.messages.size)
+        assertTrue(app.phone.requests.none { it.method.startsWith("send") })
+        assertTrue(File(root, "voice").list().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun aScreenThatClosesDoesNotStopASend() = runTest {
+        val app = App(this)
+        app.phone.answers["sendText"] = { """{"state":"sent"}""" }
+        launch(start = CoroutineStart.UNDISPATCHED) { app.repo.sendText("c", "hey") }.cancel()
+        runCurrent()
+        assertEquals("hey", app.phone.sent("sendText").single().text("text"))
     }
 
     @Test
@@ -546,14 +903,52 @@ class DataLayerRepositoryTest {
                 if (fileFirst) kotlinx.coroutines.delay(500)
                 """{"mime":"audio/ogg"}"""
             }
-            val result = async { app.repo.voiceFile("c", message) }
+            val result = async { app.repo.voiceAudio("c", message) }
             val id = asked.await()
             if (!fileFirst) advanceTimeBy(700)
-            app.repo.mediaTarget(id)!!.apply { parentFile!!.mkdirs(); writeText("sound") }
-            app.repo.onMediaReceived(id, true)
-            assertEquals("sound", (result.await() as Outcome.Ok).value.readText())
+            app.receive(id, wire("sound"))
+            val audio = (result.await() as Outcome.Ok).value as VoiceAudio.Stored
+            assertEquals("sound", audio.file.readText())
         }
-        assertNull(app.repo.mediaTarget("unknown-request"))
+        assertNull(app.repo.mediaReader("unknown-request"))
+    }
+
+    @Test
+    fun soundOfADisappearingChatStaysInMemory() = runTest {
+        val app = App(this)
+        app.phone.answers["messages"] = { thread(message("1", "v"), chat = chat("e", ""","ephemeral":true""")) }
+        app.phone.answers["media"] = { """{"mime":"audio/ogg"}""" }
+        app.watch(app.repo.thread("e"))
+        runCurrent()
+        val result = async { app.repo.voiceAudio("e", "1") }
+        runCurrent()
+        app.receive(app.phone.sent("media").last().id, wire("sound"))
+        assertEquals("sound", String(((result.await() as Outcome.Ok).value as VoiceAudio.InMemory).bytes))
+        assertFalse("sound" in disk())
+
+        val huge = async { app.repo.voiceAudio("e", "1") }
+        runCurrent()
+        val header = ByteArrayOutputStream().also { DataOutputStream(it).writeLong(9L * 1024 * 1024) }.toByteArray()
+        app.receive(app.phone.sent("media").last().id, header)
+        assertEquals(Outcome.Failed(Failure.TooLarge), huge.await())
+    }
+
+    @Test
+    fun aFileThatArrivesAfterHidingIsNotKept() = runTest {
+        val app = App(this)
+        app.phone.answers["messages"] = { thread(message("1", "v")) }
+        app.watch(app.repo.thread("c"))
+        runCurrent()
+        val player = launch { app.repo.voiceAudio("c", "1") }
+        runCurrent()
+        val id = app.phone.sent("media").single().id
+        val read = app.repo.mediaReader(id)!!
+        player.cancel()
+        app.phone.answers["messages"] = { "!content_hidden" }
+        app.repo.onPublishedInbox(Frame.wrap("""{"hidden":true,"updatedAt":${start + 1}}""")!!)
+        runCurrent()
+        assertEquals(Outcome.Failed(Failure.ContentHidden), read(ByteArrayInputStream(wire("sound"))))
+        assertFalse("sound" in disk())
     }
 
     @Test

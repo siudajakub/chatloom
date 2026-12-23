@@ -8,6 +8,7 @@ import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/message_notification.dart'
     show personalAppLockConfigured;
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
 import 'package:chatloom/personal/wear/watch_requests.dart';
@@ -17,7 +18,6 @@ import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/platform_infos.dart';
 import 'package:chatloom/widgets/theme_builder.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
 import 'package:matrix/matrix.dart';
 
 /// ChatLoom on the watch (`wear/PROTOCOL.md`): answers its requests from the
@@ -93,6 +93,9 @@ class WatchBridge {
   /// A setting that decides what a watch may show or offers it changed.
   static void settingsChanged() => _instance?.rulesChanged();
 
+  /// Another account was opened in the app, or one signed in.
+  static void accountChanged() => _instance?.rulesChanged();
+
   @visibleForTesting
   static set debugInstance(WatchBridge? bridge) => _instance = bridge;
 
@@ -108,14 +111,14 @@ class WatchBridge {
     _clients = clients;
     _active = active;
     if (_announced) {
-      // A new app surface may own other clients.
-      _listen();
+      // A new app surface may show another account.
+      await rulesChanged();
       return;
     }
     _announced = true;
     try {
       // Requests wait on the native side until the chats can be read.
-      final client = _client;
+      final client = _session.client;
       if (client != null) {
         await _loaded(client).timeout(const Duration(seconds: 20));
       }
@@ -132,19 +135,14 @@ class WatchBridge {
     if (KnownWatches.any) _markInbox();
   }
 
-  /// The account a request is about: the one open in the app, otherwise the
-  /// first signed-in one.
-  Client? get _client {
+  WatchSession get _session {
+    Client? active;
     try {
-      final active = _active();
-      if (active != null && active.isLogged()) return active;
+      active = _active();
     } catch (_) {
       // The app surface has no account yet.
     }
-    for (final client in _clients()) {
-      if (client.isLogged()) return client;
-    }
-    return null;
+    return WatchSession.of(_clients(), active);
   }
 
   /// By [PersonalClient], which a new sign-in replaces.
@@ -169,16 +167,13 @@ class WatchBridge {
     }
   }
 
-  Future<PersonalClient> _account(WatchBudget budget) async {
-    final client = _client;
-    if (client == null) throw WatchError.notReady;
+  /// The chats and private data of [client], read from the phone's store.
+  Future<PersonalClient> _opened(Client client, WatchBudget budget) async {
     try {
       await budget.wait(_loaded(client), atMost: const Duration(seconds: 15));
     } catch (_) {
       throw WatchError.notReady;
     }
-    // Signed out while loading.
-    if (!client.isLogged()) throw WatchError.notReady;
     return _phone.personalOf(client);
   }
 
@@ -229,6 +224,9 @@ class WatchBridge {
     return response;
   }
 
+  /// Every answer follows a last look at the rules, and from there on nothing
+  /// waits: an app lock set, the feature switched off or an account left while
+  /// the request ran decides about its answer too, also about a failure.
   Future<Map<String, Object?>> _answer(
     String nodeId,
     WatchRequest request,
@@ -236,52 +234,112 @@ class WatchBridge {
   ) async {
     if (nodeId.isEmpty) throw WatchError.badRequest;
     if (!WatchSettings.enabled) throw WatchError.disabled;
+    // From here on something may be published under this name.
+    await WatchAccount.prepare();
     if (await KnownWatches.remember(nodeId, secure: request.secure)) {
       // What may be published can have changed.
       unawaited(rulesChanged());
     }
     _listen();
-    final hidden = !request.secure && await _locked();
-    switch (request.method) {
-      case WatchMethod.hello:
-        return _hello(await _account(budget), hidden: hidden);
-      case WatchMethod.inbox when hidden:
-        return _hiddenInbox(WatchChats(await _account(budget)).unread);
-      case _ when hidden:
-        throw WatchError.contentHidden;
+    final method = request.method;
+    final session = _session;
+    final client = session.client;
+    if (client == null) {
+      throw session.signedOut ? WatchError.signedOut : WatchError.notReady;
+    }
+    // Chats, unsent messages and answers belong to the account the watch got
+    // them from. Under another one nothing is done.
+    if (method != WatchMethod.hello &&
+        method != WatchMethod.subscribe &&
+        (request.params.account == null ||
+            request.params.account != WatchAccount.of(client))) {
+      throw WatchError.signedOut;
+    }
+    final guard = _Guard(this, client, nodeId, secure: request.secure);
+    if (method != WatchMethod.hello && method != WatchMethod.inbox) {
+      // Before any work: a refused request leaves no trace.
+      await guard.allow();
+    }
+    final personal = await _opened(client, budget);
+    guard.current();
+    switch (method) {
+      case WatchMethod.hello || WatchMethod.inbox:
+        try {
+          return await _overview(personal, nodeId, request, budget, guard);
+        } finally {
+          guard.current();
+        }
       case WatchMethod.subscribe:
-        return _subscribe(nodeId, request, budget);
+        try {
+          return _subscribe(nodeId, request, personal);
+        } finally {
+          await guard.allow();
+        }
       default:
-        return _requests.answer(
-          await _account(budget),
-          nodeId,
-          request,
-          budget,
-        );
+        try {
+          return await _requests.answer(
+            personal,
+            nodeId,
+            request,
+            budget,
+            guard,
+          );
+        } finally {
+          await guard.allow();
+        }
     }
   }
 
-  /// Fails closed: an unreadable lock counts as set.
-  static Future<bool> _locked() async {
-    try {
-      return await personalAppLockConfigured();
-    } catch (_) {
-      return true;
+  /// `hello` and `inbox`, which also have an answer without content.
+  Future<Map<String, Object?>> _overview(
+    PersonalClient personal,
+    String nodeId,
+    WatchRequest request,
+    WatchBudget budget,
+    _Guard guard,
+  ) async {
+    final hello = request.method == WatchMethod.hello;
+    if (!await guard.hides()) {
+      final result = hello
+          ? await _hello(personal, hidden: false)
+          : await _requests.answer(personal, nodeId, request, budget, guard);
+      if (!await guard.hides()) return result;
+    }
+    return hello
+        ? await _hello(personal, hidden: true)
+        : _hiddenInbox(
+            WatchAccount.of(personal.client),
+            WatchChats(personal).unread,
+          );
+  }
+
+  /// Whether an app lock is set now. Fails closed: an unreadable one counts
+  /// as set. One that was set while it was read does too.
+  Future<bool> _locked() async {
+    while (true) {
+      final generation = _generation;
+      try {
+        if (await personalAppLockConfigured()) return true;
+      } catch (_) {
+        return true;
+      }
+      if (generation == _generation) return false;
     }
   }
 
-  static Map<String, Object?> _hiddenInbox(int unread) => {
-    'hidden': true,
-    'unread': unread,
-    'updatedAt': DateTime.now().millisecondsSinceEpoch,
+  static Map<String, Object?> _hiddenInbox(String? account, int unread) => {
+    ...WatchRequests.inboxHead(account: account, hidden: true, unread: unread),
     'chats': const <Object>[],
     'hasMore': false,
   };
 
-  static Map<String, Object?> _hello(
+  static Future<Map<String, Object?>> _hello(
     PersonalClient personal, {
     required bool hidden,
-  }) {
+  }) async {
+    final account = WatchAccount.of(personal.client);
+    if (account == null) throw WatchError.notReady;
+    await WatchAccount.rememberGreeted(account);
     final store = AppSettings.store;
     // The watch is always dark, whatever theme the phone uses.
     final palette = NotionPalette.resolve(
@@ -294,6 +352,7 @@ class WatchBridge {
     );
     return {
       'protocol': watchProtocolVersion,
+      'account': account,
       'accent': ThemeBuilder.formatCustomAccent(palette.accent),
       'bubbleTop': ThemeBuilder.formatCustomAccent(
         gradient?.first ?? palette.bubble,
@@ -319,13 +378,12 @@ class WatchBridge {
   final _subscribed = <(String, String?), DateTime>{};
   Stopwatch? _sinceCatchUp;
 
-  Future<Map<String, Object?>> _subscribe(
+  Map<String, Object?> _subscribe(
     String nodeId,
     WatchRequest request,
-    WatchBudget budget,
-  ) async {
+    PersonalClient personal,
+  ) {
     final chatId = request.params.optionalText('chatId');
-    final personal = await _account(budget);
     // An unknown chat has nothing to report.
     if (chatId != null) WatchChats(personal).resolve(chatId);
     final now = DateTime.now();
@@ -357,9 +415,21 @@ class WatchBridge {
 
   /// Follows the account's changes, from the first request of a watch on.
   void _listen() {
-    final client = WatchSettings.enabled && KnownWatches.any ? _client : null;
+    final wanted = WatchSettings.enabled && KnownWatches.any;
+    final session = _session;
+    final client = wanted ? session.client : null;
     if (identical(client, _listeningTo)) return;
+    // Between two accounts, or right before a sign-out is reported: that
+    // report must still arrive here.
+    if (wanted && client == null && !session.signedOut) return;
+    final replaced = _listeningTo != null;
     _stopListening();
+    if (replaced) {
+      // They showed the chats of the account before.
+      _subscribed.clear();
+      _requests.closeHistories();
+      _markInbox();
+    }
     if (client == null) return;
     _listeningTo = client;
     _listeners.addAll([
@@ -444,7 +514,7 @@ class WatchBridge {
     _changedChats.clear();
     final now = DateTime.now();
     _subscribed.removeWhere((_, until) => until.isBefore(now));
-    final client = _client;
+    final client = _session.client;
     if (_subscribed.isEmpty || client == null || !WatchSettings.enabled) return;
     try {
       final chats = WatchChats(_phone.personalOf(client));
@@ -457,18 +527,32 @@ class WatchBridge {
         }
       }
       for (final MapEntry(key: chatId, value: nodeIds) in receivers.entries) {
+        final allowed = await _allowed(nodeIds);
+        if (!WatchSettings.enabled || !identical(_session.client, client)) {
+          return;
+        }
+        if (allowed.isEmpty) continue;
         await _transport.event(
           jsonEncode({
             'v': watchProtocolVersion,
             'type': chatId == null ? 'inbox' : 'chat',
             'chatId': ?chatId,
           }),
-          nodeIds,
+          allowed,
         );
       }
     } catch (_) {
       // The watch also refreshes when it is opened or subscribes again.
     }
+  }
+
+  /// Those of [nodeIds] that may get content now.
+  Future<List<String>> _allowed(Set<String> nodeIds) async {
+    final locked = !nodeIds.every(KnownWatches.isSecure) && await _locked();
+    return [
+      for (final id in nodeIds)
+        if (!locked || KnownWatches.isSecure(id)) id,
+    ];
   }
 
   static bool _concerns(WatchChats chats, String chatId, Set<String> rooms) {
@@ -511,8 +595,10 @@ class WatchBridge {
   Future<void>? _publishing;
   bool _again = false;
 
-  /// The content last published, without its time.
-  String? _published;
+  /// The content last published, without its time, and whose it is. The
+  /// content names the account too: a sign-out or another account is always
+  /// a change, also when nothing else could be seen before.
+  ({String? account, String content})? _published;
   ({List<WatchNode> nodes, Stopwatch age})? _nodes;
 
   /// Brings the published inbox up to date now.
@@ -543,32 +629,56 @@ class WatchBridge {
 
   Future<void> _publish() async {
     final generation = _generation;
-    final client = _client;
+    final enabled = WatchSettings.enabled;
+    final session = _session;
+    final client = session.client;
+    final account = session.account;
     final Map<String, Object?> inbox;
-    if (!WatchSettings.enabled || client == null) {
-      inbox = _hiddenInbox(0);
+    if (!enabled || session.signedOut) {
+      inbox = _hiddenInbox(account, 0);
     } else {
       final nodes = await _connected();
-      final hidden =
-          // Names and text are off in notifications, and the published inbox
-          // is on the watch face just like them.
-          !AppSettings.personalNotificationPreviews.value ||
-          (await _locked() &&
-              (nodes == null || !KnownWatches.allSecure(nodes)));
-      // The app was removed from the watch: nobody reads it.
-      if (!hidden && nodes != null && nodes.isEmpty) return;
-      inbox = await _snapshot(client, hidden: hidden);
+      var hidden = await _hides(nodes);
+      if (client == null) {
+        // Still opening: what is published stays, unless it must go.
+        if (!hidden) return;
+        inbox = _hiddenInbox(account, 0);
+      } else {
+        if (!hidden && nodes != null && nodes.isEmpty) {
+          // The app was removed from the watch, nobody reads it. Only the
+          // chats of an account that was left may not stay there.
+          final last = _published?.account ?? WatchAccount.greeted;
+          if (last.isEmpty || last == account) return;
+          hidden = true;
+        }
+        inbox = await _snapshot(client, hidden: hidden);
+        if (!hidden && await _hides(nodes)) {
+          _again = true;
+          return;
+        }
+      }
     }
-    final content = jsonEncode({...inbox}..remove('updatedAt'));
-    if (content == _published && generation == _generation) return;
-    // The lock was set meanwhile: decide again.
-    if (generation != _generation) {
+    // The lock was set, the feature switched off or the account changed
+    // meanwhile: decide again.
+    if (generation != _generation ||
+        enabled != WatchSettings.enabled ||
+        !identical(client, _session.client)) {
       _again = true;
       return;
     }
+    final publish = (
+      account: account,
+      content: jsonEncode({...inbox}..remove('updatedAt')),
+    );
+    if (publish == _published) return;
     await _transport.publishInbox(jsonEncode(inbox));
-    _published = content;
+    _published = publish;
   }
+
+  /// Whether the published inbox, which every watch of this phone gets, must
+  /// not have names and text now.
+  Future<bool> _hides(List<String>? nodes) async =>
+      await _locked() && (nodes == null || !KnownWatches.allSecure(nodes));
 
   Future<Map<String, Object?>> _snapshot(
     Client client, {
@@ -578,11 +688,13 @@ class WatchBridge {
       await _loaded(client).timeout(const Duration(seconds: 15));
     } catch (_) {
       // Hiding must not wait for a store that cannot be read.
-      if (hidden) return _hiddenInbox(0);
+      if (hidden) return _hiddenInbox(WatchAccount.of(client), 0);
       rethrow;
     }
     final personal = _phone.personalOf(client);
-    if (hidden) return _hiddenInbox(WatchChats(personal).unread);
+    if (hidden) {
+      return _hiddenInbox(WatchAccount.of(client), WatchChats(personal).unread);
+    }
     return _requests.inbox(
       personal,
       filter: 'main',
@@ -612,8 +724,7 @@ class WatchBridge {
   Future<void> rulesChanged() async {
     _generation++;
     _nodes = null;
-    final client = _client;
-    if (client == null || !WatchSettings.enabled) {
+    if (_session.signedOut || !WatchSettings.enabled) {
       _subscribed.clear();
       _requests.closeHistories();
       _stopListening();
@@ -631,5 +742,46 @@ class WatchBridge {
     _stopListening();
     _subscribed.clear();
     _requests.closeHistories();
+  }
+}
+
+/// The rules as they are now, for a request that is already running.
+class _Guard implements WatchGuard {
+  _Guard(this._bridge, this._client, this._nodeId, {required bool secure})
+    : _userId = _client.userID,
+      _claimed = secure;
+
+  final WatchBridge _bridge;
+  final Client _client;
+  final String _nodeId;
+  final String? _userId;
+  final bool _claimed;
+
+  @override
+  void current() {
+    if (!WatchSettings.enabled) throw WatchError.disabled;
+    final session = _bridge._session;
+    final client = session.client;
+    if (identical(client, _client) && client?.userID == _userId) return;
+    // The same account under a new client (a restarted app surface) or one
+    // still opening: the watch keeps what it has and asks again.
+    throw session.signedOut || (client != null && client.userID != _userId)
+        ? WatchError.signedOut
+        : WatchError.notReady;
+  }
+
+  /// Whether names and text must stay on the phone. A later request may have
+  /// told that the watch lost its screen lock.
+  Future<bool> hides() async {
+    current();
+    final secure = _claimed && KnownWatches.isSecure(_nodeId);
+    final hides = !secure && await _bridge._locked();
+    current();
+    return hides;
+  }
+
+  @override
+  Future<void> allow() async {
+    if (await hides()) throw WatchError.contentHidden;
   }
 }

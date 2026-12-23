@@ -14,6 +14,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
 import pl.personal.chatloom.wear.WearApp
+import pl.personal.chatloom.wear.data.VoiceAudio
 import pl.personal.chatloom.wear.demo.DemoScreen
 import pl.personal.chatloom.wear.demo.FakeWatchRepository
 import pl.personal.chatloom.wear.ui.voice.PlayerEngine
@@ -50,10 +51,11 @@ class FakePlayer : PlayerEngine {
     var output = true
     var position = 0L
     override fun hasOutput() = output
-    override suspend fun prepare(file: File, onEnd: () -> Unit, onInterrupted: () -> Unit) = 14_000L
+    override suspend fun prepare(audio: VoiceAudio, onEnd: () -> Unit, onInterrupted: () -> Unit) = 14_000L
     override fun start() = true
     override fun pause() = Unit
-    override fun release() = Unit
+    var released = 0
+    override fun release() { released++ }
     override val positionMs get() = position
 }
 

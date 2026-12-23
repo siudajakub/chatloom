@@ -72,6 +72,81 @@ class WearBridgeLogicTest {
         assertNull(WearFrame.unwrap(ByteArray(WearFrame.MAX_BYTES + 1)))
     }
 
+    // Files for the watch
+
+    @Test
+    fun noFileLeavesAfterAnError() {
+        val media = WearMediaRequests()
+        assertFalse(media.claim("n", "r1"))
+        media.asked("n", "r1")
+        media.answered("n", "r1", ok = false)
+        assertFalse(media.claim("n", "r1"))
+        assertFalse(media.mayLeave("n", "r1"))
+
+        // Claimed, but still waiting for a thread or for its channel.
+        media.asked("n", "r2")
+        assertTrue(media.claim("n", "r2"))
+        media.answered("n", "r2", ok = false)
+        assertFalse(media.mayLeave("n", "r2"))
+        assertFalse(media.started("n", "r2") { })
+
+        // Already on its way.
+        var closed = 0
+        media.asked("n", "r3")
+        assertTrue(media.claim("n", "r3"))
+        assertTrue(media.started("n", "r3") { closed++ })
+        media.answered("n", "r3", ok = false)
+        assertEquals(1, closed)
+
+        // Written, but the answer has not been given yet.
+        media.asked("n", "r4")
+        assertTrue(media.claim("n", "r4"))
+        assertTrue(media.started("n", "r4") { closed++ })
+        media.ended("n", "r4")
+        media.answered("n", "r4", ok = false)
+        assertEquals(2, closed)
+    }
+
+    @Test
+    fun aGoodAnswerLetsAStartedFileFinishButNoOtherOneStart() {
+        val media = WearMediaRequests()
+        var closed = 0
+        media.asked("n", "r1")
+        assertFalse(media.claim("other", "r1"))
+        assertTrue(media.claim("n", "r1"))
+        assertFalse(media.claim("n", "r1"))
+        media.answered("n", "r1", ok = true)
+        assertTrue(media.mayLeave("n", "r1"))
+        assertTrue(media.started("n", "r1") { closed++ })
+        media.refuseAll()
+        assertEquals(1, closed)
+        assertFalse(media.mayLeave("n", "r1"))
+
+        media.asked("n", "r2")
+        media.answered("n", "r2", ok = true)
+        assertFalse(media.claim("n", "r2"))
+        media.asked("n", "r3")
+        assertTrue(media.claim("n", "r3"))
+        media.answered("n", "r3", ok = true)
+        media.ended("n", "r3")
+        assertFalse(media.mayLeave("n", "r3"))
+
+        // The usual order: the file is through before the answer, and the watch closes the channel.
+        media.asked("n", "r4")
+        assertTrue(media.claim("n", "r4"))
+        assertTrue(media.started("n", "r4") { closed++ })
+        media.ended("n", "r4")
+        media.answered("n", "r4", ok = true)
+        assertFalse(media.mayLeave("n", "r4"))
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun onlyAClearYesIsOk() {
+        assertTrue(WearRequest.isOk("""{"v":1,"id":"a","ok":true,"result":{}}"""))
+        for (bad in listOf(WearRequest.error("a", "disabled"), "", "[]", "{}")) assertFalse(bad, WearRequest.isOk(bad))
+    }
+
     // Voice files
 
     private fun arrive(inbox: WearVoiceInbox, text: String) = inbox.target(action).apply { parentFile!!.mkdirs(); writeText(text) }

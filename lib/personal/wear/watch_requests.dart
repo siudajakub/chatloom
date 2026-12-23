@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/pages/chat/conversation_message_actions.dart';
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/deleted_messages.dart';
@@ -24,6 +25,7 @@ import 'package:chatloom/personal/push_rule_mirror.dart';
 import 'package:chatloom/personal/read_targets.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
 import 'package:chatloom/personal/text_split.dart';
+import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_actions.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
 import 'package:chatloom/personal/wear/watch_history.dart';
@@ -54,8 +56,21 @@ class WatchPhone {
       SeenChatNotifications.seenOnWatch(rooms);
 }
 
+/// The rules a request started under, asked again while it runs: right
+/// before something is sent, and before names, text or a file leave the phone.
+abstract interface class WatchGuard {
+  /// Throws `disabled` when the feature was switched off meanwhile, and
+  /// `signed_out` when the request's account is no longer the current one.
+  void current();
+
+  /// [current], and `content_hidden` when an app lock now hides content from
+  /// this watch. Once it completes nothing has changed until the next wait.
+  Future<void> allow();
+}
+
 /// Answers the content and action methods of `wear/PROTOCOL.md` for one
-/// signed-in account. Privacy (`content_hidden`) is decided before.
+/// signed-in account. Whether a request may be answered at all, and the last
+/// look at the rules before its answer leaves, is up to the caller.
 class WatchRequests {
   WatchRequests({required this.transport, this.phone = const WatchPhone()});
 
@@ -71,8 +86,9 @@ class WatchRequests {
     String nodeId,
     WatchRequest request,
     WatchBudget budget,
+    WatchGuard guard,
   ) {
-    final call = _Call(personal, nodeId, request, budget);
+    final call = _Call(personal, nodeId, request, budget, guard);
     return switch (request.method) {
       WatchMethod.inbox => _inbox(call),
       WatchMethod.messages => _messages(call),
@@ -108,6 +124,21 @@ class WatchRequests {
     );
   }
 
+  /// What every inbox says about itself, with or without its chats.
+  static Map<String, Object?> inboxHead({
+    required String? account,
+    required bool hidden,
+    required int unread,
+  }) => {
+    'account': ?account,
+    'hidden': hidden,
+    // The tile is as public as a notification: without names and text there,
+    // it shows a number only.
+    if (!AppSettings.personalNotificationPreviews.value) 'glance': false,
+    'unread': unread,
+    'updatedAt': DateTime.now().millisecondsSinceEpoch,
+  };
+
   /// One page of the phone's inbox. [onDisk] is the published snapshot.
   Future<Map<String, Object?>> inbox(
     PersonalClient personal, {
@@ -127,9 +158,11 @@ class WatchRequests {
     // The inbox may have changed while the states were read.
     chats = WatchChats(personal);
     return {
-      'hidden': false,
-      'unread': chats.unread,
-      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+      ...inboxHead(
+        account: WatchAccount.of(personal.client),
+        hidden: false,
+        unread: chats.unread,
+      ),
       'chats': [for (final room in page) await chats.row(room, onDisk: onDisk)],
       'hasMore': rooms.length > offset + page.length,
     };
@@ -295,7 +328,9 @@ class WatchRequests {
   /// Checks everything the composer checks before a message leaves: the
   /// route, the permission, what the bridge takes, and that nobody in an
   /// encrypted chat needs a trust review. The room is fixed for [actionId]
-  /// before the first attempt.
+  /// before the first attempt. It ends with a last look at the rules, so the
+  /// caller sends, from the client the request is about, without waiting for
+  /// anything else.
   Future<({Room room, Event? reply, String? thread})> _target(
     _Call call,
     String actionId,
@@ -334,6 +369,7 @@ class WatchRequests {
     if (bound == null) {
       await actions.bindRoom(actionId, call.request.method, room.id);
     }
+    await call.guard.allow();
     // Networks that only answer in threads (Slack), like the phone's Reply.
     if (reply != null && ConversationMessageActions.threadOnlyReplies(room)) {
       final root = reply.relationshipType == RelationshipTypes.thread
@@ -344,7 +380,18 @@ class WatchRequests {
     return (room: room, reply: reply, thread: null);
   }
 
-  static bool _sent(Map<String, Object?> result) => result['state'] == 'sent';
+  static bool _final(Map<String, Object?> result) =>
+      const {'sent', 'cancelled'}.contains(result['state']);
+
+  static String _textState(ImmediateSendResult result) =>
+      switch (result.state) {
+        ImmediateSendState.accepted => 'sent',
+        ImmediateSendState.unknown => 'unconfirmed',
+        ImmediateSendState.failed =>
+          result.errorCode == ImmediateOutbox.discardedCode
+              ? 'cancelled'
+              : 'failed',
+      };
 
   /// Time kept to write the answer after a send.
   static const _answerReserve = Duration(seconds: 2);
@@ -354,17 +401,27 @@ class WatchRequests {
     final text = call.params.text('text', max: watchMaxRequestChars);
     if (text.trim().isEmpty) throw WatchError.badRequest;
     if (text.length > _maxTextChars) throw WatchError.tooLarge;
-    return WatchActions.of(call.personal).run(
+    final actions = WatchActions.of(call.personal);
+    final action = WatchActions.textAction(actionId);
+    String? eventId;
+    return actions.run(
       actionId,
       call.request.method,
-      isFinal: _sent,
+      isFinal: _final,
+      eventId: () => eventId,
       () async {
+        // Sent, or deleted on the phone: true whatever the chat allows now.
+        final ended = await call.personal.endedImmediateAction(action);
+        if (ended != null) {
+          eventId = ended.eventId;
+          return {'state': _textState(ended)};
+        }
         final target = await _target(call, actionId);
         final limit = maxTextLengthOf(target.room);
         if (limit != null && text.length > limit) throw WatchError.tooLarge;
         var stored = false;
         final sending = call.personal.sendImmediateAction(
-          'wear-$actionId',
+          action,
           target.room,
           text,
           replyTo: target.reply,
@@ -381,15 +438,19 @@ class WatchRequests {
           // Still on its way: the outbox has it and goes on by itself.
           sending.ignore();
           if (!stored) rethrow;
+          actions.follow(
+            actionId,
+            call.request.method,
+            sending.then(
+              (end) => end.state == ImmediateSendState.accepted
+                  ? (state: 'sent', eventId: end.eventId)
+                  : null,
+            ),
+          );
           return {'state': 'queued'};
         }
-        return {
-          'state': switch (result.state) {
-            ImmediateSendState.accepted => 'sent',
-            ImmediateSendState.unknown => 'unconfirmed',
-            ImmediateSendState.failed => 'failed',
-          },
-        };
+        eventId = result.eventId;
+        return {'state': _textState(result)};
       },
     );
   }
@@ -409,19 +470,26 @@ class WatchRequests {
     ];
     // Absent when a repeat only asks how an earlier attempt ended.
     final recording = path == null ? null : await _recording(path);
-    final result = await WatchActions.of(call.personal).run(
+    final method = call.request.method;
+    final actions = WatchActions.of(call.personal);
+    final transactionId = WatchActions.voiceTransaction(actionId);
+    String? eventId;
+    final result = await actions.run(
       actionId,
-      call.request.method,
-      isFinal: _sent,
+      method,
+      isFinal: _final,
+      eventId: () => eventId,
       () async {
+        final earlier = await _earlierVoice(call, actionId);
+        if (earlier.state case final state?) {
+          eventId = earlier.eventId;
+          return {'state': state};
+        }
         final target = await _target(call, actionId);
-        final transactionId = 'wear-voice-$actionId';
-        final OutgoingMediaTicket ticket;
-        final earlier = await _earlierVoice(target.room, transactionId);
-        if (earlier.sent) return {'state': 'sent'};
-        if (earlier.ticket case final running?) {
-          ticket = running;
-        } else {
+        var ticket = earlier.bubble == null
+            ? null
+            : await _resume(earlier.bubble!);
+        if (ticket == null) {
           if (WatchChats.voiceFormat(target.room) == 'none') {
             throw WatchError.unsupported;
           }
@@ -439,6 +507,7 @@ class WatchRequests {
             bytes,
             fileName: p.basename(recording.path),
           );
+          await call.guard.allow();
           ticket = await sendVoiceMessage(
             target.room,
             bytes,
@@ -451,13 +520,29 @@ class WatchRequests {
             threadRootEventId: target.thread,
           );
         }
+        final accepted = ticket.accepted;
         try {
-          await call.budget.wait(
-            ticket.accepted,
+          await actions.markStarted(actionId, method);
+        } catch (_) {
+          // It is on its way already; its bubble still tells a repeat.
+        }
+        try {
+          eventId = await call.budget.wait(
+            accepted,
             atMost: call.budget.remaining - _answerReserve,
           );
           return {'state': 'sent'};
         } on WatchError {
+          actions.follow(
+            actionId,
+            method,
+            accepted.then<({String state, String? eventId})?>(
+              (id) => (state: 'sent', eventId: id),
+              onError: (Object error) => OutgoingMedia.isDiscard(error)
+                  ? (state: 'cancelled', eventId: null)
+                  : null,
+            ),
+          );
           return {'state': 'queued'};
         } catch (error) {
           return {
@@ -467,8 +552,8 @@ class WatchRequests {
       },
     );
     if (recording != null &&
-        const {'sent', 'queued'}.contains(result['state'])) {
-      // The encrypted cache holds the audio now.
+        const {'sent', 'queued', 'cancelled'}.contains(result['state'])) {
+      // The encrypted cache holds the audio now, or nobody needs it.
       try {
         await recording.delete();
       } catch (_) {}
@@ -505,39 +590,52 @@ class WatchRequests {
     }
   }
 
-  /// What an earlier attempt with [transactionId] left: the sent message, or
-  /// its bubble, which is sent again with the same transaction id.
-  Future<({bool sent, OutgoingMediaTicket? ticket})> _earlierVoice(
-    Room room,
-    String transactionId,
-  ) async {
+  /// What an earlier attempt of [actionId] left: how it ended, or its
+  /// [bubble], which is sent again with the same transaction id. Both null:
+  /// it never started.
+  static Future<({String? state, String? eventId, Event? bubble})>
+  _earlierVoice(_Call call, String actionId) async {
+    const none = (state: null, eventId: null, bubble: null);
+    final actions = WatchActions.of(call.personal);
+    final roomId = await actions.roomOf(actionId);
+    final room = roomId == null ? null : call.client.getRoomById(roomId);
+    if (room == null) return none;
+    final transactionId = WatchActions.voiceTransaction(actionId);
     final echo = await OutgoingEcho.stored(room, transactionId);
     if (echo != null && !echo.status.isSent) {
-      try {
-        return (sent: false, ticket: await OutgoingMedia.retry(echo));
-      } on OutgoingMediaUnavailable {
-        // Its audio is gone; the recording that came with this request
-        // replaces it under the same transaction id.
-        return (sent: false, ticket: null);
-      }
+      return (state: null, eventId: null, bubble: echo);
     }
-    return (
-      sent: echo != null || await _hasSent(room, transactionId),
-      ticket: null,
-    );
+    final sent = echo ?? await _sentAs(room, transactionId);
+    if (sent != null) {
+      return (state: 'sent', eventId: sent.eventId, bubble: null);
+    }
+    // Its bubble was there and is gone: deleted on the phone.
+    return await actions.hasStarted(actionId)
+        ? (state: 'cancelled', eventId: null, bubble: null)
+        : none;
   }
 
-  /// Whether a recent message of [room] came from [transactionId]: an
-  /// accepted echo is stored under its server id.
-  static Future<bool> _hasSent(Room room, String transactionId) async {
+  /// Sends the unsent [bubble] again. Null when its audio is gone; the
+  /// recording that came with the request then replaces it under the same
+  /// transaction id.
+  static Future<OutgoingMediaTicket?> _resume(Event bubble) async {
     try {
-      final recent = await room.client.database.getEventList(room, limit: 50);
-      return recent.any(
-        (event) => event.transactionId == transactionId && event.status.isSent,
-      );
-    } catch (_) {
-      return false;
+      return await OutgoingMedia.retry(bubble);
+    } on OutgoingMediaUnavailable {
+      return null;
     }
+  }
+
+  /// The recent message of [room] that came from [transactionId]: an
+  /// accepted echo is stored under its server id.
+  static Future<Event?> _sentAs(Room room, String transactionId) async {
+    final recent = await room.client.database.getEventList(room, limit: 200);
+    return recent
+        .where(
+          (event) =>
+              event.transactionId == transactionId && event.status.isSent,
+        )
+        .firstOrNull;
   }
 
   static Future<String> _voiceFailure(
@@ -545,23 +643,24 @@ class WatchRequests {
     String transactionId,
     Object error,
   ) async {
+    if (OutgoingMedia.isDiscard(error)) return 'cancelled';
     if (error is PersonalCapabilityUnavailable) return 'failed';
     if (error is MatrixException && error.errcode == 'M_FORBIDDEN') {
       return 'failed';
     }
-    Event? echo;
     try {
-      echo = await OutgoingEcho.stored(room, transactionId);
+      final echo = await OutgoingEcho.stored(room, transactionId);
+      if (echo == null) {
+        final sent = await _sentAs(room, transactionId);
+        return sent == null ? 'unconfirmed' : 'sent';
+      }
+      // Without an uploaded file no message can have left the phone. After
+      // the upload the answer to the message itself may be what got lost.
+      final uploaded = echo.attachmentMxcUrl?.isScheme('mxc') ?? false;
+      return uploaded ? 'unconfirmed' : 'failed';
     } catch (_) {
       return 'unconfirmed';
     }
-    if (echo == null) {
-      return await _hasSent(room, transactionId) ? 'sent' : 'unconfirmed';
-    }
-    // Without an uploaded file no message can have left the phone. After
-    // the upload the answer to the message itself may be what got lost.
-    final uploaded = echo.attachmentMxcUrl?.isScheme('mxc') ?? false;
-    return uploaded ? 'unconfirmed' : 'failed';
   }
 
   // ---- Message actions ----
@@ -584,6 +683,7 @@ class WatchRequests {
         if (timeline == null || isDeletedForDisplay(found.event)) {
           throw WatchError.notAllowed;
         }
+        await call.guard.allow();
         return call.budget.wait(
           ConversationMessageActions.performReaction(
             found.event,
@@ -591,7 +691,7 @@ class WatchRequests {
             emoji,
             remove: remove,
             strict: chat.merged,
-            canAct: () => call.client.isLogged(),
+            canAct: () => call.stands,
             txid: 'wear-react-$actionId',
           ),
         );
@@ -655,6 +755,7 @@ class WatchRequests {
               .containsAll(chosen)) {
         throw WatchError.badRequest;
       }
+      await call.guard.allow();
       final String? id;
       try {
         id = await call.budget.wait(
@@ -693,6 +794,7 @@ class WatchRequests {
     }
     if (!messages.canTranscribe(event)) throw WatchError.notAllowed;
     if (!call.personal.ready) throw WatchError.notReady;
+    await call.guard.allow();
     try {
       await call.budget.wait(
         call.personal.transcribe(
@@ -742,6 +844,7 @@ class WatchRequests {
         seen.putIfAbsent(event.room.id, () => event);
       }
     }
+    call.guard.current();
     final automatic = PersonalPrivacy.policy.allowAutomaticRead;
     for (final event in seen.values) {
       final room = event.room;
@@ -890,6 +993,7 @@ class WatchRequests {
     } finally {
       done.complete();
     }
+    await call.guard.allow();
     if (small.isEmpty) throw WatchError.unsupported;
     if (small.length > _maxImageBytes) throw WatchError.tooLarge;
     return {'data': base64Encode(small)};
@@ -1008,12 +1112,23 @@ class WatchRequests {
         p.join((await phone.temporaryDirectory()).path, mediaFolder),
       ),
     );
-    // The decrypted copy exists only while the native side reads it.
+    // The decrypted copy exists only while the native side reads it, and not
+    // at all when the rules changed while the file was loaded.
+    await call.guard.allow();
+    WatchError? refused;
     final transfer = access.withFile(
       file.bytes,
       extension: '.$extension',
-      action: (copy) =>
-          transport.sendFile(call.nodeId, call.request.id, copy.path),
+      action: (copy) async {
+        try {
+          await call.guard.allow();
+        } on WatchError catch (error) {
+          // [MediaAccess.withFile] reports every failure as a storage one.
+          refused = error;
+          return;
+        }
+        await transport.sendFile(call.nodeId, call.request.id, copy.path);
+      },
     );
     try {
       await call.budget.wait(
@@ -1024,6 +1139,7 @@ class WatchRequests {
       // A long file over Bluetooth: the transfer goes on after the answer.
       transfer.ignore();
     }
+    if (refused case final error?) throw error;
     return {'mime': mime};
   }
 }
@@ -1033,10 +1149,27 @@ class _Call {
   final String nodeId;
   final WatchRequest request;
   final WatchBudget budget;
-  const _Call(this.personal, this.nodeId, this.request, this.budget);
+  final WatchGuard guard;
+  const _Call(
+    this.personal,
+    this.nodeId,
+    this.request,
+    this.budget,
+    this.guard,
+  );
 
   Client get client => personal.client;
   WatchParams get params => request.params;
+
+  /// [WatchGuard.current] as a question.
+  bool get stands {
+    try {
+      guard.current();
+      return true;
+    } on WatchError {
+      return false;
+    }
+  }
 }
 
 class _Found {

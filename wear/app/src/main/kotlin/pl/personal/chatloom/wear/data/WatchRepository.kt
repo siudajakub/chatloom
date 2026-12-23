@@ -22,9 +22,14 @@ interface WatchRepository {
     fun thread(chatId: String): Flow<Loaded<Thread>>
     suspend fun loadOlder(chatId: String): Outcome<Unit>
 
-    /** Returns at once with the pending message; the result arrives through [thread]. */
-    fun sendText(chatId: String, text: String, replyTo: String? = null)
-    fun sendVoice(chatId: String, recording: Recording)
+    /**
+     * Ok once the message is stored and visible as pending in [thread]; the
+     * phone's result arrives there too. Failed: nothing was stored or sent.
+     */
+    suspend fun sendText(chatId: String, text: String, replyTo: String? = null): Outcome<Unit>
+
+    /** As [sendText]; after a failure the recording is still where it was. */
+    suspend fun sendVoice(chatId: String, recording: Recording): Outcome<Unit>
 
     /** Same action id as the first attempt. */
     fun retry(chatId: String, messageId: String)
@@ -41,7 +46,7 @@ interface WatchRepository {
 
     /** Encoded image bytes, from memory or disk cache when possible. */
     suspend fun image(ref: String, px: Int): ByteArray?
-    suspend fun voiceFile(chatId: String, messageId: String): Outcome<File>
+    suspend fun voiceAudio(chatId: String, messageId: String): Outcome<VoiceAudio>
     suspend fun openOnPhone(chatId: String?): Outcome<Unit>
 }
 
@@ -52,6 +57,12 @@ enum class Link { Connecting, Connected, PhoneUnreachable, NoPhoneApp }
 /** [stale]: from the cache, not confirmed by the phone since the app opened. */
 data class Loaded<T>(val value: T?, val stale: Boolean = false, val error: Failure? = null)
 
+/** Sound to play. Disappearing chats only ever give [InMemory]. */
+sealed interface VoiceAudio {
+    data class Stored(val file: File) : VoiceAudio
+    class InMemory(val bytes: ByteArray) : VoiceAudio
+}
+
 data class Recording(val file: File, val durationMs: Long, val waveform: List<Int>)
 
 sealed interface Outcome<out T> {
@@ -61,6 +72,7 @@ sealed interface Outcome<out T> {
 
 enum class Failure(val wire: String) {
     PhoneUnreachable("phone_unreachable"), NoPhoneApp("no_phone_app"), Disabled("disabled"),
+    SignedOut("signed_out"),
     NotReady("not_ready"), ContentHidden("content_hidden"), NotFound("not_found"),
     NotAllowed("not_allowed"), NeedsReview("needs_review"), Unsupported("unsupported"),
     TooLarge("too_large"), Timeout("timeout"), Internal("internal");

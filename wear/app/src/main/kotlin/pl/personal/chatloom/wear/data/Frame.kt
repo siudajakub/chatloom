@@ -79,6 +79,15 @@ internal object ChannelFile {
         out.flush()
     }
 
+    /** For content that must not touch the disk. Null when it is longer than [max]. */
+    fun readBytes(input: InputStream, max: Int): ByteArray? {
+        val data = DataInputStream(input.buffered(BUFFER))
+        val length = data.readLong()
+        if (length < 1) throw IOException("Unsupported file size")
+        if (length > max) return null
+        return ByteArray(length.toInt()).also { data.readFully(it) }
+    }
+
     /** Leaves [target] complete or absent, never partial. */
     fun read(input: InputStream, target: File) {
         val data = DataInputStream(input.buffered(BUFFER))

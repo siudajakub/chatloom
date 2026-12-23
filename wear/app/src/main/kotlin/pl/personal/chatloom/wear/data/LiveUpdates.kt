@@ -31,14 +31,16 @@ internal class LiveUpdates(
             var covered = emptySet<String>()
             var coveredAt = 0L
             viewers.collectLatest { now ->
-                val keys = now.counts.keys
-                // Leaving a screen needs no new subscription, only the next renewal.
+                // While a chat is open the phone reports only that chat, so going
+                // back to the list needs a subscription of its own.
+                val shown = now.counts.keys
+                val keys = (shown - INBOX).ifEmpty { shown }
+                // Leaving one of two chats needs no new subscription, only the next renewal.
                 if (!failed && keys.isNotEmpty() && covered.containsAll(keys)) {
                     delay((coveredAt + RENEW_MS - now()).coerceIn(0, RENEW_MS))
                 }
                 while (keys.isNotEmpty()) {
-                    val chats = keys.filter { it != INBOX }.ifEmpty { listOf(null) }
-                    val answers = chats.map { subscribe(it) }
+                    val answers = keys.map { key -> subscribe(key.takeIf { it != INBOX }) }
                     val ok = answers.all { it == Answer.Ok }
                     if (ok) {
                         covered = keys

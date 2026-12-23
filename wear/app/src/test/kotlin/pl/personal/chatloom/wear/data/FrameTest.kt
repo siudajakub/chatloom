@@ -55,6 +55,10 @@ class FrameTest {
         ChannelFile.read(ByteArrayInputStream(wire), target)
         assertArrayEquals(source.readBytes(), target.readBytes())
 
+        assertArrayEquals(source.readBytes(), ChannelFile.readBytes(ByteArrayInputStream(wire), 50_000))
+        assertNull(ChannelFile.readBytes(ByteArrayInputStream(wire), 49_999))
+        assertThrows(IOException::class.java) { ChannelFile.readBytes(ByteArrayInputStream(wire, 0, wire.size - 1), 50_000) }
+
         val cut = File(dir, "in/c")
         assertThrows(IOException::class.java) { ChannelFile.read(ByteArrayInputStream(wire, 0, wire.size - 1), cut) }
         assertFalse(cut.exists())

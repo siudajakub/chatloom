@@ -28,6 +28,8 @@ class ScreenshotTest(private val screen: String, private val size: Int, private 
         if (size != 198) RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-round-xhdpi")
         if (font != 1f) RuntimeEnvironment.setFontScale(font)
         UiHarness().show(rule, DemoScreen.valueOf(screen))
+        // Waiting screens with everything they have to say.
+        if (screen.endsWith("Loading")) rule.mainClock.advanceTimeBy(6_000)
         val name = screen.replace(Regex("(?<=[a-z])(?=[A-Z])"), "-").lowercase()
         val suffix = if (font != 1f) "-font${(font * 100).toInt()}" else ""
         rule.onRoot().captureRoboImage(

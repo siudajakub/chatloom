@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,7 +82,10 @@ import pl.personal.chatloom.wear.ui.LocalTimes
 import pl.personal.chatloom.wear.ui.chats.Paging
 import pl.personal.chatloom.wear.ui.components.LocalAmbient
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
+import pl.personal.chatloom.wear.ui.components.WakingNote
+import pl.personal.chatloom.wear.ui.components.WakingPhone
 import pl.personal.chatloom.wear.ui.components.fadeUnderTitle
+import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
 import pl.personal.chatloom.wear.ui.state.blocked
@@ -108,21 +113,25 @@ fun ChatScreen(
     when (val block = blocked(loaded, link, hello.hidden)) {
         null -> Conversation(model, loaded, loaded.value!!, link.offline, onReply, onMessage, onActions)
         Blocked.Loading -> LoadingChat(title)
-        else -> BlockedScreen(block, model::retryLoad)
+        else -> {
+            val retrying by model.retrying.collectAsStateWithLifecycle()
+            BlockedScreen(block, retrying, model::retryLoad)
+        }
     }
 }
 
 @Composable
-private fun LoadingChat(title: String?) {
+internal fun LoadingChat(title: String?) {
     ScreenScaffold(timeText = { StatusTimeText(null, title) }) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = "Loading messages" }) {
-            listOf(.52f to false, .36f to false, .46f to true, .6f to false).forEachIndexed { index, (width, own) ->
+            listOf(.52f to false, .36f to false, .46f to true).forEachIndexed { index, (width, own) ->
                 Box(
                     Modifier.align(if (own) Alignment.TopEnd else Alignment.TopStart)
                         .padding(top = (44 + index * 36).dp, start = 14.dp, end = 14.dp)
                         .fillMaxWidth(width).height(30.dp).clip(Radius.Pill).background(if (own) Ink.Border else Ink.Surface),
                 )
             }
+            WakingNote(true, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
@@ -157,6 +166,7 @@ private fun Conversation(
     val newestId = thread.messages.lastOrNull()?.id
     var resting by rememberSaveable { mutableStateOf(true) }
     var seenId by rememberSaveable { mutableStateOf(newestId) }
+    var seenAt by rememberSaveable { mutableLongStateOf(thread.messages.lastOrNull()?.ts ?: 0L) }
     var unseen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(list) {
         var scrolled = false
@@ -171,13 +181,17 @@ private fun Conversation(
     }
     LaunchedEffect(newestId) {
         if (newestId == seenId) return@LaunchedEffect
+        val newest = thread.messages.lastOrNull()
+        // A pending message can also leave the end: cancelled on the phone, or replaced by the sent one.
+        val arrived = newest != null && !newest.own && (newest.ts > seenAt || thread.messages.any { it.id == seenId })
         seenId = newestId
-        val pending = thread.messages.last().let { it.own && it.status == "sending" }
+        seenAt = newest?.ts ?: 0L
+        val pending = newest != null && newest.own && newest.status == "sending"
         if (resting || pending) {
             if (still) list.scrollToItem(Newest) else list.animateScrollToItem(Newest)
             resting = true
             unseen = false
-        } else {
+        } else if (arrived) {
             unseen = true
         }
     }
@@ -347,7 +361,10 @@ private fun OlderRow(older: Paging, onRetry: () -> Unit) {
                 Text("Try again", style = Type.Label, color = Ink.Text)
             }
         } else {
-            CircularProgressIndicator(Modifier.size(22.dp).semantics { contentDescription = "Loading older messages" }, strokeWidth = 2.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(Modifier.size(22.dp).semantics { contentDescription = "Loading older messages" }, strokeWidth = 2.dp)
+                if (rememberSlow(older == Paging.Loading)) Text(WakingPhone, style = Type.Micro, color = Ink.TextSecondary, maxLines = 1)
+            }
         }
     }
 }

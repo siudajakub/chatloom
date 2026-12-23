@@ -103,6 +103,27 @@ void main() {
     expect(transactions, hasLength(1));
   });
 
+  test('how an action ended is known before it is repeated', () async {
+    final sender = outbox();
+    expect(await sender.endedAction('wear-one'), isNull);
+    failures.add(TimeoutException('fictional'));
+    await sender.sendAction('wear-one', payload);
+    expect(await sender.endedAction('wear-one'), isNull, reason: 'may go on');
+    await sender.discard('wear-one');
+    final deleted = await outbox().endedAction('wear-one');
+    expect(deleted?.state, ImmediateSendState.failed);
+    expect(deleted?.errorCode, ImmediateOutbox.discardedCode);
+    await sender.sendAction('wear-two', payload);
+    final sent = await outbox().endedAction('wear-two');
+    expect(sent?.state, ImmediateSendState.accepted);
+    expect(sent?.eventId, r'$event-2');
+    storageFails = true;
+    expect(
+      (await sender.endedAction('wear-two'))?.errorCode,
+      'storageUnavailable',
+    );
+  });
+
   test('without storage nothing is sent', () async {
     storageFails = true;
     final result = await outbox().sendAction('wear-one', payload);

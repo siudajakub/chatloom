@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.sin
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +32,7 @@ import pl.personal.chatloom.wear.data.Reaction
 import pl.personal.chatloom.wear.data.Recording
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.data.Transcript
+import pl.personal.chatloom.wear.data.VoiceAudio
 import pl.personal.chatloom.wear.data.WatchRepository
 
 /** A phone that is not there: keeps everything in memory and writes down what was asked of it. */
@@ -46,6 +48,12 @@ class FakeWatchRepository(
 
     /** While set, every action fails with it. */
     var failWith: Failure? = null
+
+    /** The watch's disk is full: a send cannot be kept, so it does not happen. */
+    var failStore = false
+
+    /** While set, a send waits for it. */
+    var holdStore: CompletableDeferred<Unit>? = null
 
     override val link = MutableStateFlow(Link.Connected)
     override val hello = MutableStateFlow(data.hello)
@@ -91,15 +99,24 @@ class FakeWatchRepository(
     override fun thread(chatId: String): Flow<Loaded<Thread>> = threadState(chatId)
     override suspend fun loadOlder(chatId: String) = answer("older $chatId") { edit(chatId, data::older) }
 
-    override fun sendText(chatId: String, text: String, replyTo: String?) {
+    private suspend fun store(): Outcome<Unit>? {
+        holdStore?.await()
+        return if (failStore) Outcome.Failed(Failure.Internal) else null
+    }
+
+    override suspend fun sendText(chatId: String, text: String, replyTo: String?): Outcome<Unit> {
+        store()?.let { return it }
         calls += "text $chatId ${replyTo ?: "-"} $text"
         val quoted = replyTo?.let { id -> threadState(chatId).value.value?.messages?.firstOrNull { it.id == id } }
         push(chatId, "text", text, quoted?.let { Quote(it.sender, it.text) })
+        return Outcome.Ok(Unit)
     }
 
-    override fun sendVoice(chatId: String, recording: Recording) {
+    override suspend fun sendVoice(chatId: String, recording: Recording): Outcome<Unit> {
+        store()?.let { return it }
         calls += "voice $chatId ${recording.durationMs}"
         push(chatId, "voice", "Voice message", null, Media(durationMs = recording.durationMs, playable = true))
+        return Outcome.Ok(Unit)
     }
 
     private fun push(chatId: String, kind: String, text: String, quote: Quote?, media: Media? = null) = edit(chatId) {
@@ -108,6 +125,9 @@ class FakeWatchRepository(
 
     fun settle(chatId: String, status: String) =
         edit(chatId) { thread -> thread.copy(messages = thread.messages.map { if (it.status == "sending") it.copy(status = status) else it }) }
+
+    /** The user deleted the unsent message on the phone. */
+    fun cancel(chatId: String) = edit(chatId) { thread -> thread.copy(messages = thread.messages.filterNot { it.status == "sending" }) }
 
     override fun retry(chatId: String, messageId: String) {
         calls += "retry $chatId $messageId"
@@ -145,7 +165,8 @@ class FakeWatchRepository(
     }
 
     override suspend fun image(ref: String, px: Int): ByteArray? = if (failWith != null) null else DemoPictures.draw(ref, px)
-    override suspend fun voiceFile(chatId: String, messageId: String) = answer("file $messageId") { DemoPictures.tone(File(files, "demo.wav")) }
+    override suspend fun voiceAudio(chatId: String, messageId: String): Outcome<VoiceAudio> =
+        answer("audio $messageId") { VoiceAudio.Stored(DemoPictures.tone(File(files, "demo.wav"))) }
     override suspend fun openOnPhone(chatId: String?) = answer("open $chatId") { }
 
     /** Puts the phone into one of the situations the state screens explain. */
@@ -154,6 +175,16 @@ class FakeWatchRepository(
         hello.value = if (hidden) Hello(hidden = true, unread = 3) else data.hello
         val stale = failure == null
         inboxes.values.forEach { it.value = Loaded(if (hidden) Inbox(hidden = true, unread = 3) else null, stale, failure) }
+        val reason = if (hidden) Failure.ContentHidden else failure?.takeIf { it == Failure.SignedOut || it == Failure.Disabled }
+        if (reason != null) threads.values.forEach { it.value = Loaded(null, error = reason) }
+    }
+
+    /** The phone answers again, with a list it has just made. */
+    fun unblock() {
+        link.value = Link.Connected
+        hello.value = data.hello
+        inboxes.getValue(InboxFilter.Main).value = Loaded(Inbox(unread = data.hello.unread, updatedAt = clock() + 1, chats = data.main))
+        data.threads.forEach { (id, thread) -> threadState(id).value = Loaded(thread) }
     }
 }
 

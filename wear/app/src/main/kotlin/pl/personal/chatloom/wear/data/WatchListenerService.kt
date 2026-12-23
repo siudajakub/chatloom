@@ -41,9 +41,9 @@ class WatchListenerService : WearableListenerService() {
         // A file is only wanted while its request waits, so the app is in use.
         CoroutineScope(Dispatchers.IO).launch {
             val transport = GmsPhoneTransport(applicationContext)
-            val target = repository.mediaTarget(requestId)
-            if (target == null) transport.refuse(channel)
-            else repository.onMediaReceived(requestId, transport.receiveFile(channel, target))
+            val read = repository.mediaReader(requestId)
+            if (read == null) transport.refuse(channel)
+            else repository.onMediaReceived(requestId, transport.receiveFile(channel, read))
         }
     }
 

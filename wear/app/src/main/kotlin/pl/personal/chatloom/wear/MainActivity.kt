@@ -11,6 +11,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import java.io.File
+import java.security.MessageDigest
 import java.time.Clock
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -42,12 +43,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun open(intent: Intent?) {
-        intent?.getStringExtra(ExtraChatId)?.takeIf { it.isNotBlank() }?.let(openChat::trySend)
+        if (intent?.hasExtra(ExtraChatId) != true) return
+        chatToOpen(intent, WatchGraph.launchToken(applicationContext))?.let(openChat::trySend)
     }
 
     companion object {
         const val ExtraChatId = "chatId"
+        const val ExtraLaunchToken = "launchToken"
     }
+}
+
+/**
+ * The chat [intent] asks for, if it comes from our own tile or complication.
+ * The launcher activity is open to every app on the watch, and an opened chat
+ * can send a read receipt, so a stranger gets the chat list only.
+ */
+internal fun chatToOpen(intent: Intent, token: String): String? {
+    val given = intent.getStringExtra(MainActivity.ExtraLaunchToken) ?: return null
+    if (token.isEmpty() || !MessageDigest.isEqual(given.toByteArray(), token.toByteArray())) return null
+    return intent.getStringExtra(MainActivity.ExtraChatId)?.takeIf { it.isNotBlank() }
 }
 
 /** The real microphone, speaker and clock around any [repository]. */

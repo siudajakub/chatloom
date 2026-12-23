@@ -61,6 +61,9 @@ void main() {
     expect(params.flag('flag'), isTrue);
     expect(params.list<String>('list', max: 2), ['a', 'b']);
     expect(params.actionId, 'action-fixture-1');
+    expect(params.account, isNull);
+    expect(const WatchParams({'account': 7}).account, isNull);
+    expect(const WatchParams({'account': 'name'}).account, 'name');
     for (final read in <Object? Function()>[
       () => params.text('missing'),
       () => params.text('empty'),
@@ -117,13 +120,12 @@ void main() {
       failure,
     );
     final hidden = _fixture('inbox-hidden') as Map;
-    expect(hidden.keys.toSet(), {
-      'hidden',
-      'unread',
-      'updatedAt',
-      'chats',
-      'hasMore',
-    });
+    const always = {'hidden', 'unread', 'updatedAt', 'chats', 'hasMore'};
+    expect(hidden.keys, containsAll(always));
+    expect(
+      hidden.keys.toSet().difference(always),
+      everyElement(isIn(const ['account', 'glance'])),
+    );
     final thread = _fixture('messages') as Map;
     final result = thread['result'] as Map<String, dynamic>;
     expect(jsonDecode(watchResult(thread['id'] as String, result)), thread);

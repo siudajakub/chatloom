@@ -46,7 +46,8 @@ class ChatsTileService : Material3TileService(allowDynamicTheme = false, default
     override suspend fun MaterialScope.tileResponse(requestParams: TileRequest): Tile {
         val state = withContext(Dispatchers.IO) { Surfaces.read(this@ChatsTileService) }
         val avatars = withContext(Dispatchers.IO) { avatars(state) }
-        return tile(Timeline.fromLayoutElement(layout(state, avatars)))
+        val token = withContext(Dispatchers.IO) { WatchGraph.launchToken(applicationContext) }
+        return tile(Timeline.fromLayoutElement(layout(state, avatars, token)))
     }
 
     private fun avatars(state: SurfaceState): Map<String, ByteArray> {
@@ -71,8 +72,20 @@ private val COLORS = ColorScheme(
     onSurfaceVariant = 0xFFB8B8B8.toInt().argb,
 )
 
-internal fun MaterialScope.layout(state: SurfaceState, avatars: Map<String, ByteArray>): LayoutElement = when (state) {
+internal fun MaterialScope.layout(
+    state: SurfaceState,
+    avatars: Map<String, ByteArray>,
+    token: String,
+): LayoutElement = when (state) {
     is SurfaceState.Hidden -> notice("Content hidden", if (state.unread > 0) "${unreadLabel(state.unread)} unread" else "Open ChatLoom")
+    is SurfaceState.CountOnly -> notice(
+        when (state.unread) {
+            0 -> "No unread chats"
+            1 -> "1 unread chat"
+            else -> "${unreadLabel(state.unread)} unread chats"
+        },
+        "Open ChatLoom",
+    )
     SurfaceState.Empty -> notice("No recent chats", "Open ChatLoom")
     is SurfaceState.Chats -> if (state.chats.isEmpty()) {
         notice("No recent chats", "${unreadLabel(state.unread)} unread")
@@ -83,13 +96,13 @@ internal fun MaterialScope.layout(state: SurfaceState, avatars: Map<String, Byte
             mainSlot = {
                 column(
                     *state.chats.take(rows).flatMapIndexed { index, chat ->
-                        listOfNotNull(gap().takeIf { index > 0 }, row(chat, avatars[chat.id]))
+                        listOfNotNull(gap().takeIf { index > 0 }, row(chat, avatars[chat.id], token))
                     }.toTypedArray(),
                     width = expand(),
                     height = expand(),
                 )
             },
-            onClick = open(null),
+            onClick = openApp(),
         )
     }
 }
@@ -106,15 +119,15 @@ private fun MaterialScope.notice(title: String, detail: String): LayoutElement =
         )
     },
     bottomSlot = {
-        textEdgeButton(onClick = open(null), modifier = LayoutModifier.contentDescription("Open ChatLoom")) { text("Open".layoutString) }
+        textEdgeButton(onClick = openApp(), modifier = LayoutModifier.contentDescription("Open ChatLoom")) { text("Open".layoutString) }
     },
-    onClick = open(null),
+    onClick = openApp(),
 )
 
-private fun MaterialScope.row(chat: Chat, avatar: ByteArray?): LayoutElement {
+private fun MaterialScope.row(chat: Chat, avatar: ByteArray?, token: String): LayoutElement {
     val detail = chat.tileDetail()
     return avatarButton(
-        onClick = open(chat.id),
+        onClick = openChat(chat.id, token),
         modifier = LayoutModifier.contentDescription(
             listOf(chat.title, if (chat.unread > 0) "${chat.unread} unread" else "", detail).filter { it.isNotEmpty() }.joinToString(", "),
         ),
@@ -138,13 +151,21 @@ private fun MaterialScope.row(chat: Chat, avatar: ByteArray?): LayoutElement {
     )
 }
 
-private fun open(chatId: String?): Clickable {
-    val activity = ComponentName("pl.personal.chat", Surfaces.ACTIVITY)
-    val action = if (chatId == null) ActionBuilders.launchAction(activity)
-    else ActionBuilders.launchAction(activity, mapOf(Surfaces.EXTRA_CHAT_ID to ActionBuilders.stringExtra(chatId)))
-    // The id is what the renderer reports back and logs; it must not be the chat.
-    return clickable(action, id = "open")
-}
+private val ACTIVITY = ComponentName("pl.personal.chat", Surfaces.ACTIVITY)
+
+// The clickable's id is what the renderer reports back and logs; it must not be the chat.
+private fun openApp(): Clickable = clickable(ActionBuilders.launchAction(ACTIVITY), id = "open")
+
+private fun openChat(chatId: String, token: String): Clickable = clickable(
+    ActionBuilders.launchAction(
+        ACTIVITY,
+        mapOf(
+            Surfaces.EXTRA_CHAT_ID to ActionBuilders.stringExtra(chatId),
+            Surfaces.EXTRA_LAUNCH_TOKEN to ActionBuilders.stringExtra(token),
+        ),
+    ),
+    id = "open",
+)
 
 /** Small and in one format, whatever the phone sent: the whole tile has a size limit. */
 private fun avatarPng(encoded: ByteArray): ByteArray? {

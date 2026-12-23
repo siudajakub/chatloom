@@ -46,13 +46,18 @@ class ImageStore(private val repository: WatchRepository) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
+    /** Part of the key of every picture on the screen, so a cleared store also empties them. */
+    var generation by mutableIntStateOf(0)
+        private set
+
     fun cached(ref: String, px: Int): ImageBitmap? = cache.get("$px:$ref")
 
     suspend fun load(ref: String, px: Int): ImageBitmap? {
         cached(ref, px)?.let { return it }
+        val before = generation
         return try {
             val bytes = repository.image(ref, px) ?: return null
-            withContext(Dispatchers.Default) { decode(bytes, px) }?.also { cache.put("$px:$ref", it) }
+            withContext(Dispatchers.Default) { decode(bytes, px) }?.takeIf { generation == before }?.also { cache.put("$px:$ref", it) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -60,7 +65,10 @@ class ImageStore(private val repository: WatchRepository) {
         }
     }
 
-    fun clear() = cache.evictAll()
+    fun clear() {
+        generation++
+        cache.evictAll()
+    }
 
     private fun decode(bytes: ByteArray, px: Int): ImageBitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -83,11 +91,12 @@ sealed interface Picture {
 @Composable
 fun rememberPicture(ref: String?, px: Int): Pair<Picture, () -> Unit> {
     val images = LocalImages.current
-    var attempt by remember(ref, px) { mutableIntStateOf(0) }
-    var state by remember(ref, px) {
+    val generation = images.generation
+    var attempt by remember(ref, px, generation) { mutableIntStateOf(0) }
+    var state by remember(ref, px, generation) {
         mutableStateOf(ref?.let { images.cached(it, px) }?.let(Picture::Ready) ?: if (ref == null) Picture.Failed else Picture.Loading)
     }
-    LaunchedEffect(ref, px, attempt) {
+    LaunchedEffect(ref, px, generation, attempt) {
         if (ref == null || state is Picture.Ready) return@LaunchedEffect
         state = Picture.Loading
         state = images.load(ref, px)?.let(Picture::Ready) ?: Picture.Failed

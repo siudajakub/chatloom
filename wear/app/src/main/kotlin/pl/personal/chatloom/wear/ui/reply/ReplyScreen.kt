@@ -23,10 +23,10 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +56,7 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import java.util.concurrent.atomic.AtomicBoolean
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.chat.ChatViewModel
@@ -75,20 +76,28 @@ import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 /**
  * Sends at most one message for the life of the screen it belongs to: every
  * way to send closes that screen, so a second tap has nothing left to send.
+ * Only a send the watch could not store gives the screen its turn back; the
+ * draft stays until then.
  */
 @Composable
 fun rememberSendOnce(chatId: String, replyTo: String?, onSent: () -> Unit): (String) -> Unit {
     val app = LocalApp.current
     val haptics = LocalHapticFeedback.current
-    var sent by rememberSaveable { mutableStateOf(false) }
+    val sent = remember { AtomicBoolean(false) }
+    val here = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) { onDispose { here.set(false) } }
     return remember(chatId, replyTo, onSent) {
         { text ->
-            if (!sent) {
-                sent = true
-                app.repository.sendText(chatId, text, replyTo)
-                app.setDraft(chatId, null)
-                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                onSent()
+            if (sent.compareAndSet(false, true)) {
+                app.sendText(
+                    chatId, text, replyTo,
+                    onStored = {
+                        app.setDraft(chatId, null)
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        if (here.get()) onSent()
+                    },
+                    onFailed = { sent.set(false) },
+                )
             }
         }
     }

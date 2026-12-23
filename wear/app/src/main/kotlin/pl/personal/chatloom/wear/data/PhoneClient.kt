@@ -35,6 +35,8 @@ internal data class Response(
 internal class PhoneClient(
     private val transport: PhoneTransport,
     private val onLink: (Link) -> Unit = {},
+    /** The phone has taken note of this watch lock state. */
+    private val onReported: (secure: Boolean) -> Unit = {},
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
     private class Waiting(val node: String?, val answer: CompletableDeferred<Response>)
@@ -71,7 +73,11 @@ internal class PhoneClient(
             return when {
                 response === NOT_SENT -> unreachable(Link.PhoneUnreachable, Failure.PhoneUnreachable)
                 response == null -> unreachable(Link.PhoneUnreachable, Failure.Timeout)
-                else -> outcome(response)
+                else -> {
+                    // A switched-off phone app does not remember anything about the watch.
+                    if (response.error != Failure.Disabled.wire) onReported(request.secure)
+                    outcome(response)
+                }
             }
         } finally {
             waiting.remove(id, mine)
@@ -103,8 +109,8 @@ internal class PhoneClient(
     }
 
     companion object {
-        /** A phone app that is not running needs up to 25 s to answer. */
-        const val TIMEOUT_MS = 30_000L
+        /** A phone app that is not running needs up to 25 s to start and 24 s to answer. */
+        const val TIMEOUT_MS = 52_000L
         private val NOT_SENT = Response(id = "-")
     }
 }

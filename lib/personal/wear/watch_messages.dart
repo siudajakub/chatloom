@@ -19,6 +19,7 @@ import 'package:chatloom/personal/network_chat_actions.dart';
 import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/story_reply.dart';
+import 'package:chatloom/personal/wear/watch_actions.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
 import 'package:chatloom/personal/wear/watch_history.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
@@ -65,6 +66,7 @@ class WatchMessages {
         'network': chats.projection.classifier.classify(event.room).network,
       if (!deleted) 'replyTo': ?await _quote(event),
       if (!deleted) 'reactions': _reactions(event, timeline),
+      if (own) 'actionId': ?await _action(event),
       if (own) 'status': await _status(event, timeline),
       'canReact': ConversationMessageActions.canReactAtAll(
         event,
@@ -75,6 +77,17 @@ class WatchMessages {
       if (!deleted) 'transcript': ?transcript(event),
       if (kind == 'poll') 'poll': ?_poll(event, timeline),
     };
+  }
+
+  /// The tap on a watch this message came from. The local echo and the
+  /// server's copy carry its transaction id; a copy without one is found in
+  /// the record of finished actions.
+  Future<String?> _action(Event event) async {
+    if (event.senderId != _client.userID) return null;
+    return WatchActions.actionOfTransaction(
+          event.transactionId ?? event.eventId,
+        ) ??
+        await WatchActions.of(personal).actionOf(event.eventId);
   }
 
   static String kindOf(Event event, Event display) {
@@ -132,7 +145,7 @@ class WatchMessages {
   Future<Map<String, Object?>?> _quote(Event event) async {
     final id = event.inReplyToEventId(includingFallback: false);
     if (id == null) return null;
-    Event? quoted = history.find(id);
+    var quoted = history.find(id);
     try {
       quoted ??= await _client.database.getEventById(id, event.room);
     } catch (_) {

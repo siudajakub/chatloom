@@ -32,6 +32,7 @@ class ContractTest {
         assertEquals("", chat.title)
         assertEquals("flac", chat.voice)
         assertEquals(Failure.Internal, Failure.of("brand_new"))
+        assertEquals(Failure.SignedOut, Failure.of("signed_out"))
     }
 
     @Test
