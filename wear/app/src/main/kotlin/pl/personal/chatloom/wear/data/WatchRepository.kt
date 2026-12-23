@@ -13,6 +13,9 @@ interface WatchRepository {
     /** Last known list per filter: cached first, then fresh. */
     fun inbox(filter: InboxFilter): Flow<Loaded<Inbox>>
     suspend fun refreshInbox(filter: InboxFilter)
+
+    /** Appends the next page to [inbox] while its [Inbox.hasMore] is true. */
+    suspend fun loadMoreInbox(filter: InboxFilter): Outcome<Unit>
     suspend fun search(query: String): Outcome<Inbox>
 
     /** Cached messages first, then fresh, then live while collected. Includes local pending sends. */

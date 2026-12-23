@@ -1,0 +1,147 @@
+name: Wear OS checks
+# Watch app (wear/), the phone's half of the bridge and the client code both
+# share. No secrets: the emulator has no phone, no account and an invented inbox.
+on:
+  workflow_dispatch:
+  push:
+    branches: [wear-os]
+  pull_request:
+    paths: ['wear/**', 'android/**', 'lib/personal/wear/**', '.github/workflows/wear-os.yml']
+
+concurrency:
+  group: wear-os-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  watch-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults: { run: { working-directory: wear } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :app:testDebugUnitTest --continue -Proborazzi.test.record=true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: watch-tests
+          path: |
+            wear/app/src/test/screenshots/
+            wear/app/build/reports/tests/
+            wear/app/build/test-results/
+          retention-days: 3
+
+  watch-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults: { run: { working-directory: wear } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew :app:lintDebug :app:assembleRelease --continue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: watch-release
+          path: |
+            wear/app/build/reports/lint-results-debug.html
+            wear/app/build/reports/lint-results-debug.txt
+            wear/app/build/outputs/apk/release/
+          retention-days: 3
+
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [33, 34]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Allow KVM on the hosted runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+        working-directory: wear
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: android-wear
+          arch: x86_64
+          profile: wearos_large_round
+          ram-size: 2048M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/wear/emulator-checks.sh "$GITHUB_WORKSPACE/emulator-out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wear-emulator-${{ matrix.api }}
+          path: |
+            emulator-out/
+            wear/app/build/reports/androidTests/
+          retention-days: 3
+
+  phone-analyze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.47.4', cache: true }
+      - run: flutter pub get --enforce-lockfile
+      - run: python3 scripts/check-design-tokens.py
+      - run: flutter analyze lib test
+        if: always()
+
+  # The bridge reuses inbox, voice, reaction and outbox code of the client, so
+  # the whole suite runs, not only test/personal/wear.
+  phone-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.47.4', cache: true }
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter test --no-pub --total-shards 4 --shard-index ${{ matrix.shard }} --file-reporter json:test-results.json
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: phone-tests-${{ matrix.shard }}
+          path: |
+            test-results.json
+            test/**/failures/
+          retention-days: 3
+
+  phone-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space on the hosted runner
+        run: sudo rm -rf /usr/share/dotnet /usr/local/.ghcup /usr/local/share/powershell /usr/share/swift
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '3.47.4', cache: true }
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build apk --debug --target-platform android-arm64
+      - name: Kotlin unit tests of the phone app
+        run: ./gradlew :app:testDebugUnitTest
+        working-directory: android

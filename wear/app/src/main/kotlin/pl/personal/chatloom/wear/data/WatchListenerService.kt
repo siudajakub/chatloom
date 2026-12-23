@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package pl.personal.chatloom.wear.data
+
+import com.google.android.gms.wearable.CapabilityInfo
+import com.google.android.gms.wearable.ChannelClient
+import com.google.android.gms.wearable.DataEvent
+import com.google.android.gms.wearable.DataEventBuffer
+import com.google.android.gms.wearable.DataMapItem
+import com.google.android.gms.wearable.MessageEvent
+import com.google.android.gms.wearable.WearableListenerService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Everything the phone sends, also when no screen is open: a late answer
+ * settles its message and a new inbox reaches the tile. The callbacks run on
+ * the service's own thread, which keeps the service alive until they return.
+ */
+class WatchListenerService : WearableListenerService() {
+    override fun onMessageReceived(event: MessageEvent) = handle {
+        it.onMessage(event.sourceNodeId, event.path, event.data)
+    }
+
+    override fun onDataChanged(events: DataEventBuffer) {
+        // The buffer is closed when this method returns.
+        val latest = events.lastOrNull { it.type == DataEvent.TYPE_CHANGED && it.dataItem.uri.path == Paths.INBOX }
+            ?.let { DataMapItem.fromDataItem(it.dataItem).dataMap.getByteArray(Paths.INBOX_KEY) } ?: return
+        handle { it.onPublishedInbox(latest) }
+    }
+
+    override fun onCapabilityChanged(info: CapabilityInfo) = handle { it.onPhoneChanged() }
+
+    override fun onChannelOpened(channel: ChannelClient.Channel) {
+        if (!channel.path.startsWith(Paths.MEDIA)) return
+        val repository = WatchGraph.forPhoneEvents(this) ?: return
+        val requestId = channel.path.removePrefix(Paths.MEDIA)
+        // Off this thread: the answers of other requests arrive on it meanwhile.
+        // A file is only wanted while its request waits, so the app is in use.
+        CoroutineScope(Dispatchers.IO).launch {
+            val transport = GmsPhoneTransport(applicationContext)
+            val target = repository.mediaTarget(requestId)
+            if (target == null) transport.refuse(channel)
+            else repository.onMediaReceived(requestId, transport.receiveFile(channel, target))
+        }
+    }
+
+    private fun handle(block: suspend (DataLayerRepository) -> Unit) {
+        val repository = WatchGraph.forPhoneEvents(this) ?: return
+        runBlocking { withTimeoutOrNull(MAX_MS) { block(repository) } }
+    }
+
+    private companion object { const val MAX_MS = 10_000L }
+}

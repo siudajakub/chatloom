@@ -1,0 +1,1043 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package pl.personal.chatloom.wear.data
+
+import java.io.File
+import java.io.IOException
+import java.util.Base64
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+
+/**
+ * The phone's session as seen from the watch. Memory first, then app-private
+ * files, then the phone.
+ *
+ * Two rules hold everywhere. State changes happen under [lock], and an answer
+ * is dropped when the content was wiped after its request ([epoch]). Files are
+ * touched only on [io], one job after another in the order of the changes.
+ */
+internal class DataLayerRepository(
+    private val transport: PhoneTransport,
+    private val store: WatchStore,
+    private val scope: CoroutineScope,
+    /** Must run one job at a time, in order. */
+    private val io: CoroutineDispatcher,
+    private val appVersion: String = "",
+    private val now: () -> Long = System::currentTimeMillis,
+    /** The stored inbox that the tile and the complication show has changed. */
+    private val onSnapshot: () -> Unit = {},
+) : WatchRepository {
+    private class InboxState {
+        val flow = MutableStateFlow(Loaded<Inbox>(null))
+        val fetching = Mutex()
+        var loadingMore: Job? = null
+        var loadMoreResult: Outcome<Unit> = Outcome.Ok(Unit)
+        /** Entries asked for so far; pages may overlap, so this can be more than the list holds. */
+        var offset = 0
+        lateinit var refresher: Refresher
+    }
+
+    private class ThreadState {
+        val flow = MutableStateFlow(Loaded<Thread>(null))
+        val fetching = Mutex()
+        var cacheRead = false
+        lateinit var refresher: Refresher
+    }
+
+    private class Fetched<T>(val epoch: Int, val outcome: Outcome<T>)
+
+    private val lock = Any()
+    private var epoch = 0
+    private var lastSecure: Boolean? = null
+    private var surface: Any? = null
+
+    private val linkState = MutableStateFlow(Link.Connecting)
+    private val helloState = MutableStateFlow(Hello())
+    private val outbox = MutableStateFlow<List<PendingSend>>(emptyList())
+    private val inboxes: Map<InboxFilter, InboxState> = InboxFilter.entries.associateWith { filter ->
+        InboxState().also { state -> state.refresher = Refresher(scope) { fetchInbox(filter, state) } }
+    }
+    private val threads = LinkedHashMap<String, ThreadState>(16, 0.75f, true)
+    private val lanes = HashMap<String, Job>()
+    private val client = PhoneClient(transport, onLink = { linkState.value = it })
+    private val images = ImageMemory(4 * 1024 * 1024)
+    private val imageSlots = Semaphore(2)
+    private val privateRefs = HashSet<String>()
+    private val mediaWaiting = HashMap<String, Pair<File, CompletableDeferred<Boolean>>>()
+    private var helloDone = false
+    private val greeting = Refresher(scope) { fetchHello() }
+    private val shownFilters = MutableStateFlow<Map<InboxFilter, Int>>(emptyMap())
+
+    /** An answer in the current lock state has shown content, so the published copy may show it too. */
+    private var contentAllowed = false
+    private val live = LiveUpdates(scope, now, ::subscribe) {
+        greeting.kick()
+        refreshVisible()
+    }
+
+    override val link: StateFlow<Link> = linkState.asStateFlow()
+    override val hello: StateFlow<Hello> = helloState.asStateFlow()
+
+    /** The first job on [io]: nothing is written before the old state is read. */
+    private val restored = scope.launch(io) {
+        store.wipeShortLived()
+        val secure = transport.secure
+        if (store.filledSecure == true && !secure) store.wipeContent()
+        store.filledSecure = secure
+        val oldest = now() - KEEP_UNSENT_MS
+        val old = store.outbox().filter { send ->
+            send.createdAt > oldest && send.state != PendingSend.SENT &&
+                (send.file == null || File(send.file).exists())
+        }.map { if (it.state == PendingSend.SENDING) it.copy(state = PendingSend.UNCONFIRMED, uncertain = true) else it }
+        val hello = store.hello()
+        val main = store.inbox(InboxFilter.Main)
+        synchronized(lock) {
+            lastSecure = secure
+            outbox.update { old + it }
+            surface = main?.surfaceKey()
+            if (epoch == 0) {
+                hello?.let { helloState.value = it }
+                if (main != null) inboxes.getValue(InboxFilter.Main).flow.update {
+                    if (it.value == null) Loaded(main, stale = true) else it
+                }
+            }
+        }
+        store.deleteVoiceExcept(outbox.value.mapTo(HashSet()) { it.actionId })
+    }
+
+    // Inbox
+
+    override fun inbox(filter: InboxFilter): Flow<Loaded<Inbox>> = flow {
+        restored.join()
+        guardLock()
+        val state = inboxes.getValue(filter)
+        if (state.flow.value.value == null) {
+            val before = synchronized(lock) { epoch }
+            val cached = withContext(io) { store.inbox(filter) }
+            commit(before) {
+                state.flow.update { if (it.value == null && cached != null) Loaded(cached, stale = true) else it }
+            }
+        }
+        live.enter(LiveUpdates.INBOX)
+        shownFilters.update { it + (filter to (it[filter] ?: 0) + 1) }
+        try {
+            if (!helloDone) greeting.kick()
+            state.refresher.kick()
+            emitAll(state.flow)
+        } finally {
+            shownFilters.update {
+                val left = (it[filter] ?: 1) - 1
+                if (left > 0) it + (filter to left) else it - filter
+            }
+            live.leave(LiveUpdates.INBOX)
+        }
+    }
+
+    override suspend fun refreshInbox(filter: InboxFilter) {
+        restored.join()
+        inboxes.getValue(filter).refresher.kick().join()
+    }
+
+    /** Asks again for everything the user has already scrolled through, then swaps it in at once. */
+    private suspend fun fetchInbox(filter: InboxFilter, state: InboxState) = state.fetching.withLock {
+        restored.join()
+        val pages = ((state.flow.value.value?.chats?.size ?: 0) + PAGE - 1).div(PAGE).coerceIn(1, MAX_REFRESH_PAGES)
+        val collected = LinkedHashMap<String, Chat>()
+        var result: Fetched<Inbox>? = null
+        var offset = 0
+        for (page in 0 until pages) {
+            val next = inboxPage(filter, offset)
+            val value = (next.outcome as? Outcome.Ok)?.value
+            if (page == 0) result = next
+            if (value == null || next.epoch != result?.epoch) break
+            value.chats.forEach { collected.putIfAbsent(it.id, it) }
+            offset += value.chats.size
+            result = Fetched(next.epoch, Outcome.Ok(value))
+            if (!value.hasMore || value.chats.isEmpty()) break
+        }
+        val fetched = result ?: return@withLock
+        when (val outcome = fetched.outcome) {
+            is Outcome.Failed -> commit(fetched.epoch) { state.flow.update { it.copy(stale = true, error = outcome.reason) } }
+            is Outcome.Ok -> commit(fetched.epoch) {
+                val last = outcome.value
+                val old = state.flow.value.value?.chats.orEmpty()
+                // Pages that could not be asked for again keep their last known rows.
+                val tail = if (last.hasMore) old.drop(offset).filter { it.id !in collected } else emptyList()
+                state.offset = offset + tail.size
+                contentAllowed = true
+                if (helloState.value.hidden) greeting.kick()
+                setInbox(filter, state, last.copy(chats = collected.values + tail))
+            }
+        }
+    }
+
+    private suspend fun inboxPage(filter: InboxFilter, offset: Int): Fetched<Inbox> {
+        val page = query("inbox", Inbox.serializer()) {
+            put("filter", filter.wire)
+            put("offset", offset)
+            put("limit", PAGE)
+        }
+        val value = (page.outcome as? Outcome.Ok)?.value
+        if (value?.hidden != true) return page
+        hide(value.unread)
+        // Already shown as hidden: there is nothing left to apply.
+        return Fetched(NEVER, Outcome.Failed(Failure.ContentHidden))
+    }
+
+    /** Under [lock]. */
+    private fun setInbox(filter: InboxFilter, state: InboxState, inbox: Inbox, stale: Boolean = false) {
+        inbox.chats.forEach { if (it.ephemeral) it.avatar?.let(privateRefs::add) }
+        state.flow.value = Loaded(inbox, stale)
+        saveInbox(filter, inbox)
+    }
+
+    /** Under [lock]. */
+    private fun saveInbox(filter: InboxFilter, inbox: Inbox) {
+        val key = inbox.surfaceKey()
+        val changed = filter == InboxFilter.Main && key != surface
+        if (filter == InboxFilter.Main) surface = key
+        scope.launch(io) {
+            store.saveInbox(filter, inbox)
+            if (changed) onSnapshot()
+        }
+    }
+
+    override suspend fun loadMoreInbox(filter: InboxFilter): Outcome<Unit> {
+        restored.join()
+        val state = inboxes.getValue(filter)
+        val job = synchronized(lock) {
+            state.loadingMore?.takeIf { it.isActive } ?: scope.launch {
+                state.loadMoreResult = state.fetching.withLock { appendPage(filter, state) }
+            }.also { state.loadingMore = it }
+        }
+        job.join()
+        return state.loadMoreResult
+    }
+
+    private suspend fun appendPage(filter: InboxFilter, state: InboxState): Outcome<Unit> {
+        val before = state.flow.value.value ?: return Outcome.Failed(Failure.NotReady)
+        if (!before.hasMore) return Outcome.Ok(Unit)
+        // A list from the cache or the published snapshot has no offset yet.
+        val page = inboxPage(filter, maxOf(state.offset, before.chats.size))
+        val value = when (val outcome = page.outcome) {
+            is Outcome.Ok -> outcome.value
+            is Outcome.Failed -> return outcome
+        }
+        commit(page.epoch) {
+            val current = state.flow.value.value ?: return@commit
+            val known = current.chats.mapTo(HashSet()) { it.id }
+            state.offset = maxOf(state.offset, before.chats.size) + value.chats.size
+            val more = value.hasMore && value.chats.isNotEmpty()
+            state.flow.update {
+                it.copy(value = current.copy(chats = current.chats + value.chats.filter { c -> known.add(c.id) }, hasMore = more))
+            }
+        }
+        return Outcome.Ok(Unit)
+    }
+
+    override suspend fun search(query: String): Outcome<Inbox> {
+        restored.join()
+        val found = query("inbox", Inbox.serializer()) {
+            put("filter", "all")
+            put("query", query)
+            put("offset", 0)
+            put("limit", PAGE)
+        }
+        val value = (found.outcome as? Outcome.Ok)?.value ?: return found.outcome
+        if (value.hidden) {
+            hide(value.unread)
+            return Outcome.Failed(Failure.ContentHidden)
+        }
+        commit(found.epoch) { value.chats.forEach { if (it.ephemeral) it.avatar?.let(privateRefs::add) } }
+        return found.outcome
+    }
+
+    // Thread
+
+    override fun thread(chatId: String): Flow<Loaded<Thread>> = flow {
+        restored.join()
+        guardLock()
+        live.enter(chatId)
+        try {
+            val state = threadState(chatId)
+            readCachedThread(chatId, state)
+            if (!helloDone) greeting.kick()
+            state.refresher.kick()
+            emitAll(
+                combine(state.flow, outbox.map { all -> all.filter { it.chatId == chatId } }.distinctUntilChanged()) { loaded, pending ->
+                    shown(chatId, loaded, pending)
+                }.distinctUntilChanged(),
+            )
+        } finally {
+            live.leave(chatId)
+        }
+    }
+
+    private fun threadState(chatId: String): ThreadState = synchronized(lock) {
+        threads.getOrPut(chatId) {
+            ThreadState().also { state -> state.refresher = Refresher(scope) { fetchThread(chatId, state) } }
+        }.also {
+            val spare = threads.keys.filter { it != chatId && !live.shows(it) }
+            spare.take((threads.size - THREADS_IN_MEMORY).coerceAtLeast(0)).forEach(threads::remove)
+        }
+    }
+
+    private suspend fun readCachedThread(chatId: String, state: ThreadState) {
+        if (state.cacheRead) return
+        val before = synchronized(lock) { epoch }
+        val cached = withContext(io) { store.thread(chatId) }
+        commit(before) {
+            state.cacheRead = true
+            state.flow.update { if (it.value == null && cached != null) Loaded(cached, stale = true) else it }
+        }
+    }
+
+    private fun shown(chatId: String, loaded: Loaded<Thread>, pending: List<PendingSend>): Loaded<Thread> {
+        if (pending.isEmpty() || loaded.error == Failure.ContentHidden) return loaded
+        val base = loaded.value ?: Thread(chat(chatId) ?: return loaded)
+        val messages = PendingMessages.show(base.messages, pending, base.chat.sendVia)
+        return loaded.copy(value = base.copy(messages = messages))
+    }
+
+    private suspend fun fetchThread(chatId: String, state: ThreadState) = state.fetching.withLock {
+        val page = messagesPage(chatId, null)
+        commit(page.epoch) {
+            when (val outcome = page.outcome) {
+                is Outcome.Failed -> state.flow.update { it.copy(stale = true, error = outcome.reason) }
+                is Outcome.Ok -> {
+                    val old = state.flow.value.takeUnless { it.stale && it.error == null }?.value
+                    setThread(chatId, state, merged(old, outcome.value))
+                    settleSeen(chatId, outcome.value.messages)
+                }
+            }
+        }
+        Unit
+    }
+
+    /** The newest page replaces what it covers; older pages stay only when they join up with it. */
+    private fun merged(old: Thread?, page: Thread): Thread {
+        if (old == null || !page.hasMore || (old.cursor == null && old.hasMore)) return page
+        val ids = page.messages.mapTo(HashSet()) { it.id }
+        val joint = old.messages.indexOfFirst { it.id in ids }
+        if (joint <= 0) return page
+        return page.copy(messages = old.messages.take(joint) + page.messages, cursor = old.cursor, hasMore = old.hasMore)
+    }
+
+    private suspend fun messagesPage(chatId: String, before: String?) = query("messages", Thread.serializer()) {
+        put("chatId", chatId)
+        before?.let { put("before", it) }
+        put("limit", PAGE)
+    }
+
+    /** Under [lock]. */
+    private fun setThread(chatId: String, state: ThreadState, thread: Thread) {
+        keepOffDisk(thread)
+        state.flow.value = Loaded(thread)
+        scope.launch(io) { store.saveThread(chatId, thread) }
+    }
+
+    /** Under [lock]. */
+    private fun keepOffDisk(thread: Thread) {
+        if (!thread.chat.ephemeral) return
+        thread.chat.avatar?.let(privateRefs::add)
+        thread.messages.forEach { message -> message.media?.ref?.let(privateRefs::add) }
+    }
+
+    override suspend fun loadOlder(chatId: String): Outcome<Unit> {
+        restored.join()
+        val state = threadState(chatId)
+        val asked = state.flow.value.value?.cursor
+        return state.fetching.withLock {
+            val now = state.flow.value.value ?: return Outcome.Failed(Failure.NotReady)
+            // A call that waited for another one has got its page already.
+            if (!now.hasMore || now.cursor != asked) return Outcome.Ok(Unit)
+            // A cached thread has no usable cursor before its first refresh.
+            val cursor = now.cursor ?: return Outcome.Failed(Failure.NotReady)
+            val page = messagesPage(chatId, cursor)
+            val older = when (val outcome = page.outcome) {
+                is Outcome.Ok -> outcome.value
+                is Outcome.Failed -> return outcome
+            }
+            commit(page.epoch) {
+                val current = state.flow.value.value ?: return@commit
+                keepOffDisk(older)
+                val known = current.messages.mapTo(HashSet()) { it.id }
+                val added = older.messages.filterNot { it.id in known }
+                state.flow.update {
+                    it.copy(
+                        value = current.copy(
+                            messages = added + current.messages,
+                            cursor = older.cursor,
+                            hasMore = older.hasMore && older.cursor != null,
+                        ),
+                    )
+                }
+            }
+            Outcome.Ok(Unit)
+        }
+    }
+
+    // Sending
+
+    override fun sendText(chatId: String, text: String, replyTo: String?) {
+        if (text.isBlank()) return
+        val quoted = replyTo?.takeUnless { it.isLocal() }?.let { id -> loadedMessages(chatId).firstOrNull { it.id == id } }
+        enqueue(
+            PendingSend(
+                actionId = UUID.randomUUID().toString(),
+                chatId = chatId,
+                createdAt = now(),
+                text = text,
+                replyTo = replyTo?.takeUnless { it.isLocal() },
+                quote = quoted?.let { Quote(it.sender, it.text.take(QUOTE_CHARS)) },
+                seen = ownIds(chatId),
+                ephemeral = isEphemeral(chatId),
+            ),
+        )
+    }
+
+    override fun sendVoice(chatId: String, recording: Recording) {
+        val actionId = UUID.randomUUID().toString()
+        val step = if (recording.waveform.size <= 100) 1 else (recording.waveform.size + 99) / 100
+        val target = store.voiceFile(actionId)
+        enqueue(
+            PendingSend(
+                actionId = actionId,
+                chatId = chatId,
+                createdAt = now(),
+                kind = "voice",
+                file = target.path,
+                durationMs = recording.durationMs,
+                waveform = recording.waveform.chunked(step) { it.max().coerceIn(0, 1024) },
+                seen = ownIds(chatId),
+                ephemeral = isEphemeral(chatId),
+            ),
+        ) {
+            // Out of the recorder's hands: it may clean its folder at any time.
+            try {
+                target.parentFile?.mkdirs()
+                if (!recording.file.renameTo(target)) {
+                    recording.file.copyTo(target, overwrite = true)
+                    recording.file.delete()
+                }
+            } catch (_: IOException) {
+                target.delete()
+            }
+        }
+    }
+
+    /** Shows and stores the send before anything leaves the watch. */
+    private fun enqueue(send: PendingSend, takeOver: () -> Unit = {}) {
+        synchronized(lock) {
+            outbox.update { it + send }
+            val stored = scope.launch(io) {
+                takeOver()
+                store.saveOutbox(outbox.value)
+            }
+            launchAttempt(send, stored)
+        }
+    }
+
+    /** Under [lock]. One send per chat at a time, so messages arrive in the order they were written. */
+    private fun launchAttempt(send: PendingSend, stored: Job) {
+        val previous = lanes[send.chatId]
+        lanes[send.chatId] = scope.launch {
+            restored.join()
+            previous?.join()
+            stored.join()
+            settle(send.actionId, attempt(send))
+        }
+    }
+
+    private suspend fun attempt(send: PendingSend): Outcome<JsonObject> {
+        val file = send.file?.let(::File)
+        if (file != null && !file.exists()) return Outcome.Failed(Failure.NotFound)
+        return client.call(
+            method = if (file == null) "sendText" else "sendVoice",
+            // Derived, so that an answer can still be matched after a timeout or a restart.
+            id = SEND_PREFIX + send.actionId,
+            timeoutMs = if (file == null) PhoneClient.TIMEOUT_MS else SLOW_MS,
+            prepare = { node ->
+                file == null ||
+                    withTimeoutOrNull(SLOW_MS) { transport.sendFile(node, Paths.VOICE + send.actionId, file) } == true
+            },
+        ) {
+            put("chatId", send.chatId)
+            put("actionId", send.actionId)
+            if (file == null) {
+                put("text", send.text)
+                send.replyTo?.let { put("replyTo", it) }
+            } else {
+                put("durationMs", send.durationMs)
+                putJsonArray("waveform") { send.waveform.forEach { add(it) } }
+            }
+        }
+    }
+
+    private fun settle(actionId: String, outcome: Outcome<JsonObject>) {
+        val failure = (outcome as? Outcome.Failed)?.reason
+        val chatId = synchronized(lock) {
+            val send = outbox.value.firstOrNull { it.actionId == actionId } ?: return
+            if (send.state == PendingSend.SENT) return
+            val state = when (outcome) {
+                is Outcome.Ok -> when (outcome.value.string("state")) {
+                    "sent" -> PendingSend.SENT
+                    "queued" -> PendingSend.QUEUED
+                    "failed" -> PendingSend.FAILED
+                    else -> PendingSend.UNCONFIRMED
+                }
+                is Outcome.Failed -> when (outcome.reason) {
+                    // The phone may have acted; only a retry with the same action id can tell.
+                    Failure.Timeout, Failure.Internal -> PendingSend.UNCONFIRMED
+                    else -> if (send.uncertain) PendingSend.UNCONFIRMED else PendingSend.FAILED
+                }
+            }
+            val uncertain = when (outcome) {
+                is Outcome.Ok -> state == PendingSend.UNCONFIRMED
+                is Outcome.Failed -> state == PendingSend.UNCONFIRMED
+            }
+            editSend(actionId) { 
+                it.copy(
+                    state = state,
+                    uncertain = uncertain,
+                    settledAt = now(),
+                    file = it.file.takeUnless { state == PendingSend.SENT },
+                )
+            }
+            if (state == PendingSend.SENT) scope.launch(io) { store.voiceFile(actionId).delete() }
+            threads[send.chatId]?.let { thread ->
+                // The one reason the user has to act on elsewhere; the message itself only says "failed".
+                if (failure == Failure.NeedsReview) thread.flow.update { it.copy(error = failure) }
+                settleSeen(send.chatId, thread.flow.value.value?.messages.orEmpty())
+            }
+            send.chatId
+        }
+        if (failure == Failure.ContentHidden) hide(null)
+        if (failure == null) {
+            if (live.shows(chatId)) threadState(chatId).refresher.kick()
+            refreshShownInboxes()
+        }
+    }
+
+    /** Under [lock]. Drops sends that the phone now shows as its own message. */
+    private fun settleSeen(chatId: String, messages: List<Message>) {
+        val mine = outbox.value.filter { it.chatId == chatId }
+        if (mine.isEmpty()) return
+        val found = PendingMessages.match(messages, mine)
+        val time = now()
+        val done = mine.filter { send ->
+            val real = found[send.actionId]
+            when {
+                real != null -> send.state != PendingSend.SENDING && real.status in setOf("sent", "read")
+                // Confirmed, but not recognisable (edited, deleted at once, already far up).
+                send.state == PendingSend.SENT -> time - send.settledAt > UNSEEN_MS
+                else -> false
+            }
+        }.mapTo(HashSet()) { it.actionId }
+        if (done.isEmpty()) return
+        outbox.update { all -> all.filterNot { it.actionId in done } }
+        scope.launch(io) {
+            done.forEach { store.voiceFile(it).delete() }
+            store.saveOutbox(outbox.value)
+        }
+    }
+
+    /** Under [lock]. */
+    private fun editSend(actionId: String, edit: (PendingSend) -> PendingSend): Job {
+        outbox.update { all -> all.map { if (it.actionId == actionId) edit(it) else it } }
+        return scope.launch(io) { store.saveOutbox(outbox.value) }
+    }
+
+    override fun retry(chatId: String, messageId: String) {
+        val actionId = messageId.removePrefix(PendingSend.LOCAL_PREFIX)
+        synchronized(lock) {
+            val send = outbox.value.firstOrNull { it.actionId == actionId && it.chatId == chatId } ?: return
+            // A send that is under way or done must not start twice.
+            if (send.state == PendingSend.SENDING || send.state == PendingSend.SENT) return
+            val stored = editSend(actionId) { it.copy(state = PendingSend.SENDING) }
+            launchAttempt(send, stored)
+        }
+    }
+
+    // Actions
+
+    override suspend fun react(chatId: String, messageId: String, key: String, remove: Boolean): Outcome<Unit> {
+        if (messageId.isLocal()) return Outcome.Failed(Failure.NotAllowed)
+        return act("react", chatId, refreshThread = true) {
+            put("messageId", messageId)
+            put("key", key)
+            put("remove", remove)
+            put("actionId", UUID.randomUUID().toString())
+        }
+    }
+
+    override suspend fun vote(chatId: String, messageId: String, optionIds: List<String>): Outcome<Unit> =
+        act("vote", chatId, refreshThread = true) {
+            put("messageId", messageId)
+            putJsonArray("optionIds") { optionIds.forEach { add(it) } }
+            put("actionId", UUID.randomUUID().toString())
+        }
+
+    override suspend fun markRead(chatId: String, messageId: String?): Outcome<Unit> {
+        // An absent id is the explicit "Mark as read", which sends more than a
+        // "shown" does; a local message must not turn one into the other.
+        val shown = if (messageId?.isLocal() == true) {
+            loadedMessages(chatId).lastOrNull()?.id ?: return Outcome.Ok(Unit)
+        } else {
+            messageId
+        }
+        return act("markRead", chatId, edit = { it.copy(unread = 0, markedUnread = false) }) {
+            shown?.let { put("messageId", it) }
+        }
+    }
+
+    override suspend fun markUnread(chatId: String) =
+        act("markUnread", chatId, edit = { it.copy(markedUnread = true) }) {}
+
+    override suspend fun mute(chatId: String, muted: Boolean, until: Long?) =
+        act("mute", chatId, edit = { it.copy(muted = muted) }) {
+            put("muted", muted)
+            until?.let { put("until", it) }
+        }
+
+    override suspend fun pin(chatId: String, value: Boolean) =
+        act("pin", chatId, edit = { it.copy(pinned = value) }) { put("value", value) }
+
+    override suspend fun archive(chatId: String, value: Boolean) = act("archive", chatId) { put("value", value) }
+
+    override suspend fun remind(chatId: String, dueAt: Long) = act("remind", chatId) {
+        put("dueAt", dueAt)
+        put("actionId", UUID.randomUUID().toString())
+    }
+
+    private suspend fun act(
+        method: String,
+        chatId: String,
+        refreshThread: Boolean = false,
+        edit: ((Chat) -> Chat)? = null,
+        params: JsonObjectBuilder.() -> Unit,
+    ): Outcome<Unit> {
+        restored.join()
+        val fetched = query(method, JsonObject.serializer(), retryNotReady = false) {
+            put("chatId", chatId)
+            params()
+        }
+        if (fetched.outcome is Outcome.Failed) return fetched.outcome
+        if (edit != null) commit(fetched.epoch) { editChat(chatId, edit) }
+        if (!refreshThread) refreshShownInboxes() else if (live.shows(chatId)) threadState(chatId).refresher.kick()
+        return Outcome.Ok(Unit)
+    }
+
+    /** Under [lock]. The phone's own event follows; this only avoids showing the old state until then. */
+    private fun editChat(chatId: String, edit: (Chat) -> Chat) {
+        inboxes.forEach { (filter, state) ->
+            val inbox = state.flow.value.value ?: return@forEach
+            if (inbox.chats.none { it.id == chatId }) return@forEach
+            val chats = inbox.chats.map { if (it.id == chatId) edit(it) else it }
+            state.flow.update { it.copy(value = inbox.copy(chats = chats)) }
+            saveInbox(filter, inbox.copy(chats = chats))
+        }
+        threads[chatId]?.flow?.update { loaded ->
+            loaded.copy(value = loaded.value?.let { it.copy(chat = edit(it.chat)) })
+        }
+    }
+
+    override suspend fun transcribe(chatId: String, messageId: String): Outcome<Transcript> {
+        restored.join()
+        if (messageId.isLocal()) return Outcome.Failed(Failure.NotAllowed)
+        val fetched = query("transcribe", TranscriptAnswer.serializer(), retryNotReady = false, timeoutMs = TRANSCRIBE_MS) {
+            put("chatId", chatId)
+            put("messageId", messageId)
+        }
+        val transcript = when (val outcome = fetched.outcome) {
+            is Outcome.Ok -> outcome.value.transcript
+            is Outcome.Failed -> return outcome
+        }
+        commit(fetched.epoch) {
+            val state = threads[chatId] ?: return@commit
+            val thread = state.flow.value.value ?: return@commit
+            val messages = thread.messages.map { if (it.id == messageId) it.copy(transcript = transcript) else it }
+            state.flow.update { it.copy(value = thread.copy(messages = messages)) }
+        }
+        return Outcome.Ok(transcript)
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class TranscriptAnswer(val transcript: Transcript = Transcript())
+
+    // Images and files
+
+    override suspend fun image(ref: String, px: Int): ByteArray? {
+        restored.join()
+        guardLock()
+        val size = px.coerceIn(1, 480)
+        val key = "$size $ref"
+        images[key]?.let { return it }
+        val before = synchronized(lock) { epoch }
+        withContext(io) { store.image(ref, size) }?.let { stored ->
+            commit(before) { images[key] = stored }
+            return stored
+        }
+        return imageSlots.withPermit {
+            images[key]?.let { return it }
+            if (images.missing(key, now())) return null
+            val fetched = query("image", ImageAnswer.serializer(), retryNotReady = false) {
+                put("ref", ref)
+                put("px", size)
+            }
+            val bytes = when (val outcome = fetched.outcome) {
+                is Outcome.Failed -> {
+                    if (outcome.reason in GONE) images.setMissing(key, now())
+                    return null
+                }
+                is Outcome.Ok -> try {
+                    Base64.getDecoder().decode(outcome.value.data).takeIf { it.isNotEmpty() }
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+            } ?: return null
+            var current = false
+            commit(fetched.epoch) {
+                current = true
+                images[key] = bytes
+                if (ref !in privateRefs) scope.launch(io) { store.saveImage(ref, size, bytes) }
+            }
+            bytes.takeIf { current }
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class ImageAnswer(val data: String = "")
+
+    override suspend fun voiceFile(chatId: String, messageId: String): Outcome<File> {
+        restored.join()
+        guardLock()
+        if (messageId.isLocal()) {
+            val own = store.voiceFile(messageId.removePrefix(PendingSend.LOCAL_PREFIX))
+            return if (own.exists()) Outcome.Ok(own) else Outcome.Failed(Failure.NotFound)
+        }
+        val private = isEphemeral(chatId)
+        val target = if (private) store.shortLivedFile(chatId, messageId) else store.mediaFile(chatId, messageId)
+        if (withContext(io) { target.exists() }) return Outcome.Ok(target)
+
+        val requestId = UUID.randomUUID().toString()
+        val arrived = CompletableDeferred<Boolean>()
+        synchronized(lock) { mediaWaiting[requestId] = target to arrived }
+        try {
+            val fetched = query("media", JsonObject.serializer(), retryNotReady = false, timeoutMs = SLOW_MS, id = requestId) {
+                put("chatId", chatId)
+                put("messageId", messageId)
+            }
+            if (fetched.outcome is Outcome.Failed) return fetched.outcome
+            if (withTimeoutOrNull(SLOW_MS) { arrived.await() } != true) return Outcome.Failed(Failure.Timeout)
+            if (synchronized(lock) { epoch } != fetched.epoch) {
+                withContext(io) { target.delete() }
+                return Outcome.Failed(Failure.ContentHidden)
+            }
+            scope.launch(io) { store.trimMedia() }
+            if (private) scope.launch {
+                delay(SHORT_LIVED_MS)
+                withContext(io) { target.delete() }
+            }
+            return Outcome.Ok(target)
+        } finally {
+            synchronized(lock) { mediaWaiting.remove(requestId) }
+        }
+    }
+
+    /** Where the file of [requestId] belongs, or null when nobody asked for it. */
+    fun mediaTarget(requestId: String): File? = synchronized(lock) { mediaWaiting[requestId]?.first }
+
+    fun onMediaReceived(requestId: String, complete: Boolean) {
+        synchronized(lock) { mediaWaiting[requestId]?.second }?.complete(complete)
+    }
+
+    override suspend fun openOnPhone(chatId: String?): Outcome<Unit> {
+        restored.join()
+        val node = when (val phone = transport.findPhone()) {
+            is Phone.Found -> phone.nodeId
+            Phone.NoApp -> return Outcome.Failed(Failure.NoPhoneApp)
+            Phone.Unreachable -> return Outcome.Failed(Failure.PhoneUnreachable)
+        }
+        val link = chatId?.let(::chat)?.link ?: APP_LINK
+        return if (transport.openLink(node, link)) Outcome.Ok(Unit) else Outcome.Failed(Failure.PhoneUnreachable)
+    }
+
+    // What the phone sends on its own
+
+    /** Returns when the message has been dealt with, files included: the process may be frozen right after. */
+    suspend fun onMessage(nodeId: String, path: String, body: ByteArray) {
+        restored.join()
+        when (path) {
+            Paths.RESPONSE -> client.onResponse(nodeId, body)?.let { late ->
+                if (late.id.startsWith(SEND_PREFIX)) settle(late.id.removePrefix(SEND_PREFIX), client.outcome(late))
+            }
+            Paths.EVENT -> {
+                val event = Frame.unwrap(body)?.let {
+                    runCatching { WireJson.decodeFromString(Event.serializer(), it) }.getOrNull()
+                } ?: return
+                linkState.value = Link.Connected
+                refreshShownInboxes()
+                val chatId = event.chatId
+                if (event.type == "chat" && chatId != null && live.shows(chatId)) threadState(chatId).refresher.kick()
+            }
+        }
+        settleDisk()
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class Event(val type: String = "", val chatId: String? = null)
+
+    /** The phone's published first page. It may be old: Play services deliver it whenever the watch connects. */
+    suspend fun onPublishedInbox(body: ByteArray) {
+        restored.join()
+        guardLock()
+        val inbox = Frame.unwrap(body)?.let {
+            runCatching { WireJson.decodeFromString(Inbox.serializer(), it) }.getOrNull()
+        } ?: return
+        val state = inboxes.getValue(InboxFilter.Main)
+        synchronized(lock) {
+            val current = state.flow.value
+            if (current.value != null && inbox.updatedAt < current.value.updatedAt) return
+        }
+        if (inbox.hidden) {
+            hide(inbox.unread)
+        } else if (!transport.secure && !contentAllowed) {
+            // Possibly published while the watch still had a lock: ask instead. Not
+            // waited for: the answer arrives on the thread this may be running on.
+            state.refresher.kick()
+        } else if (InboxFilter.Main in shownFilters.value) {
+            state.refresher.kick()
+        } else {
+            synchronized(lock) {
+                val old = state.flow.value.value?.chats.orEmpty()
+                val known = old.associateBy { it.id }
+                // Previews of disappearing chats are left out of the published copy only.
+                val first = inbox.chats.map { new -> known[new.id]?.takeIf { new.ephemeral && it.ts == new.ts } ?: new }
+                val ids = first.mapTo(HashSet()) { it.id }
+                setInbox(InboxFilter.Main, state, inbox.copy(chats = first + old.filter { it.id !in ids }), stale = true)
+            }
+        }
+        settleDisk()
+    }
+
+    fun onPhoneChanged() = live.wake()
+
+    private suspend fun settleDisk() = withContext(io) { }
+
+    // Shared
+
+    private suspend fun subscribe(chatId: String?): LiveUpdates.Answer {
+        restored.join()
+        val outcome = query("subscribe", JsonObject.serializer(), retryNotReady = false) {
+            chatId?.let { put("chatId", it) }
+        }.outcome
+        return when ((outcome as? Outcome.Failed)?.reason) {
+            null -> LiveUpdates.Answer.Ok
+            Failure.PhoneUnreachable, Failure.NoPhoneApp, Failure.Timeout, Failure.NotReady -> LiveUpdates.Answer.NoAnswer
+            else -> LiveUpdates.Answer.Refused
+        }
+    }
+
+    private suspend fun fetchHello() {
+        restored.join()
+        val fetched = query("hello", Hello.serializer()) { put("appVersion", appVersion) }
+        val hello = (fetched.outcome as? Outcome.Ok)?.value ?: return
+        if (hello.hidden) hide(hello.unread)
+        synchronized(lock) {
+            helloDone = true
+            helloState.value = hello
+            if (!hello.hidden) scope.launch(io) { store.saveHello(hello) }
+        }
+    }
+
+    private fun refreshVisible() {
+        refreshShownInboxes()
+        live.chats().forEach { threadState(it).refresher.kick() }
+    }
+
+    private fun refreshShownInboxes() = shownFilters.value.keys.forEach { inboxes.getValue(it).refresher.kick() }
+
+    /** One request, decoded. A hidden answer empties the watch before the caller sees it. */
+    private suspend fun <T> query(
+        method: String,
+        decoder: DeserializationStrategy<T>,
+        retryNotReady: Boolean = true,
+        timeoutMs: Long = PhoneClient.TIMEOUT_MS,
+        id: String = UUID.randomUUID().toString(),
+        params: JsonObjectBuilder.() -> Unit,
+    ): Fetched<T> {
+        guardLock()
+        var tries = 0
+        while (true) {
+            val before = synchronized(lock) { epoch }
+            val answer = client.call(method, id, timeoutMs, params = params)
+            if (answer is Outcome.Failed) {
+                // The phone app is still starting; reads can simply be repeated.
+                if (retryNotReady && answer.reason == Failure.NotReady && tries++ < 2) {
+                    delay(NOT_READY_MS)
+                    continue
+                }
+                if (answer.reason != Failure.ContentHidden) return Fetched(before, answer)
+                hide(null)
+                return Fetched(synchronized(lock) { epoch }, answer)
+            }
+            val value = runCatching { WireJson.decodeFromJsonElement(decoder, (answer as Outcome.Ok).value) }
+            return Fetched(before, value.fold({ Outcome.Ok(it) }, { Outcome.Failed(Failure.Internal) }))
+        }
+    }
+
+    /** False when the content was wiped since [before]: the answer must then not bring it back. */
+    private inline fun commit(before: Int, block: () -> Unit): Boolean = synchronized(lock) {
+        (epoch == before).also { if (it) block() }
+    }
+
+    /**
+     * Content fetched while the watch had a lock disappears together with that
+     * lock: the phone would no longer send it, and may be out of reach to say so.
+     */
+    private fun guardLock() {
+        val secure = transport.secure
+        synchronized(lock) {
+            val before = lastSecure
+            if (before == secure) return
+            lastSecure = secure
+            if (before == true) wipe(Loaded(null), Loaded(null))
+            scope.launch(io) { store.filledSecure = secure }
+        }
+    }
+
+    private fun hide(unread: Int?) = synchronized(lock) {
+        val main = inboxes.getValue(InboxFilter.Main).flow.value.value
+        val hidden = Inbox(hidden = true, unread = unread ?: main?.unread ?: 0, updatedAt = now())
+        if (main?.hidden == true && threads.values.all { it.flow.value.value == null }) {
+            inboxes.values.forEach { it.flow.value = Loaded(hidden) }
+            if (main.unread != hidden.unread) saveInbox(InboxFilter.Main, hidden)
+            return@synchronized
+        }
+        wipe(Loaded(hidden), Loaded(null, error = Failure.ContentHidden))
+        saveInbox(InboxFilter.Main, hidden)
+    }
+
+    /** Under [lock]. Unsent messages stay: they are the user's own and are not shown while hidden. */
+    private fun wipe(inbox: Loaded<Inbox>, thread: Loaded<Thread>) {
+        epoch++
+        contentAllowed = false
+        inbox.value?.let { hidden -> helloState.update { it.copy(hidden = true, unread = hidden.unread) } }
+        inboxes.values.forEach { it.flow.value = inbox; it.offset = 0 }
+        threads.values.forEach { it.flow.value = thread; it.cacheRead = true }
+        images.clear()
+        privateRefs.clear()
+        surface = null
+        scope.launch(io) {
+            store.wipeContent()
+            onSnapshot()
+        }
+    }
+
+    private fun chat(chatId: String): Chat? = synchronized(lock) {
+        threads[chatId]?.flow?.value?.value?.chat
+            ?: inboxes.values.firstNotNullOfOrNull { state -> state.flow.value.value?.chats?.firstOrNull { it.id == chatId } }
+    }
+
+    /** Unknown chats count as disappearing ones, so their text stays off the disk. */
+    private fun isEphemeral(chatId: String) = chat(chatId)?.ephemeral != false
+
+    private fun loadedMessages(chatId: String): List<Message> =
+        synchronized(lock) { threads[chatId]?.flow?.value?.value?.messages.orEmpty() }
+
+    private fun ownIds(chatId: String) = loadedMessages(chatId).filter { it.own }.takeLast(PAGE).map { it.id }
+
+    private fun String.isLocal() = startsWith(PendingSend.LOCAL_PREFIX)
+
+    private fun JsonObject.string(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private companion object {
+        const val PAGE = WatchStore.PAGE
+        const val NEVER = -1
+        const val MAX_REFRESH_PAGES = 4
+        const val THREADS_IN_MEMORY = 6
+        const val QUOTE_CHARS = 200
+        const val SEND_PREFIX = "send-"
+        const val APP_LINK = "pl.personal.chat://chat"
+        const val SLOW_MS = 60_000L
+        const val TRANSCRIBE_MS = 120_000L
+        const val NOT_READY_MS = 2_000L
+        const val UNSEEN_MS = 60_000L
+        const val SHORT_LIVED_MS = 10 * 60_000L
+        const val KEEP_UNSENT_MS = 3 * 24 * 60 * 60_000L
+        val GONE = setOf(Failure.NotFound, Failure.NotAllowed, Failure.Unsupported, Failure.TooLarge)
+    }
+}
+
+/** What the tile and the complication draw; anything else changing is no reason to redraw them. */
+internal fun Inbox.surfaceKey(): Any = listOf(hidden, unread, recentChats().map { it.copy(ts = 0, link = null) })
+
+internal fun Inbox.recentChats(): List<Chat> =
+    chats.filterNot { it.muted }.sortedByDescending { it.ts }.take(3)
+
+/** Encoded images, least recently used out first, and the refs the phone said it does not have. */
+internal class ImageMemory(private val maxBytes: Int) {
+    private val entries = LinkedHashMap<String, ByteArray>(16, 0.75f, true)
+    private val missing = HashMap<String, Long>()
+    private var size = 0
+
+    @Synchronized
+    operator fun get(key: String): ByteArray? = entries[key]
+
+    @Synchronized
+    operator fun set(key: String, bytes: ByteArray) {
+        size += bytes.size - (entries.put(key, bytes)?.size ?: 0)
+        val oldest = entries.entries.iterator()
+        while (size > maxBytes && oldest.hasNext()) {
+            size -= oldest.next().value.size
+            oldest.remove()
+        }
+    }
+
+    @Synchronized
+    fun missing(key: String, now: Long) = missing[key]?.let { now - it in 0 until MISSING_MS } == true
+
+    @Synchronized
+    fun setMissing(key: String, now: Long) {
+        if (missing.size > 200) missing.clear()
+        missing[key] = now
+    }
+
+    @Synchronized
+    fun clear() {
+        entries.clear()
+        missing.clear()
+        size = 0
+    }
+
+    private companion object { const val MISSING_MS = 60_000L }
+}

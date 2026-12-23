@@ -48,7 +48,9 @@ if (perfBenchmark) {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4") // For flutter_local_notifications // Workaround for: https://github.com/MaikuB/flutter_local_notifications/issues/2286
     implementation("androidx.core:core-ktx:1.17.0") // For Android Auto
+    implementation("com.google.android.gms:play-services-wearable:20.0.1") // Watch app (wear/PROTOCOL.md)
     testImplementation("junit:junit:4.12") // Pure-Kotlin round capture geometry tests (src/test)
+    testImplementation("org.json:json:20250517") // android.jar only has stubs of it (src/test/…/wear)
 }
 
 

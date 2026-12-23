@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- docs/brand/chatloom-mark.svg as a vector drawable. Keep the geometry and colours in step with it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="48dp" android:height="48dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:pathData="M876.0,490.6 A280,280 0 1 0 643.0,701.3 Q757.8,685.1 817.2,689.1 Q827.2,690.0 830.7,675.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="436" android:startY="144" android:endX="772" android:endY="704">
+                <item android:offset="0" android:color="#67E8F9" />
+                <item android:offset="1" android:color="#06B6D4" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group>
+        <clip-path android:pathData="M876.0,490.6 A280,280 0 1 0 643.0,701.3 Q757.8,685.1 817.2,689.1 Q827.2,690.0 830.7,675.6 Z" />
+        <path android:pathData="M876.0,490.6 A280,280 0 1 0 643.0,701.3 Q757.8,685.1 817.2,689.1 Q827.2,690.0 830.7,675.6 Z" android:strokeWidth="32">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="324" android:startY="144" android:endX="324" android:endY="704">
+                    <item android:offset="0" android:color="#8CFFFFFF" />
+                    <item android:offset="0.45" android:color="#00FFFFFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M876.0,490.6 A280,280 0 1 0 643.0,701.3 Q757.8,685.1 817.2,689.1 Q827.2,690.0 830.7,675.6 Z" android:strokeColor="#3DFFFFFF" android:strokeWidth="5" />
+    </group>
+    <path android:pathData="M148.0,666.6 A280,280 0 1 1 381.0,877.3 Q266.2,861.1 206.8,865.1 Q196.8,866.0 193.3,851.6 Z" android:fillAlpha="0.88">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="252" android:startY="320" android:endX="588" android:endY="880">
+                <item android:offset="0" android:color="#5AA9FF" />
+                <item android:offset="1" android:color="#0A7CFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group>
+        <clip-path android:pathData="M148.0,666.6 A280,280 0 1 1 381.0,877.3 Q266.2,861.1 206.8,865.1 Q196.8,866.0 193.3,851.6 Z" />
+        <path android:pathData="M148.0,666.6 A280,280 0 1 1 381.0,877.3 Q266.2,861.1 206.8,865.1 Q196.8,866.0 193.3,851.6 Z" android:strokeWidth="32" android:strokeAlpha="0.88">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="140" android:startY="320" android:endX="140" android:endY="880">
+                    <item android:offset="0" android:color="#8CFFFFFF" />
+                    <item android:offset="0.45" android:color="#00FFFFFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M148.0,666.6 A280,280 0 1 1 381.0,877.3 Q266.2,861.1 206.8,865.1 Q196.8,866.0 193.3,851.6 Z" android:strokeColor="#3DFFFFFF" android:strokeWidth="5" android:strokeAlpha="0.88" />
+    </group>
+    <group>
+        <clip-path android:pathData="M876.0,490.6 A280,280 0 1 0 643.0,701.3 Q757.8,685.1 817.2,689.1 Q827.2,690.0 830.7,675.6 Z" />
+        <path android:pathData="M148.0,666.6 A280,280 0 1 1 381.0,877.3 Q266.2,861.1 206.8,865.1 Q196.8,866.0 193.3,851.6 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear" android:startX="140" android:startY="320" android:endX="700" android:endY="880">
+                    <item android:offset="0" android:color="#B8E6FBFF" />
+                    <item android:offset="1" android:color="#479CD2FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

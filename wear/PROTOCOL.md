@@ -41,13 +41,22 @@ every content or action method with `content_hidden`, and the published inbox ha
 `hidden:true`, `unread`, and no chats. An unreadable lock state counts as locked.
 The phone remembers the last `secure` value per node; unknown counts as not secure.
 View-once media never leaves the phone. Chats with `ephemeral:true` are never
-written to the watch's disk. Nothing from this protocol is logged except method,
+written to the watch's disk. Play services stores the published inbox on disk, so there
+an ephemeral chat has an empty `preview` and no `previewSender`. Nothing from this protocol is logged except method,
 error code, size and duration.
 
 ## Methods
 
 `actionId`: `[A-Za-z0-9_-]{8,64}`, made once per user action and reused on every
-retry. The phone executes an `actionId` at most once and repeats the stored result.
+retry, also after `failed`. `sent` is final: the phone repeats the stored result.
+The request `id` may repeat on a retry: never dedupe or cache by it.
+Any other state or an error may be retried with the same `actionId`; the phone
+reuses the same Matrix transaction id, so a retry never makes a second message.
+
+`markRead` with `messageId` means "shown up to here": the phone sends a receipt
+only if its own settings send one automatically (in incognito it sends nothing and
+still answers ok). Without `messageId` it is the explicit "Mark as read" action,
+the same as on a phone row; in incognito its receipt is always private.
 
 | Method | Params | Result |
 |---|---|---|
@@ -77,7 +86,9 @@ Event: `{"v":1,"type":"inbox"}`, `{"v":1,"type":"chat","chatId":"…"}`.
 `id` (opaque; a merged person is one chat), `title`, `avatar?` (image ref),
 `networks[]` (`whatsapp`, `messenger`, …; `matrix` for none), `group`, `preview`,
 `previewSender?`, `ts`, `unread`, `markedUnread`, `muted`, `pinned`, `canSend`,
-`sendVia?` (network used for the next message), `voice` `opus|aac|none`, `ephemeral`.
+`sendVia?` (network used for the next message), `voice` `opus|aac|none`, `ephemeral`,
+`link?` (complete deep link for "open on phone", passed on unchanged; absent: only
+open the app).
 
 ### Message
 `id`, `sender`, `own`, `ts`, `kind`
@@ -93,8 +104,19 @@ Text is cut at 4000 characters with `truncated:true`.
 
 ## Phone platform channel `pl.personal.chat/wear`
 
-Native → Dart `request` `{nodeId, json}` → JSON response text. For `sendVoice`
-the native side adds `params.filePath` once the channel file is complete.
-Dart → native: `ready` (requests before it are buffered, 25 s limit),
-`publishInbox {json}`, `event {json}`, `sendFile {nodeId, requestId, path}`,
-`shrinkImage {bytes, maxPx, maxBytes}` → bytes, `nodes` → `[{id,name,nearby}]`.
+Native → Dart: `request` `{nodeId, json}` → JSON response text. For `sendVoice`
+the native side drops any `filePath` sent by the watch and adds its own, inside
+the app's `cacheDir`, once the channel file is complete. Dart deletes the file
+after `sent` or `queued`; the native side sweeps leftovers after an hour.
+
+Dart → native:
+- `ready`: requests before it are buffered, 25 s limit.
+- `publishInbox {json}`: replaces the DataItem even when no watch is connected
+  (also with a hidden, empty inbox when the feature is off, the content must be
+  hidden or the account signs out).
+- `event {json, nodeIds}`: only to those nodes.
+- `sendFile {nodeId, requestId, path}`: completes when the file was read
+  completely (Dart then deletes its copy), throws on failure.
+- `shrinkImage {bytes, maxPx, maxBytes}` → bytes.
+- `nodes` → `[{id, name, nearby}]`: every paired node with the watch app, also
+  unreachable ones, because a published inbox reaches them later.

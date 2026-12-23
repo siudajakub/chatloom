@@ -45,6 +45,7 @@ data class Chat(
     val sendVia: String? = null,
     val voice: String = "none",
     val ephemeral: Boolean = false,
+    val link: String? = null,
 ) {
     val isUnread get() = unread > 0 || markedUnread
 }
