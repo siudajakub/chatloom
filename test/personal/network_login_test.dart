@@ -318,6 +318,26 @@ void main() {
       expect(fields[0].check(''), isNotNull);
     });
 
+    test('a URL-encoded cookie is decoded before the check', () {
+      const cookie = NetworkCookieField(
+        id: 'cookie_token',
+        sources: [NetworkCookieSource(type: 'cookie', name: 'd')],
+        pattern: r'^xoxd-[a-zA-Z0-9/+=]+$',
+      );
+      expect(cookie.check('xoxd-a%2Bb%2Fc%3D'), isNotNull);
+      expect(cookie.normalize('xoxd-a%2Bb%2Fc%3D'), 'xoxd-a+b/c=');
+      expect(cookie.check(cookie.normalize('xoxd-a%2Bb%2Fc%3D')), isNull);
+      // Already decoded, or not an encoding at all: unchanged.
+      expect(cookie.normalize('xoxd-a+b/c='), 'xoxd-a+b/c=');
+      expect(cookie.normalize('100%'), '100%');
+      expect(cookie.normalize('%FF'), '%FF');
+      const token = NetworkCookieField(
+        id: 'auth_token',
+        sources: [NetworkCookieSource(type: 'request_body', name: 'token')],
+      );
+      expect(token.normalize('a%2Bb'), 'a%2Bb');
+    });
+
     test('errors map to kinds with human text', () {
       NetworkLoginErrorKind kind(int status, [String? code]) =>
           NetworkLoginException.from(
@@ -1306,6 +1326,7 @@ void main() {
                   'sources': [
                     {'type': 'cookie', 'name': 'xs'},
                   ],
+                  'pattern': r'^[a-z+=]+$',
                 },
               ],
             },
@@ -1317,7 +1338,7 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (call) async => call.method == 'Clipboard.getData'
-            ? {'text': 'Cookie: c_user=1000; xs=fictional'}
+            ? {'text': 'Cookie: c_user=1000; xs=fict%2Bional%3D'}
             : null,
       );
       addTearDown(
@@ -1355,7 +1376,7 @@ void main() {
         find.byKey(const ValueKey('add-network-submit')),
       );
       await _settle(tester);
-      expect(transport.seen.last.body, {'c_user': '1000', 'xs': 'fictional'});
+      expect(transport.seen.last.body, {'c_user': '1000', 'xs': 'fict+ional='});
       expect(find.text('WhatsApp is connected'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
     });
