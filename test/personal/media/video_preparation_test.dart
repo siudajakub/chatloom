@@ -218,6 +218,88 @@ void main() {
     });
   });
 
+  group('a kept clip goes out as the MP4 it is', () {
+    const lean = <String, Object>{
+      'width': 1280,
+      'height': 720,
+      'durationMs': 20000,
+      'bitrate': 1200000,
+      'frameRate': 30.0,
+    };
+
+    Future<XFile> named(String name, String mime, Uint8List bytes) async {
+      final file = File('${temporary.path}/$name');
+      await file.writeAsBytes(bytes);
+      return XFile(file.path, mimeType: mime);
+    }
+
+    for (final (name, mime, brand) in [
+      ('clip.m4v', 'video/x-m4v', 'M4V '),
+      ('clip.3gp', 'video/3gpp', '3gp5'),
+      ('clip.mov', 'video/quicktime', 'isom'),
+    ]) {
+      test('$name with an MP4 inside', () async {
+        final bytes = miniMp4(brand: brand, mediaBytes: 3000000);
+        encodesTo(File('${temporary.path}/unused.mp4'), info: lean);
+        final (video, _) = await (await named(
+          name,
+          mime,
+          bytes,
+        )).prepareVideo(compress: true, maxUploadSize: 100000000);
+        expect(encodes(), 0);
+        expect((video.name, video.mimeType), ('clip.mp4', 'video/mp4'));
+        expect(video.bytes, bytes);
+      });
+    }
+
+    test('a real QuickTime file is encoded, never only renamed', () async {
+      final bytes = miniMp4(brand: 'qt  ', mediaBytes: 3000000);
+      final output = File('${temporary.path}/encoded.mp4');
+      await output.writeAsBytes(miniMp4());
+      encodesTo(output, info: lean);
+      final file = await named('clip.mov', 'video/quicktime', bytes);
+      final (video, _) = await file.prepareVideo(
+        compress: true,
+        maxUploadSize: 100000000,
+      );
+      expect(encodes(), 1);
+      expect(video.bytes, miniMp4());
+      // Sent without an encode it keeps its own type.
+      final (kept, _) = await file.prepareVideo(
+        compress: false,
+        maxUploadSize: 100000000,
+      );
+      expect((kept.name, kept.mimeType), ('clip.mov', 'video/quicktime'));
+    });
+
+    test('a long lean 1080p clip that fits goes in both qualities', () async {
+      final row = NetworkMediaProfiles.table['messenger']!;
+      final bytes = miniMp4(mediaBytes: 3000000);
+      // 8 minutes at 366 kbit/s: too long to encode for 25 MB, small enough
+      // to go.
+      encodesTo(
+        File('${temporary.path}/unused.mp4'),
+        info: {
+          ...lean,
+          'width': 1920,
+          'height': 1080,
+          'durationMs': 480000,
+          'bitrate': 366000,
+        },
+      );
+      for (final preset in [row.standard, row.hd]) {
+        final file = await named('clip.mp4', 'video/mp4', bytes);
+        final (video, _) = await file.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: preset,
+        );
+        expect(video.bytes, bytes, reason: preset.label);
+      }
+      expect(encodes(), 0);
+    });
+  });
+
   group('the byte limit', () {
     final capped = NetworkMediaPreset.of(
       MediaProfile.standard,
@@ -278,6 +360,81 @@ void main() {
       expect(await File(source.path).exists(), isTrue);
     });
 
+    test('a second encode that breaks says so, not "too long"', () async {
+      var renders = 0;
+      ExactVideoEncoder.debugRender = (from, to, plan) async {
+        renders++;
+        throw StateError('fictional codec');
+      };
+      encodesTo(await sparse('encoded.mp4', 30000000));
+      await expectLater(
+        source.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: capped,
+        ),
+        throwsA(
+          isA<MediaPreparationException>()
+              .having((e) => e is MediaTooLargeException, 'too large', isFalse)
+              .having((e) => e.message, 'message', isNot(contains('Trim'))),
+        ),
+      );
+      expect((encodes(), renders), (1, 1));
+    });
+
+    test('the exact encoder is not asked again once it failed', () async {
+      var renders = 0;
+      ExactVideoEncoder.debugRender = (from, to, plan) async {
+        renders++;
+        throw StateError('fictional codec');
+      };
+      // Economy is under the usual encoder's floor: exact first, then usual,
+      // whose result is measured over the limit.
+      encodesTo(await sparse('encoded.mp4', 30000000));
+      await expectLater(
+        source.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: NetworkMediaPreset.of(
+            MediaProfile.economy,
+            videoMaxBytes: 25000000,
+          ),
+        ),
+        throwsA(isA<MediaTooLargeException>()),
+      );
+      expect((encodes(), renders), (1, 1));
+    });
+
+    test('a cancel while the file is being created starts no encode', () async {
+      final asked = Completer<void>(), gate = Completer<void>();
+      final create = ExactVideoEncoder.debugCreateLease!;
+      late ManagedMediaFile lease;
+      ExactVideoEncoder.debugCreateLease = () async {
+        asked.complete();
+        await gate.future;
+        return lease = await create();
+      };
+      var renders = 0;
+      ExactVideoEncoder.debugRender = (from, to, plan) async => renders++;
+      encodesTo(File('${temporary.path}/unused.mp4'));
+      final job = VideoPrepareJob();
+      final failed = expectLater(
+        source.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          job: job,
+          profile: MediaProfile.economy,
+        ),
+        throwsA(isA<VideoPrepareCancelled>()),
+      );
+      await asked.future;
+      await job.cancel();
+      gate.complete();
+      await failed;
+      expect((encodes(), renders), (0, 0));
+      expect(await lease.file.exists(), isFalse);
+    });
+
     test('a clip too long for it fails before any encode', () async {
       encodesTo(
         File('${temporary.path}/unused.mp4'),
@@ -311,19 +468,26 @@ void main() {
       expect((plans.single.width, plans.single.height), (854, 480));
     });
 
-    test('an exact encode that is not H.264 falls back', () async {
-      ExactVideoEncoder.debugRender = (from, to, plan) =>
-          File(to).writeAsBytes(miniMp4(video: 'hvc1'));
-      final output = File('${temporary.path}/encoded.mp4');
-      await output.writeAsBytes(miniMp4());
-      encodesTo(output);
-      final (video, _) = await source.prepareVideo(
-        compress: true,
-        maxUploadSize: 100000000,
-        profile: MediaProfile.economy,
-      );
-      expect(encodes(), 1);
-      expect(video.bytes, miniMp4());
+    test('an exact encode that is not H.264 with AAC falls back', () async {
+      for (final wrong in [
+        miniMp4(video: 'hvc1'),
+        miniMp4(audio: 'samr'),
+        miniMp4(audio: 'Opus'),
+      ]) {
+        calls.clear();
+        ExactVideoEncoder.debugRender = (from, to, plan) =>
+            File(to).writeAsBytes(wrong);
+        final output = File('${temporary.path}/encoded.mp4');
+        await output.writeAsBytes(miniMp4());
+        encodesTo(output);
+        final (video, _) = await source.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: MediaProfile.economy,
+        );
+        expect(encodes(), 1);
+        expect(video.bytes, miniMp4());
+      }
     });
   });
 

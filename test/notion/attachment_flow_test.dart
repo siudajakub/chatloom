@@ -778,6 +778,72 @@ void main() {
     expect(room.sent.single.msgtype, MessageTypes.Image);
   });
 
+  testWidgets('a failed video probe is no verdict and is tried again', (
+    tester,
+  ) async {
+    final echoes = OutgoingEcho.debugWriter = FakeEchoes();
+    addTearDown(() => OutgoingEcho.debugWriter = null);
+    const channel = MethodChannel('light_compressor');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var probes = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'getMediaInfo') return null;
+      if (++probes == 1) throw PlatformException(code: 'FAILED');
+      return {
+        'width': 320,
+        'height': 240,
+        'durationMs': 1000,
+        'bitrate': 500,
+        'frameRate': 30.0,
+        'mimeType': 'video/mp4',
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final room = _MediaRoom(_MediaClient())
+      ..state(bridgeFeaturesEventType, {
+        'file': {
+          'm.video': {
+            'mime_types': {'video/mp4': 2},
+            'max_size': 50,
+          },
+          // Refuses the text after the clip was let through.
+          'm.file': {
+            'mime_types': {'*/*': 2},
+            'max_size': 2,
+          },
+        },
+      }, key: 'fixture');
+    await open(
+      tester,
+      room,
+      files: [
+        XFile.fromData(
+          Uint8List.fromList(List.filled(64, 0)),
+          name: 'clip.mp4',
+          path: 'clip.mp4',
+          mimeType: 'video/mp4',
+        ),
+        _file(),
+      ],
+    );
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(probes, 1);
+    // The raw clip is over the limit, but nothing says what is sent.
+    expect(find.textContaining('“fictional.txt” is 3 Bytes'), findsOneWidget);
+    expect(find.textContaining('“clip.mp4”'), findsNothing);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(probes, 2, reason: 'the failed probe is not kept');
+    // Measured now: no encode of it fits 50 bytes.
+    expect(find.textContaining('“clip.mp4” is too long'), findsOneWidget);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(probes, 2, reason: 'a good one is');
+    expect(echoes.events, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('an original whose location stays says so before sending', (
     tester,
   ) async {

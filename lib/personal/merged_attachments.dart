@@ -17,6 +17,7 @@ import 'package:chatloom/pages/chat/message_deletion.dart'
     show bridgedNetworkLabel;
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
+import 'package:chatloom/personal/media/mp4_info.dart';
 import 'package:chatloom/personal/media/photo_encoder.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/size_string.dart';
@@ -26,11 +27,23 @@ import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 import 'package:mime/mime.dart';
 
-/// The bridge feature and measurements of one picked file.
+/// The bridge feature and measurements of one picked file; [layout] is what
+/// an MP4 or MOV file says about itself, null for any other.
 typedef MergedAttachmentMeasure = ({
   BridgeFeature feature,
   BridgeMediaRequest media,
+  Mp4Info? layout,
 });
+
+/// Whether [measured] is a video whose size or duration the device could not
+/// tell (the probe failed or timed out). It may work the next time.
+bool isUnmeasuredVideo(MergedAttachmentMeasure measured) {
+  final media = measured.media;
+  return measured.feature == BridgeFeature.video &&
+      ((media.width ?? 0) <= 0 ||
+          (media.height ?? 0) <= 0 ||
+          (media.durationSeconds ?? 0) <= 0);
+}
 
 /// Measures [file] without loading a video into memory: images are read
 /// only for their size, videos are probed natively (best effort).
@@ -48,11 +61,13 @@ Future<MergedAttachmentMeasure> measureMergedAttachment(XFile file) async {
   final kind = MatrixFile.msgTypeFromMime(mime);
   int? width, height;
   double? seconds;
+  Mp4Info? layout;
   if (kind == MessageTypes.Image) {
     try {
       (width, height) = await _imageSize(file, size);
     } catch (_) {}
   } else if (kind == MessageTypes.Video && file.path.isNotEmpty) {
+    layout = await Mp4Info.of(file);
     try {
       final info = await LightCompressor()
           .getMediaInfo(file.path)
@@ -77,6 +92,7 @@ Future<MergedAttachmentMeasure> measureMergedAttachment(XFile file) async {
       height: height,
       durationSeconds: seconds,
     ),
+    layout: layout,
   );
 }
 
@@ -108,25 +124,21 @@ Future<(int?, int?)> _imageSize(XFile file, int size) async {
 /// How the video [measured] is compressed with [preset]; null when it is no
 /// video or could not be measured.
 VideoPlan? _videoPlan(MergedAttachmentMeasure measured, MediaPreset preset) {
-  final media = measured.media;
-  final width = media.width, height = media.height, size = media.sizeBytes;
-  final seconds = media.durationSeconds;
+  final media = measured.media, layout = measured.layout;
+  final size = media.sizeBytes;
   if (measured.feature != BridgeFeature.video ||
-      width == null ||
-      height == null ||
-      width <= 0 ||
-      height <= 0 ||
-      size == null ||
-      seconds == null ||
-      seconds <= 0) {
+      isUnmeasuredVideo(measured) ||
+      size == null) {
     return null;
   }
   return VideoPlan.decide(
-    width: width,
-    height: height,
-    durationMs: (seconds * 1000).round(),
+    width: media.width,
+    height: media.height,
+    durationMs: (media.durationSeconds! * 1000).round(),
     bytes: size,
-    mimeType: media.mimeType,
+    // The file itself says what it is; its name may not.
+    mimeType: layout == null ? media.mimeType : null,
+    compatible: layout?.sendableAsMp4(hevc: preset.videoHevc) ?? true,
     profile: preset,
   );
 }
@@ -148,7 +160,20 @@ BridgeMediaRequest compressedMeasurement(
       return _compressedPhoto(media, preset);
     case BridgeFeature.video:
       final plan = _videoPlan(measured, preset);
-      if (plan == null || plan.skip) return media;
+      if (plan == null) return media;
+      if (plan.skip) {
+        // Kept, and sent as the MP4 it is whatever its name says.
+        final asMp4 =
+            measured.layout?.sendableAsMp4(hevc: preset.videoHevc) ?? false;
+        if (!asMp4 || media.mimeType == 'video/mp4') return media;
+        return BridgeMediaRequest(
+          mimeType: 'video/mp4',
+          sizeBytes: media.sizeBytes,
+          width: media.width,
+          height: media.height,
+          durationSeconds: media.durationSeconds,
+        );
+      }
       final seconds = media.durationSeconds!;
       return BridgeMediaRequest(
         mimeType: 'video/mp4',
@@ -253,6 +278,21 @@ CapabilityResult checkAttachment(
           BridgeFeature.video => 'This video',
           _ => 'This file',
         };
+  if (compressTo != null && isUnmeasuredVideo(measured)) {
+    // Its raw size says nothing about what is sent. Only a network that takes
+    // no MP4 at all refuses it; the preparation measures it again.
+    final evidence = RoomCapabilities.evidenceForFeature(
+      feature,
+      room,
+      media: const BridgeMediaRequest(mimeType: 'video/mp4'),
+    );
+    return evidence.result.status == CapabilityStatus.unavailable
+        ? evidence.result
+        : CapabilityResult(
+            CapabilityStatus.unverified,
+            '$what couldn’t be checked before sending.',
+          );
+  }
   final limit = compressTo?.videoMaxBytes;
   if (compressTo != null && limit != null) {
     final plan = _videoPlan(measured, compressTo);

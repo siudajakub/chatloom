@@ -296,10 +296,21 @@ class _Item {
   final ImageProvider? image;
   Future<Uint8List?>? videoFrame;
 
-  /// Read once: a photo's header or a video's probe.
-  late final Future<MergedAttachmentMeasure> measured = measureMergedAttachment(
-    file,
-  );
+  /// Read once: a photo's header or a video's probe. A probe that failed is
+  /// not kept, so the next look tries again.
+  Future<MergedAttachmentMeasure> get measured => _measured ??= _measure();
+  Future<MergedAttachmentMeasure>? _measured;
+
+  Future<MergedAttachmentMeasure> _measure() async {
+    var known = false;
+    try {
+      final result = await measureMergedAttachment(file);
+      known = !isUnmeasuredVideo(result);
+      return result;
+    } finally {
+      if (!known) _measured = null;
+    }
+  }
 
   /// Whether its location can be removed without encoding it again.
   late final Future<bool> cleanable = canCleanOriginal(

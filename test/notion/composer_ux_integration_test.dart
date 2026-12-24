@@ -349,6 +349,7 @@ void main() {
     Future<MergedAttachmentMeasure> measure(XFile _) async => (
       feature: BridgeFeature.upload,
       media: const BridgeMediaRequest(mimeType: 'text/plain', sizeBytes: 9),
+      layout: null,
     );
     final status = RoomCapabilities.forFeature(
       BridgeFeature.upload,

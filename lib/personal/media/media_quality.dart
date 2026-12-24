@@ -577,6 +577,10 @@ class VideoPlan {
     var maxSide = profile.videoMaxSide;
     var fps = profile.videoMaxFps;
     var tooLarge = false, starved = false;
+    if (room < MediaQuality.videoMinBitrate && mp4 && fits && fpsOk) {
+      // Too long to encode for this limit, but lean enough to go as it is.
+      return keep;
+    }
     if (room < video) {
       final side = room >= 3500 * 1000
           ? 1920

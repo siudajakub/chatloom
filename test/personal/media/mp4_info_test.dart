@@ -62,6 +62,73 @@ void main() {
     expect(cleaned.where((b) => b == 7).length, greaterThanOrEqualTo(64));
   });
 
+  group('however the file is laid out, the picture stays where it was', () {
+    Uint8List file({
+      required bool moovFirst,
+      required bool farOffsets,
+      required bool wideMedia,
+      bool private = true,
+    }) => miniMp4(
+      moovFirst: moovFirst,
+      farOffsets: farOffsets,
+      wideMedia: wideMedia,
+      location: private,
+      dataTrack: private ? 'fictional-position' : null,
+    );
+    for (final (moovFirst, farOffsets, wideMedia) in [
+      (false, false, false),
+      (true, false, false),
+      (false, true, false),
+      (false, false, true),
+      (true, true, true),
+    ]) {
+      test('index first $moovFirst, co64 $farOffsets, 64-bit mdat '
+          '$wideMedia', () async {
+        final source = file(
+          moovFirst: moovFirst,
+          farOffsets: farOffsets,
+          wideMedia: wideMedia,
+        );
+        expect(firstSample(source), List.filled(64, 7), reason: 'fixture');
+        final cleaned = (await cleanVideoBytes(source))!;
+        expect(cleaned.length, source.length);
+        expect(firstSample(cleaned), firstSample(source));
+        expect(_text(cleaned), isNot(contains('+52.2297')));
+        expect(_text(cleaned), isNot(contains('fictional-position')));
+        final info = (await Mp4Info.ofBytes(cleaned))!;
+        expect((info.videoCodec, info.audioCodec), ('avc1', 'mp4a'));
+        expect(info.cleanable, isTrue);
+        // Without anything private the very same bytes go out.
+        final plain = file(
+          moovFirst: moovFirst,
+          farOffsets: farOffsets,
+          wideMedia: wideMedia,
+          private: false,
+        );
+        expect(await cleanVideoBytes(plain), same(plain));
+      });
+    }
+
+    test('a fragmented file keeps its fragments byte for byte', () async {
+      final source = miniFragmentedMp4(location: true);
+      final cleaned = (await cleanVideoBytes(source))!;
+      expect(cleaned.length, source.length);
+      expect(_text(cleaned), isNot(contains('+52.2297')));
+      final at = _text(source).indexOf('moof') - 4;
+      expect(cleaned.sublist(at), source.sublist(at));
+      expect((await Mp4Info.ofBytes(cleaned))!.isH264, isTrue);
+    });
+
+    test('a position track in fragments is refused', () async {
+      expect(
+        await cleanVideoBytes(
+          miniFragmentedMp4(dataTrack: 'fictional-position'),
+        ),
+        isNull,
+      );
+    });
+  });
+
   test('data after the last box is dropped', () async {
     final source = miniMp4(trailing: '\u0000\u0000fictional-trailer');
     final cleaned = (await cleanVideoBytes(source))!;

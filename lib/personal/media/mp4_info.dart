@@ -56,6 +56,13 @@ class Mp4Info {
   /// No sound, or AAC.
   bool get isAacOrSilent => audioCodec == null || audioCodec == 'mp4a';
 
+  /// Whether the file may go out as it is, as an MP4: H.264 ([hevc] too
+  /// where the network and its bridge pass that on) and AAC, whose private
+  /// data can be removed without an encode. Whatever its name says (`.m4v`,
+  /// `.3gp`, a `.mov` with an MP4 brand); a QuickTime file never.
+  bool sendableAsMp4({required bool hevc}) =>
+      cleanable && !quickTime && (isH264 || (hevc && isHevc)) && isAacOrSilent;
+
   /// Reads the boxes of [file], not its media data. Null when it is no MP4
   /// or MOV file, or a damaged one.
   static Future<Mp4Info?> of(XFile file) async {

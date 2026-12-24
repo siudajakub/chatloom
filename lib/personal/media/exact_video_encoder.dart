@@ -47,18 +47,22 @@ abstract final class ExactVideoEncoder {
   static Future<ManagedMediaFile> Function()? debugCreateLease;
 
   /// The encode of the video at [source] ([sourceWidth] px wide as stored).
-  /// [task] names it for [cancel]. Throws when the device cannot make an
-  /// H.264 file of it (an HDR clip may come out as HEVC).
+  /// [task] names it for [cancel]; [cancelled] is asked once the encode is
+  /// about to start, when [cancel] has nothing to stop yet. Throws when the
+  /// device cannot make an H.264/AAC file of it (an HDR clip may come out as
+  /// HEVC, AMR or Opus sound may be copied).
   static Future<ManagedMediaFile> encode({
     required String source,
     required int sourceWidth,
     required VideoPlan plan,
     required String task,
+    bool Function()? cancelled,
     void Function(double done)? onProgress,
   }) async {
     final lease = await (debugCreateLease ?? createVideoRenderLease)();
     StreamSubscription<ProgressModel>? progress;
     try {
+      if (cancelled?.call() ?? false) throw const MediaPreparationException();
       final render = debugRender;
       if (render != null) {
         await render(source, lease.file.path, plan);
@@ -90,7 +94,7 @@ abstract final class ExactVideoEncoder {
         );
       }
       final info = await Mp4Info.of(XFile(lease.file.path));
-      if (info == null || !info.isH264) {
+      if (info == null || !info.isH264 || !info.isAacOrSilent) {
         throw const MediaPreparationException();
       }
       return lease;
