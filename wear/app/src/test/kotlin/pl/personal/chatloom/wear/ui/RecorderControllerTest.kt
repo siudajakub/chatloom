@@ -21,7 +21,7 @@ import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 class RecorderControllerTest {
     private val engine = FakeRecorder()
     private val folder = Files.createTempDirectory("voice").toFile()
-    private fun TestScope.recorder() = RecorderController(engine, backgroundScope, VoiceFormat.Opus, { File(folder, "note.$it") }, { currentTime })
+    private fun TestScope.recorder() = RecorderController(engine, backgroundScope, { VoiceFormat.Opus }, { File(folder, "note.$it") }, { currentTime })
     private fun files() = folder.listFiles().orEmpty().size
 
     @Test fun `records, stops and hands a finished file over once`() = runTest {

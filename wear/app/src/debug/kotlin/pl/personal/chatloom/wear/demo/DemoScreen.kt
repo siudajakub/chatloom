@@ -9,7 +9,6 @@ import pl.personal.chatloom.wear.data.InboxFilter
 import pl.personal.chatloom.wear.data.Link
 import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.ui.AppViewModel
-import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 
 /** Every screen worth a picture, by the name `adb` and the screenshot tests use. */
 enum class DemoScreen(
@@ -37,8 +36,8 @@ enum class DemoScreen(
     ReplyQuote(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a3"), Routes.reply("p:anna", "a3")) }),
     ReplyDraft(draft = "I'm running ten minutes late, sorry!", routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }),
     Emoji(routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna"), Routes.emoji("p:anna")) }),
-    Voice(routes = { listOf(Routes.chat("p:anna"), Routes.voice("p:anna", VoiceFormat.Opus)) }),
-    VoiceReply(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a3"), Routes.reply("p:anna", "a3"), Routes.voice("p:anna", VoiceFormat.Opus, "a3")) }),
+    Voice(routes = { listOf(Routes.chat("p:anna"), Routes.voice("p:anna")) }),
+    VoiceReply(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a3"), Routes.reply("p:anna", "a3"), Routes.voice("p:anna", "a3")) }),
     Message(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a9")) }),
     MessageVoice(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a6")) }),
     MessageTranscribe(routes = { listOf(Routes.chat("r:mama"), Routes.message("r:mama", "m7")) }),

@@ -52,7 +52,9 @@ messages.
 
 `updatedAt` of an inbox never goes back: the phone uses max(now, last + 1) and
 keeps the last value across processes, whatever its clock does. The watch ignores
-a published inbox that is older than what it has.
+a published inbox that is older than the newest it has seen, also after a sign-out or
+a restart. A time more than 10 minutes ahead of the watch's own clock does not count,
+so that a wrong clock cannot lock the watch out.
 
 Unknown fields are ignored; unknown enum values map to a safe default
 (`kind: other`). Times are epoch milliseconds (UTC).
@@ -104,6 +106,15 @@ answers `unsupported`, before anything is shown or sent, when a recording surely
 not fit the network. That is final for this recording: the watch shows it as not sent
 and offers no retry.
 
+`route` is the `Chat.route` that was on the screen when the user confirmed, for a
+recording the one it was started with. The watch stores it with the message and sends
+the same one on every try, also after a restart. An action that is already bound to a
+room stays there. Otherwise the phone sends to that route if it still belongs to the
+chat and can take messages; if not, it answers `not_allowed` and sends nothing, never
+to another network. A recording's format is checked against that room. Without `route`
+the phone chooses, as for a chat that is not merged. With `replyTo` the message
+decides: the watch sends no `route`, and the phone ignores one.
+
 `markRead` with `messageId` means "shown up to here": the phone sends a receipt
 only if its own settings send one automatically (in incognito it sends nothing and
 still answers ok). Without `messageId` it is the explicit "Mark as read" action,
@@ -114,8 +125,8 @@ the same as on a phone row; in incognito its receipt is always private.
 | `hello` | `appVersion` | `protocol`, `account`, `accent` `#RRGGBB`, `bubbleTop`, `bubbleBottom`, `quickReplies[]`, `reactions[]`, `hidden`, `unread` |
 | `inbox` | `filter` `main\|aside\|requests\|unread\|all`, `query?`, `offset`, `limit`≤30 | `account`, `hidden`, `glance`, `unread`, `updatedAt`, `chats[]`, `hasMore`, `rev?` |
 | `messages` | `chatId`, `before?` (cursor), `limit`≤30 | `chat`, `messages[]` oldest first, `cursor?`, `hasMore`, `reactions[]`, `rev?` |
-| `sendText` | `chatId`, `text`, `actionId`, `replyTo?` | `state` |
-| `sendVoice` | `chatId`, `actionId`, `durationMs`, `waveform[]` 0–1024 ≤100, `replyTo?` | `state` |
+| `sendText` | `chatId`, `text`, `actionId`, `replyTo?`, `route?` | `state` |
+| `sendVoice` | `chatId`, `actionId`, `durationMs`, `waveform[]` 0–1024 ≤100, `replyTo?`, `route?` | `state` |
 | `react` | `chatId`, `messageId`, `key`, `remove`, `actionId` | – |
 | `vote` | `chatId`, `messageId`, `optionIds[]`, `actionId` | – |
 | `markRead` | `chatId`, `messageId?` (newest shown) | – |
@@ -148,7 +159,9 @@ Event: `{"v":1,"type":"inbox"}`, `{"v":1,"type":"chat","chatId":"…"}`.
 `id` (opaque; a merged person is one chat), `title`, `avatar?` (image ref),
 `networks[]` (`whatsapp`, `messenger`, …; `matrix` for none), `group`, `preview`,
 `previewSender?`, `ts`, `unread`, `markedUnread`, `muted`, `pinned`, `canSend`,
-`sendVia?` (network used for the next message), `voice` `opus|aac|none`, `ephemeral`,
+`sendVia?` (network used for the next message), `route?` (opaque: the room a new message
+would go to now; only for a merged chat with `canSend`; treated like `chatId`, never
+logged), `voice` `opus|aac|none`, `ephemeral`,
 `link?` (complete deep link for "open on phone", passed on unchanged; absent: only
 open the app).
 
@@ -176,7 +189,8 @@ After 24 hours it becomes `failed`. `unconfirmed` (it may have arrived) is never
 repeated without the user. A `not_ready` answer to a send is repeated twice, 5 s apart.
 The text of a disappearing chat is only in memory: when the system ends the watch app,
 such a waiting message is lost. `canRetry:false`, on the watch only too, marks a
-recording that the phone answered with `unsupported`.
+recording that the phone answered with `unsupported`. `replyToId`, on the watch only,
+is the `id` of the message that a pending message answers.
 
 ## Phone platform channel `pl.personal.chat/wear`
 

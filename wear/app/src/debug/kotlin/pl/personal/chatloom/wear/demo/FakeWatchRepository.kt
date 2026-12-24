@@ -104,19 +104,21 @@ class FakeWatchRepository(
         return if (failStore) Outcome.Failed(Failure.Internal) else null
     }
 
-    override suspend fun sendText(chatId: String, text: String, replyTo: String?): Outcome<Unit> {
+    override suspend fun sendText(chatId: String, text: String, replyTo: String?, route: String?): Outcome<Unit> {
         store()?.let { return it }
-        calls += "text $chatId ${replyTo ?: "-"} $text"
+        calls += "text $chatId ${replyTo ?: "-"} $text" + via(route)
         push(chatId, "text", text, replyTo)
         return Outcome.Ok(Unit)
     }
 
-    override suspend fun sendVoice(chatId: String, recording: Recording, replyTo: String?): Outcome<Unit> {
+    override suspend fun sendVoice(chatId: String, recording: Recording, replyTo: String?, route: String?): Outcome<Unit> {
         store()?.let { return it }
-        calls += "voice $chatId ${replyTo ?: "-"} ${recording.file.extension}"
+        calls += "voice $chatId ${replyTo ?: "-"} ${recording.file.extension}" + via(route)
         push(chatId, "voice", "Voice message", replyTo, Media(durationMs = recording.durationMs, playable = true))
         return Outcome.Ok(Unit)
     }
+
+    private fun via(route: String?) = if (route == null) "" else " via $route"
 
     private var pushed = 0
 
@@ -125,7 +127,7 @@ class FakeWatchRepository(
         thread.copy(
             messages = thread.messages + Message(
                 "local:${++pushed}", "You", true, clock(), kind, text, status = status, media = media,
-                replyTo = quoted?.let { Quote(it.sender, it.text) }, network = quoted?.network ?: thread.chat.sendVia,
+                replyTo = quoted?.let { Quote(it.sender, it.text) }, replyToId = replyTo, network = quoted?.network ?: thread.chat.sendVia,
             ),
         )
     }

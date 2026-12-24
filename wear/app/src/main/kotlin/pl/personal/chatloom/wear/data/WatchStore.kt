@@ -21,8 +21,10 @@ internal data class PendingSend(
     val text: String = "",
     val replyTo: String? = null,
     val quote: Quote? = null,
-    /** Of the message replied to, when that is known: the reply goes there. */
+    /** Where it goes, as far as known: of the message replied to, or of the [route]. */
     val network: String? = null,
+    /** [Chat.route] as the user saw it, the same on every try. Null for a reply: its message decides. */
+    val route: String? = null,
     val file: String? = null,
     val durationMs: Long = 0,
     val waveform: List<Int> = emptyList(),
@@ -85,6 +87,7 @@ internal class WatchStore(
     private val secureMark = File(root, "secure")
     private val reportedMark = File(root, "secure-reported")
     private val accountMark = File(root, "account")
+    private val newestMark = File(root, "newest")
     private val drawnMark = File(content, "drawn")
     private val contentMark = File(content, "allowed")
 
@@ -226,6 +229,11 @@ internal class WatchStore(
     var account: String?
         get() = mark(accountMark)?.takeIf { it.isNotEmpty() }
         set(value) = setMark(accountMark, value)
+
+    /** The phone's time of the newest list seen. Outlives every wipe, so that nothing older comes back after one. */
+    var newest: Long
+        get() = mark(newestMark)?.toLongOrNull() ?: 0
+        set(value) = setMark(newestMark, value.toString())
 
     /** What the surfaces were last asked to draw. Goes with the content, so that a wipe is always drawn. */
     var drawn: Drawn?

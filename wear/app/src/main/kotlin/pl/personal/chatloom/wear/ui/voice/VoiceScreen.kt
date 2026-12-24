@@ -105,18 +105,38 @@ import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 
-class VoiceViewModel(app: AppViewModel, format: VoiceFormat, private val saved: SavedStateHandle) : ViewModel() {
+class VoiceViewModel(app: AppViewModel, private val saved: SavedStateHandle) : ViewModel() {
     private val services = app.services
+
+    /**
+     * Where the recording goes: what the screen said when the user started it. The chat may
+     * choose another network since then, but the file has the format of this one.
+     * Saved without the quote, which is content and comes from the conversation anyway.
+     */
+    var aimed by mutableStateOf<Target?>(
+        saved.get<ArrayList<String?>>("aim")?.let { (network, route, voice) -> Target(null, network, route, voice?.let(VoiceFormat::valueOf)) },
+    )
+        private set
+
+    fun aim(at: Target) {
+        aimed = at.copy(quote = null)
+        saved["aim"] = arrayListOf(at.network, at.route, at.voice?.name)
+    }
+
     val recorder = RecorderController(
         engine = services.recorder(),
         scope = viewModelScope,
-        format = format,
+        format = { aimed?.voice ?: VoiceFormat.Opus },
         newFile = { extension -> File(services.recordings.apply { mkdirs() }, "${UUID.randomUUID()}.$extension") },
         now = SystemClock::elapsedRealtime,
     )
 
     // Hidden content includes what the user was just saying into it.
-    private val forget = app.onWipe(recorder::close)
+    private val forget = app.onWipe {
+        recorder.close()
+        aimed = null
+        saved.remove<ArrayList<String?>>("aim")
+    }
 
     init {
         // A finished note survives the process; an unfinished one was closed when the screen paused.
@@ -143,7 +163,7 @@ private const val DraftId = "recording"
 private val Running = RecorderState.Recording(0, 0f)
 
 @Composable
-fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, target: Target, onSent: () -> Unit) {
+fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, current: Target, onSent: () -> Unit) {
     val app = LocalApp.current
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -151,6 +171,9 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, target:
     val live = recorder.state.collectAsStateWithLifecycle()
     // The level moves twenty times a second; only the ring and the digits follow it.
     val state by remember(live) { derivedStateOf { live.value.let { if (it is RecorderState.Recording) Running else it } } }
+    // Follows the chat until a recording starts, then stays with it.
+    val fixed = state is RecorderState.Recording || state is RecorderState.Recorded
+    val target = model.aimed?.takeIf { fixed }?.copy(quote = current.quote) ?: current
     var refused by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refused = !granted
@@ -194,7 +217,7 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, target:
                     app.player.stop()
                     recorder.handOver()?.let { recording ->
                         app.sendVoice(
-                            chatId, recording, replyTo,
+                            chatId, recording, replyTo, target.route,
                             onStored = {
                                 haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                                 if (here.get()) onSent()
@@ -208,6 +231,7 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, target:
             RecorderState.HandedOver -> Unit
             else -> Record(now, live, target) {
                 app.player.stop()
+                if (now !is RecorderState.Recording) model.aim(target)
                 if (now is RecorderState.Recording || allowed()) recorder.toggle() else ask.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
@@ -218,21 +242,20 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, target:
 @Composable
 private fun digits(size: Dp) = TextStyle(fontSize = with(LocalDensity.current) { size.toSp() }, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
 
-/** One line: which message the recording answers, and over which network. */
+/** One line: which message the recording answers, and over which network it goes. */
 @Composable
-private fun AnsweredLine(quote: String, network: String?, modifier: Modifier) {
-    val name = networkName(network)
-    Row(
-        modifier.clearAndSetSemantics { contentDescription = "Replying to $quote" + (name?.let { ", via $it" } ?: "") },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+private fun TargetLine(target: Target, modifier: Modifier) {
+    val name = networkName(target.network)
+    val spoken = listOfNotNull(target.quote?.let { "Replying to $it" }, name?.let { "via $it" }).joinToString(", ")
+    if (spoken.isEmpty()) return
+    Row(modifier.clearAndSetSemantics { contentDescription = spoken }, verticalAlignment = Alignment.CenterVertically) {
         if (name != null) {
-            NetworkGlyph(network!!, 13.dp, color = Ink.TextSecondary, cutout = Ink.Background)
+            NetworkGlyph(target.network!!, 13.dp, color = Ink.TextSecondary, cutout = Ink.Background)
         } else {
             Icon(Icons.AutoMirrored.Outlined.Reply, null, Modifier.size(14.dp), tint = Ink.TextSecondary)
         }
         Spacer(Modifier.width(5.dp))
-        Text(quote, style = Type.Preview, color = Ink.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(target.quote ?: "via $name", style = Type.Preview, color = Ink.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -254,20 +277,22 @@ private fun Record(state: RecorderState, live: State<RecorderState>, target: Tar
         }
     }
     val time by remember(live) { derivedStateOf { Times.duration((live.value as? RecorderState.Recording)?.elapsedMs ?: 0) } }
-    val hint by remember(live, target) { derivedStateOf { advice(live.value, target.network) } }
+    val hint by remember(live, target) { derivedStateOf { advice(live.value, target) } }
     // A large hint needs the room of a large ring, or the time ends up under the clock.
     val large = LocalDensity.current.fontScale > 1.15f
     Column(Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = if (large) 12.dp else 0.dp), Arrangement.Center, Alignment.CenterHorizontally) {
         // Before the recording there is no time to show, but a reply has to say what it answers.
-        if (target.quote != null && !recording) AnsweredLine(target.quote, target.network, Modifier.padding(bottom = 8.dp)) else Text(
+        if (target.quote != null && !recording) TargetLine(target, Modifier.padding(bottom = 8.dp)) else Text(
             time, Modifier.semantics { contentDescription = if (recording) "Recording" else "Ready to record" },
             style = digits(26.dp), color = if (recording) Ink.Text else Ink.TextTertiary,
         )
-        val ring = if (recording) Ink.Danger else LocalPalette.current.accentFill
+        // The chat can move to a network without voice while this screen is open.
+        val enabled = recording || target.voice != null
+        val ring = if (recording) Ink.Danger else if (enabled) LocalPalette.current.accentFill else Ink.Border
         Box(
             Modifier.padding(vertical = if (large) 2.dp else 4.dp).size(if (large) 86.dp else 98.dp).drawBehind {
                 if (recording) drawCircle(ring.copy(alpha = .28f), radius = size.minDimension / 2 * (.72f + .28f * level.value))
-            }.clip(Radius.Pill).clickable(role = Role.Button, onClick = onToggle)
+            }.clip(Radius.Pill).clickable(enabled = enabled, role = Role.Button, onClick = onToggle)
                 .semantics { contentDescription = if (recording) "Stop recording" else "Start recording" },
             Alignment.Center,
         ) {
@@ -282,16 +307,17 @@ private fun Record(state: RecorderState, live: State<RecorderState>, target: Tar
     }
 }
 
-private fun advice(state: RecorderState, network: String?): String {
+private fun advice(state: RecorderState, target: Target): String {
     if (state is RecorderState.Recording) {
         val left = RecorderController.MaxMs - state.elapsedMs
         return if (left <= 30_000) "${(left + 999) / 1000} s left" else "Tap to stop"
     }
     return when {
+        target.voice == null -> "No voice messages here"
         (state as? RecorderState.Ready)?.tooShort == true -> "Too short, try again"
         state == RecorderState.Failed -> "The microphone is busy"
         // With several networks to choose from, the one it goes to is what the user must know first.
-        else -> networkName(network)?.let { "Record for $it" } ?: "Tap to record"
+        else -> networkName(target.network)?.let { "Record for $it" } ?: "Tap to record"
     }
 }
 
@@ -306,9 +332,9 @@ private fun Review(recording: Recording, target: Target, onPlay: () -> Unit, onD
     val accent = LocalPalette.current.accent
     val side = LocalConfiguration.current.screenWidthDp.dp * .6f
     Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-        if (target.quote != null) AnsweredLine(target.quote, target.network, Modifier.padding(horizontal = 34.dp))
+        TargetLine(target, Modifier.padding(horizontal = 34.dp))
         Text(time, style = digits(24.dp), color = Ink.Text)
-        Spacer(Modifier.height(if (target.quote != null) 4.dp else 8.dp))
+        Spacer(Modifier.height(if (target.quote != null || target.network != null) 4.dp else 8.dp))
         Box(
             Modifier.width(side).height(34.dp).clearAndSetSemantics { }.drawBehind {
                 val bars = 26

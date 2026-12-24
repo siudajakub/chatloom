@@ -74,26 +74,25 @@ import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
-import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 
 /**
  * Sends at most one message for the life of the screen it belongs to: every
  * way to send closes that screen, so a second tap has nothing left to send.
  * Only a send the watch could not store gives the screen its turn back; the
- * draft stays until then.
+ * draft stays until then. [route]: the one whose network the user has read.
  */
 @Composable
-fun rememberSendOnce(chatId: String, replyTo: String?, onSent: () -> Unit): (String) -> Unit {
+fun rememberSendOnce(chatId: String, replyTo: String?, route: String?, onSent: () -> Unit): (String) -> Unit {
     val app = LocalApp.current
     val haptics = LocalHapticFeedback.current
     val sent = remember { AtomicBoolean(false) }
     val here = remember { AtomicBoolean(true) }
     DisposableEffect(Unit) { onDispose { here.set(false) } }
-    return remember(chatId, replyTo, onSent) {
+    return remember(chatId, replyTo, route, onSent) {
         { text ->
             if (sent.compareAndSet(false, true)) {
                 app.sendText(
-                    chatId, text, replyTo,
+                    chatId, text, replyTo, route,
                     onStored = {
                         app.setDraft(chatId, null)
                         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -111,8 +110,8 @@ fun ReplyScreen(
     model: ChatViewModel,
     replyTo: String?,
     onSent: () -> Unit,
-    onVoice: (VoiceFormat) -> Unit,
-    onEmoji: () -> Unit,
+    onVoice: () -> Unit,
+    onEmoji: (route: String?) -> Unit,
     onActions: () -> Unit,
 ) {
     val app = LocalApp.current
@@ -123,10 +122,7 @@ fun ReplyScreen(
     val chat = open ?: app.known[chatId] ?: Chat(chatId)
     val original by model.thread.select(replyTo) { it.message(replyTo) }
     val target = chat.target(replyTo, original)
-    // A merged chat holds networks that record differently, or not at all; which one it is, only the message tells.
-    val unknown = replyTo != null && original == null && chat.networks.size > 1
-    val format = if (unknown) null else VoiceFormat.of(chat.voiceFor(original))
-    val send = rememberSendOnce(chatId, replyTo, onSent)
+    val send = rememberSendOnce(chatId, replyTo, target.route, onSent)
     var draft by remember { mutableStateOf(app.draft(chatId)) }
     val write = rememberTextInput("Message") { text ->
         app.setDraft(chatId, text)
@@ -159,9 +155,9 @@ fun ReplyScreen(
                 ) {
                     // A longer header moves this row to where the screen has no room for words under it.
                     val named = target.quote == null && !offline
-                    if (format != null) Way(Icons.Filled.Mic, "Voice".takeIf { named }, "Record a voice message", true) { onVoice(format) }
-                    Way(Icons.Outlined.Keyboard, "Text".takeIf { named }, "Dictate or type", format == null, write)
-                    Way(Icons.Outlined.EmojiEmotions, "Emoji".takeIf { named }, "Send an emoji", false, onEmoji)
+                    if (target.voice != null) Way(Icons.Filled.Mic, "Voice".takeIf { named }, "Record a voice message", true, onVoice)
+                    Way(Icons.Outlined.Keyboard, "Text".takeIf { named }, "Dictate or type", target.voice == null, write)
+                    Way(Icons.Outlined.EmojiEmotions, "Emoji".takeIf { named }, "Send an emoji", false) { onEmoji(target.route) }
                 }
             }
             items(quickReplies.size, key = { "quick$it" }) { index ->

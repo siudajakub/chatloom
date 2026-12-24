@@ -54,6 +54,26 @@ class PendingMessagesTest {
     }
 
     @Test
+    fun itNamesTheMessageItAnswers() {
+        val reply = send("a").copy(replyTo = "$7")
+        assertEquals("$7", PendingMessages.show(emptyList(), listOf(reply), null).single().replyToId)
+        // Also under its local id, once the phone shows it as failed.
+        val failed = PendingMessages.show(listOf(own("$1", "a", "failed")), listOf(reply), null).single()
+        assertEquals("local:a" to "$7", failed.id to failed.replyToId)
+        // Never on the wire or the disk.
+        assertEquals(false, "replyToId" in WireJson.encodeToString(Message.serializer(), failed))
+    }
+
+    @Test
+    fun aChangedRouteDoesNotRenameWhatIsOnItsWay() {
+        val noted = send("a").copy(route = "r1", network = "messenger")
+        val unknown = send("b").copy(route = "r2")
+        val current = send("c").copy(route = "r3")
+        val shown = PendingMessages.show(emptyList(), listOf(noted, unknown, current), "whatsapp", "r3")
+        assertEquals(listOf("messenger", null, "whatsapp"), shown.map { it.network })
+    }
+
+    @Test
     fun whatThePhoneCanNeverSendOffersNoRetry() {
         val refused = send("a", state = PendingSend.FAILED).copy(refused = true)
         val shown = PendingMessages.show(emptyList(), listOf(refused, send("b", state = PendingSend.FAILED)), null)

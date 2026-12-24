@@ -19,6 +19,7 @@ internal class FakePhone(private val scope: CoroutineScope) : PhoneTransport {
     val files = mutableMapOf<String, ByteArray>()
     val links = mutableListOf<String>()
     var takesFiles = true
+    var fileMs = 0L
     var active = 0
     var mostActive = 0
     val changes = MutableSharedFlow<Unit>()
@@ -51,6 +52,7 @@ internal class FakePhone(private val scope: CoroutineScope) : PhoneTransport {
     }
 
     override suspend fun sendFile(nodeId: String, path: String, file: File): Boolean {
+        delay(fileMs)
         if (takesFiles) files[path] = file.readBytes()
         return takesFiles
     }

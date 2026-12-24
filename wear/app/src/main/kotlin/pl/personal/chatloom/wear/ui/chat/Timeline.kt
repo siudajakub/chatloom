@@ -8,6 +8,7 @@ import pl.personal.chatloom.wear.data.Message
 import pl.personal.chatloom.wear.data.Poll
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.ui.Times
+import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 
 /** One row of the conversation. Keys stay the same when older messages arrive. */
 sealed interface TimelineRow {
@@ -102,24 +103,23 @@ val Poll.choices get() = options.distinctBy { it.id }
 
 fun Loaded<Thread>.message(id: String?): Message? = if (id == null) null else value?.messages?.lastOrNull { it.id == id }
 
-/** Where an answer goes: [quote] is null for a new message, [network] is named only if there are several to choose from. */
+/**
+ * Where an answer goes: [quote] is null for a new message, [network] is named
+ * only if there are several to choose from, [voice] is null where no recording
+ * is taken. [route] belongs to [network]: what the user reads is where it goes.
+ */
 @Immutable
-data class Target(val quote: String?, val network: String?)
+data class Target(val quote: String?, val network: String?, val route: String?, val voice: VoiceFormat?)
 
 /**
  * A reply goes where its message came from, whatever the chat would choose for
- * a new one. [original] is null while it is not loaded: then the network is
- * not known, and naming the chat's own could be wrong.
+ * a new one. [original] is null while it is not loaded: then its network and
+ * format are not known, and the chat's own could be wrong.
  */
 fun Chat.target(replyTo: String?, original: Message?): Target {
     val merged = networks.size > 1
-    if (replyTo == null) return Target(null, sendVia.takeIf { merged })
-    if (original == null) return Target("An earlier message", null)
-    return Target("${if (original.own) "You" else original.sender}: ${original.summary()}", original.network.takeIf { merged })
-}
-
-/** The message [reply] quotes, if it is certain which one that is. The quote itself carries no id. */
-fun Thread.quotedBy(reply: Message): Message? {
-    val quote = reply.replyTo ?: return null
-    return messages.filter { it.id != reply.id && it.sender == quote.sender && it.text.startsWith(quote.text) }.singleOrNull()
+    if (replyTo == null) return Target(null, sendVia.takeIf { merged }, route, VoiceFormat.of(voice))
+    if (original == null) return Target("An earlier message", null, null, if (merged) null else VoiceFormat.of(voice))
+    val quote = "${if (original.own) "You" else original.sender}: ${original.summary()}"
+    return Target(quote, original.network.takeIf { merged }, null, VoiceFormat.of(voiceFor(original)))
 }

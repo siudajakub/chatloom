@@ -25,11 +25,14 @@ interface WatchRepository {
     /**
      * Ok once the message is stored and visible as pending in [thread]; the
      * phone's result arrives there too. Failed: nothing was stored or sent.
+     *
+     * [route] is the [Chat.route] the user saw; null takes the chat's present
+     * one. It does not matter together with [replyTo].
      */
-    suspend fun sendText(chatId: String, text: String, replyTo: String? = null): Outcome<Unit>
+    suspend fun sendText(chatId: String, text: String, replyTo: String? = null, route: String? = null): Outcome<Unit>
 
     /** As [sendText]; after a failure the recording is still where it was. */
-    suspend fun sendVoice(chatId: String, recording: Recording, replyTo: String? = null): Outcome<Unit>
+    suspend fun sendVoice(chatId: String, recording: Recording, replyTo: String? = null, route: String? = null): Outcome<Unit>
 
     /** Same action id as the first attempt. A `waiting` message needs none, but may be tried early. */
     fun retry(chatId: String, messageId: String)

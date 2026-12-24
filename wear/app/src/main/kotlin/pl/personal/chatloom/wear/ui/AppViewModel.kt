@@ -138,13 +138,13 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
     }
 
     /** Stored on the watch is enough to call it sent: from there on it survives a restart and a lost phone. */
-    fun sendText(chatId: String, text: String, replyTo: String?, onStored: () -> Unit, onFailed: () -> Unit): Unit =
-        act("send:${++sends}", NotStored, onStored, onFailed, { StoreAdvice }) { sendText(chatId, text, replyTo) }
+    fun sendText(chatId: String, text: String, replyTo: String?, route: String?, onStored: () -> Unit, onFailed: () -> Unit): Unit =
+        act("send:${++sends}", NotStored, onStored, onFailed, { StoreAdvice }) { sendText(chatId, text, replyTo, route) }
 
-    fun sendVoice(chatId: String, recording: Recording, replyTo: String?, onStored: () -> Unit, onFailed: () -> Unit) {
+    fun sendVoice(chatId: String, recording: Recording, replyTo: String?, route: String?, onStored: () -> Unit, onFailed: () -> Unit) {
         handing = recording.file
         act("send:${++sends}", NotStored, { handing = null; onStored() }, { handing = null; onFailed() }, { if (it == Failure.Unsupported) NoVoice else StoreAdvice }) {
-            sendVoice(chatId, recording, replyTo)
+            sendVoice(chatId, recording, replyTo, route)
         }
     }
 

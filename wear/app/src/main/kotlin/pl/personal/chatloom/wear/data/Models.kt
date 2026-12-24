@@ -2,6 +2,7 @@
 package pl.personal.chatloom.wear.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 // Names and meanings: wear/PROTOCOL.md. Enum-like fields stay strings on the
 // wire and get safe defaults, so an older watch never fails on a newer phone.
@@ -54,6 +55,8 @@ data class Chat(
     val pinned: Boolean = false,
     val canSend: Boolean = false,
     val sendVia: String? = null,
+    /** The room a new message would go to now; only in merged chats. Opaque, and like [id] never logged. */
+    val route: String? = null,
     val voice: String = "none",
     val ephemeral: Boolean = false,
     val link: String? = null,
@@ -101,6 +104,8 @@ data class Message(
     val voice: String? = null,
     /** Only on the watch: false on a `failed` message that the phone can never send. */
     val canRetry: Boolean = true,
+    /** Only on the watch, for its own pending messages: the id of the message this one answers. */
+    @Transient val replyToId: String? = null,
     /** Set on own messages that were sent from a watch. */
     val actionId: String? = null,
 )

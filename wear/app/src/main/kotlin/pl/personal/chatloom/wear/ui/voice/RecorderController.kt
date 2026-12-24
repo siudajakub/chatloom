@@ -49,7 +49,8 @@ sealed interface RecorderState {
 class RecorderController(
     private val engine: RecorderEngine,
     private val scope: CoroutineScope,
-    private val format: VoiceFormat,
+    /** Asked for at the start of each recording. */
+    private val format: () -> VoiceFormat,
     private val newFile: (extension: String) -> File,
     private val now: () -> Long,
 ) {
@@ -71,11 +72,12 @@ class RecorderController(
     }
 
     private fun start() {
-        val target = newFile(format.extension)
+        val chosen = format()
+        val target = newFile(chosen.extension)
         file = target
         peaks.clear()
         try {
-            engine.start(target, format, onInterrupted = ::interrupt)
+            engine.start(target, chosen, onInterrupted = ::interrupt)
         } catch (_: Exception) {
             dropFile()
             _state.value = RecorderState.Failed

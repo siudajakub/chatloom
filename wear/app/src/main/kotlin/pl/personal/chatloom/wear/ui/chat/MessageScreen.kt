@@ -125,7 +125,7 @@ fun MessageScreen(
     onReply: () -> Unit,
     onImage: (String) -> Unit,
     onMoreReactions: () -> Unit,
-    onWrite: (replyTo: String?) -> Unit,
+    onWrite: (replyTo: String) -> Unit,
     onGone: () -> Unit,
 ) {
     val app = LocalApp.current
@@ -199,11 +199,11 @@ fun MessageScreen(
             }
             if (failed && !again) {
                 note("refused", if (message.kind == "voice") "Not sent. This network doesn't take voice messages." else "Not sent. This network doesn't take it.", spec)
-                val original = loaded.value?.quotedBy(message)
-                // Without its message the text could go to another network, so then there is no short way.
-                if (canSend && (message.replyTo == null || original != null)) {
+                // Only its exact message leads to the same network; a text that looks the same may not.
+                val original = message.replyToId
+                if (canSend && original != null) {
                     item(key = "write") {
-                        ActionButton("Reply with text", { onWrite(original?.id) }, rowHeight(spec), icon = Icons.Outlined.Keyboard, filled = true, transformation = SurfaceTransformation(spec))
+                        ActionButton("Reply with text", { onWrite(original) }, rowHeight(spec), icon = Icons.Outlined.Keyboard, filled = true, transformation = SurfaceTransformation(spec))
                     }
                 }
             }

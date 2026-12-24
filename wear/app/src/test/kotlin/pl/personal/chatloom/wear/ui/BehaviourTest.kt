@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.update
@@ -43,8 +44,11 @@ import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.data.Message
 import pl.personal.chatloom.wear.data.Outcome
 import pl.personal.chatloom.wear.demo.DemoScreen
+import pl.personal.chatloom.wear.ui.chat.Target
 import pl.personal.chatloom.wear.ui.components.WakingPhone
 import pl.personal.chatloom.wear.ui.voice.PlayPhase
+import pl.personal.chatloom.wear.ui.voice.VoiceFormat
+import pl.personal.chatloom.wear.ui.voice.VoiceViewModel
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -164,11 +168,17 @@ class BehaviourTest {
 
     // --- Merged chats, and what waits or cannot go
 
+    /** The phone now chooses [network] for a new message. */
+    private fun chooses(network: String, route: String, voice: String) {
+        phone.threadState("p:anna").update { it.copy(value = it.value!!.let { thread -> thread.copy(chat = thread.chat.copy(sendVia = network, route = route, voice = voice)) }) }
+        rule.waitForIdle()
+    }
+
     /** Messenger by default; the message to answer came over WhatsApp. */
     private fun merged(voice: String?) = phone.threadState("p:anna").update { loaded ->
         loaded.copy(value = loaded.value!!.let { thread ->
             thread.copy(
-                chat = thread.chat.copy(sendVia = "messenger", voice = "aac"),
+                chat = thread.chat.copy(sendVia = "messenger", route = "!m", voice = "aac"),
                 messages = thread.messages.map { if (it.id == "a3") it.copy(voice = voice) else it },
             )
         })
@@ -195,13 +205,93 @@ class BehaviourTest {
 
     @Test fun `a new voice message in the same chat goes its usual way`() {
         merged(voice = "opus")
+        allowMicrophone()
         ui.show(rule, DemoScreen.Reply)
         text("via Messenger").assertExists()
         said("Record a voice message").performClick()
         rule.waitForIdle()
         text("Record for Messenger").assertExists()
-        assertEquals("Aac", ui.navigation.currentBackStackEntry?.arguments?.getString("format"))
+        said("Start recording").performClick()
+        assertEquals("m4a", ui.recorder.file!!.extension)
         assertNull(ui.navigation.currentBackStackEntry?.arguments?.getString("to"))
+    }
+
+    @Test fun `the network the user reads is the one the text goes to`() {
+        merged(voice = "opus")
+        ui.show(rule, DemoScreen.Reply)
+        text("via Messenger").assertExists()
+        chooses("whatsapp", "!w", "opus")
+        text("via WhatsApp").assertExists()
+        gone("via Messenger")
+        scrollTo("Send: On my way")
+        said("Send: On my way").performClick()
+        assertEquals(listOf("text p:anna - On my way via !w"), calls("text"))
+    }
+
+    @Test fun `a draft follows the network until it is sent`() {
+        merged(voice = "opus")
+        ui.show(rule, DemoScreen.ReplyDraft)
+        text("via Messenger").assertExists()
+        chooses("whatsapp", "!w", "opus")
+        text("via WhatsApp").assertExists()
+        scrollTo("Send")
+        text("Send").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("text p:anna - I'm running ten minutes late, sorry! via !w"), calls("text"))
+    }
+
+    @Test fun `an emoji goes to the network named before the emoji were shown`() {
+        merged(voice = "opus")
+        ui.show(rule, DemoScreen.Reply)
+        text("via Messenger").assertExists()
+        said("Send an emoji").performClick()
+        rule.waitForIdle()
+        chooses("whatsapp", "!w", "opus")
+        said("😂").performClick()
+        assertEquals(listOf("text p:anna - 😂 via !m"), calls("text"))
+    }
+
+    @Test fun `a recording stays with the network it was started for`() {
+        merged(voice = "opus")
+        allowMicrophone()
+        ui.show(rule, DemoScreen.Voice)
+        text("Record for Messenger").assertExists()
+        chooses("whatsapp", "!w", "opus")
+        text("Record for WhatsApp").assertExists()
+        said("Start recording").performClick()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(4))
+        chooses("messenger", "!m", "aac")
+        said("Stop recording").performClick()
+        rule.waitForIdle()
+        said("via WhatsApp").assertExists()
+        said("Send voice message").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("voice p:anna - ogg via !w"), calls("voice"))
+    }
+
+    @Test fun `after a recording is thrown away the next one follows the chat again`() {
+        merged(voice = "opus")
+        allowMicrophone()
+        ui.show(rule, DemoScreen.Voice)
+        said("Start recording").performClick()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(4))
+        said("Stop recording").performClick()
+        chooses("whatsapp", "!w", "opus")
+        said("Discard").performClick()
+        rule.waitForIdle()
+        text("Record for WhatsApp").assertExists()
+        chooses("telegram", "!t", "none")
+        text("No voice messages here").assertExists()
+        said("Start recording").assertIsNotEnabled()
+    }
+
+    @Test fun `the network of a recording survives a restart, the quote is not stored`() {
+        val saved = SavedStateHandle()
+        VoiceViewModel(ui.app, saved).aim(Target("Anna: secret", "whatsapp", "!w", VoiceFormat.Opus))
+        assertEquals(Target(null, "whatsapp", "!w", VoiceFormat.Opus), VoiceViewModel(ui.app, saved).aimed)
+        assertTrue(saved.keys().none { "secret" in saved.get<Any>(it).toString() })
+        ui.app.wipe()
+        assertNull(VoiceViewModel(ui.app, saved).aimed)
     }
 
     @Test fun `where the message's network takes no voice, only text and emoji are offered`() {
@@ -237,6 +327,34 @@ class BehaviourTest {
         assertEquals("reply/{id}?to={to}", ui.navigation.currentDestination?.route)
         assertEquals("a3", ui.navigation.currentBackStackEntry?.arguments?.getString("to"))
         assertEquals(emptyList<String>(), calls("retry"))
+    }
+
+    @Test fun `a refused recording never leads to a message that only looks the same`() {
+        phone.refuse("p:anna", "a3")
+        phone.threadState("p:anna").update { loaded ->
+            loaded.copy(value = loaded.value!!.let { thread ->
+                // The WhatsApp message is out of the loaded part; the same words over Messenger are in it.
+                thread.copy(messages = thread.messages.map { if (it.id == "a3") it.copy(id = "twin", network = "messenger") else it })
+            })
+        }
+        ui.show(rule, DemoScreen.Chat)
+        text("Not on this network").performClick()
+        rule.waitForIdle()
+        scrollTo("Reply with text")
+        text("Reply with text").performClick()
+        rule.waitForIdle()
+        assertEquals("a3", ui.navigation.currentBackStackEntry?.arguments?.getString("to"))
+        gone("via Messenger")
+    }
+
+    @Test fun `without the exact message a refused recording offers no text`() {
+        phone.refuse("p:anna", "a3")
+        phone.threadState("p:anna").update { it.copy(value = it.value!!.copy(messages = it.value!!.messages.map { message -> message.copy(replyToId = null) })) }
+        ui.show(rule, DemoScreen.Chat)
+        text("Not on this network").performClick()
+        rule.waitForIdle()
+        text("Not sent. This network doesn't take voice messages.").assertExists()
+        gone("Reply with text")
     }
 
     @Test fun `a waiting message is neither sending nor failed, and can be opened`() {

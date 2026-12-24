@@ -72,7 +72,6 @@ import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.selectAlways
 import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.theme.ChatLoomTheme
-import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 import pl.personal.chatloom.wear.ui.voice.VoiceScreen
 import pl.personal.chatloom.wear.ui.voice.VoiceViewModel
 
@@ -82,16 +81,22 @@ object Routes {
     const val Filter = "filter"
     fun search(query: String) = "search/${Uri.encode(query)}"
     fun chat(id: String) = "chat/${Uri.encode(id)}"
-    fun reply(id: String, replyTo: String? = null) = "reply/${Uri.encode(id)}" + (replyTo?.let { "?to=${Uri.encode(it)}" } ?: "")
-    fun emoji(id: String, replyTo: String? = null) = "emoji/${Uri.encode(id)}" + (replyTo?.let { "?to=${Uri.encode(it)}" } ?: "")
-    fun voice(id: String, format: VoiceFormat, replyTo: String? = null) =
-        "voice/${Uri.encode(id)}/${format.name}" + (replyTo?.let { "?to=${Uri.encode(it)}" } ?: "")
+    fun reply(id: String, replyTo: String? = null) = "reply/${Uri.encode(id)}" + query("to" to replyTo)
+
+    /** [route] of the network that the reply screen has just named; this screen names none. */
+    fun emoji(id: String, replyTo: String? = null, route: String? = null) = "emoji/${Uri.encode(id)}" + query("to" to replyTo, "via" to route)
+    fun voice(id: String, replyTo: String? = null) = "voice/${Uri.encode(id)}" + query("to" to replyTo)
     fun message(id: String, message: String) = "message/${Uri.encode(id)}/${Uri.encode(message)}"
     fun reactions(id: String, message: String) = "reactions/${Uri.encode(id)}/${Uri.encode(message)}"
     fun image(id: String, ref: String) = "image/${Uri.encode(id)}/${Uri.encode(ref)}"
     fun actions(id: String) = "actions/${Uri.encode(id)}"
     fun mute(id: String) = "mute/${Uri.encode(id)}"
     fun remind(id: String) = "remind/${Uri.encode(id)}"
+
+    private fun query(vararg values: Pair<String, String?>): String {
+        val given = values.filter { it.second != null }
+        return if (given.isEmpty()) "" else given.joinToString("&", "?") { (name, value) -> "$name=${Uri.encode(value)}" }
+    }
 }
 
 /** [openChat]: chats asked for from outside (tile, complication, notification). */
@@ -162,7 +167,8 @@ private class SparingHaptics(private val inner: HapticFeedback) : HapticFeedback
 @Composable
 private fun Screens(app: AppViewModel, navigation: NavHostController) {
     val id = listOf(navArgument("id") { type = NavType.StringType })
-    val to = navArgument("to") { type = NavType.StringType; nullable = true; defaultValue = null }
+    fun optional(key: String) = navArgument(key) { type = NavType.StringType; nullable = true; defaultValue = null }
+    val to = optional("to")
     fun NavBackStackEntry.text(key: String) = arguments?.getString(key).orEmpty()
     // Each names the screen it closes: the second half of a double tap finds it gone and closes nothing else.
     fun close(route: String) = navigation.popBackStack(route, inclusive = true)
@@ -223,26 +229,28 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                 ReplyScreen(
                     model, replyTo,
                     onSent = remember(chat) { { toChat() } },
-                    onVoice = { navigation.navigate(Routes.voice(chat, it, replyTo)) { launchSingleTop = true } },
-                    onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo)) { launchSingleTop = true } },
+                    onVoice = { navigation.navigate(Routes.voice(chat, replyTo)) { launchSingleTop = true } },
+                    onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo, it)) { launchSingleTop = true } },
                     onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
                 )
             }
         }
-        composable("emoji/{id}?to={to}", id + to) { entry ->
+        composable("emoji/{id}?to={to}&via={via}", id + to + optional("via")) { entry ->
             val chat = entry.text("id")
             val model = sharedChatModel(app, navigation, entry, chat)
             Page(app, model) {
-                val send = rememberSendOnce(chat, entry.arguments?.getString("to"), remember(chat) { { toChat() } })
+                val send = rememberSendOnce(
+                    chat, entry.arguments?.getString("to"), entry.arguments?.getString("via"), remember(chat) { { toChat() } },
+                )
                 val reactions = reactionChoices(app, model)
                 EmojiScreen("Send emoji", remember(reactions) { emojiChoices(reactions) }, onPick = send)
             }
         }
-        composable("voice/{id}/{format}?to={to}", id + to) { entry ->
+        composable("voice/{id}?to={to}", id + to) { entry ->
             val chat = entry.text("id")
             val replyTo = entry.arguments?.getString("to")
             val conversation = sharedChatModel(app, navigation, entry, chat)
-            val model = viewModel(entry) { VoiceViewModel(app, VoiceFormat.valueOf(entry.text("format")), createSavedStateHandle()) }
+            val model = viewModel(entry) { VoiceViewModel(app, createSavedStateHandle()) }
             Page(app, conversation) {
                 val original by conversation.thread.select(replyTo) { it.message(replyTo) }
                 val open by conversation.thread.select { it.value?.chat }

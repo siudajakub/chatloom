@@ -27,6 +27,11 @@ jobs:
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
         with: { cache-read-only: false }
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('wear/app/build.gradle.kts') }}
+          restore-keys: robolectric-
       - run: ../scripts/wear/gradle-retry.sh :app:testDebugUnitTest --continue -Proborazzi.test.record=true
       - uses: actions/upload-artifact@v4
         if: always()

@@ -37,7 +37,8 @@ class ContractTest {
 
     @Test
     fun aRecordingFollowsTheMessageItAnswers() {
-        val chat = WireJson.decodeFromString(Chat.serializer(), """{"id":"x","voice":"aac"}""")
+        val chat = WireJson.decodeFromString(Chat.serializer(), """{"id":"x","voice":"aac","route":"w1"}""")
+        assertEquals("w1", chat.route)
         fun message(voice: String) = WireJson.decodeFromString(Message.serializer(), """{"id":"m"$voice}""")
         assertEquals("aac", chat.voiceFor(null))
         assertEquals("aac", chat.voiceFor(message("")))

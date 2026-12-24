@@ -572,6 +572,51 @@ class DataLayerRepositoryTest {
     }
 
     @Test
+    fun aLateListDoesNotBringBackAnAccountThatHasGone() = runTest {
+        val app = App(this)
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), at = start + 5))!!)
+        runCurrent()
+        app.phone.answers["hello"] = { "!signed_out" }
+        app.phone.answers["pin"] = { "!signed_out" }
+        app.repo.pin("a", true)
+        runCurrent()
+        assertNull(app.store.account)
+        // The one it had already, delivered again, and one from before.
+        for (at in listOf(start + 5, start + 4)) {
+            app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), at = at))!!)
+            assertNull(app.store.account)
+            assertFalse("secret" in disk())
+        }
+        app.kill()
+
+        val restarted = App(this)
+        restarted.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), at = start + 5))!!)
+        runCurrent()
+        assertFalse("secret" in disk())
+        restarted.repo.onPublishedInbox(Frame.wrap("""{"hidden":true,"signedOut":true,"updatedAt":${start + 9}}""")!!)
+        restarted.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), at = start + 8))!!)
+        assertNull(restarted.store.account)
+        assertFalse("secret" in disk())
+        restarted.repo.onPublishedInbox(Frame.wrap(inbox(chat("n"), at = start + 10, account = "new"))!!)
+        assertEquals("new", restarted.store.account)
+        assertEquals("n", restarted.store.inbox(InboxFilter.Main)!!.chats.single().id)
+    }
+
+    @Test
+    fun aTimeFarAheadDoesNotLockTheWatchOut() = runTest {
+        val app = App(this)
+        fun list(id: String, at: Long) = Frame.wrap(inbox(chat(id), at = at))!!
+        fun shown() = app.store.inbox(InboxFilter.Main)!!.chats.single().id
+        app.repo.onPublishedInbox(list("a", start + 11 * 60_000))
+        app.repo.onPublishedInbox(list("b", start))
+        assertEquals("b", shown())
+        // A clock that is a little ahead is still believed.
+        app.repo.onPublishedInbox(list("c", start + 9 * 60_000))
+        app.repo.onPublishedInbox(list("d", start + 1))
+        assertEquals("c", shown())
+    }
+
+    @Test
     fun aGreetingFromBeforeAnAccountChangeIsAskedAgain() = runTest {
         val app = App(this)
         var owner = "acc"
@@ -1248,6 +1293,94 @@ class DataLayerRepositoryTest {
     }
 
     @Test
+    fun theFirstWakeUpAfterADayEndsTheWaitingAndTheListening() = runTest {
+        suspend fun App.fill() = apply {
+            phone.answers["inbox"] = { inbox(chat("c")) }
+            repo.refreshInbox(InboxFilter.Main)
+            offline()
+            repo.sendText("c", "old news")
+            runCurrent()
+            assertEquals(listOf(false, true), waiting)
+        }
+        val day = 24 * 60 * 60_000L + 1
+
+        // The process was only frozen; whatever wakes it is enough.
+        val frozen = App(this).fill()
+        advanceTimeBy(day)
+        frozen.event("""{"v":1,"type":"inbox"}""")
+        assertEquals(PendingSend.FAILED, frozen.store.outbox().single().state)
+        assertFalse(frozen.waiting.last())
+        frozen.kill()
+        root.deleteRecursively()
+
+        // A new process, started by the phone's return.
+        val ended = App(this).fill()
+        ended.kill()
+        advanceTimeBy(day)
+        val restarted = App(this)
+        restarted.phone.answers["sendText"] = { """{"state":"sent"}""" }
+        restarted.repo.onPhoneBack()
+        assertEquals(PendingSend.FAILED, restarted.store.outbox().single().state)
+        assertFalse(restarted.waiting.last())
+        assertTrue(restarted.phone.sent("sendText").isEmpty())
+    }
+
+    @Test
+    fun aSendCutOffBeforeItLeftDoesNotStartItsDayAgain() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("c")) }
+        app.repo.refreshInbox(InboxFilter.Main)
+        runCurrent()
+        app.kill()
+        WatchStore(root).saveOutbox(listOf(PendingSend("cut-off-action", "c", start, account = "acc", text = "old news")))
+        advanceTimeBy(24 * 60 * 60_000L + 1)
+        val restarted = App(this)
+        restarted.repo.onPhoneBack()
+        assertTrue(restarted.phone.sent("sendText").isEmpty())
+        assertEquals(PendingSend.FAILED, restarted.store.outbox().single().state)
+    }
+
+    private suspend fun App.leaveRecordings(count: Int) {
+        phone.answers["inbox"] = { inbox(chat("c")) }
+        repo.refreshInbox(InboxFilter.Main)
+        offline()
+        repeat(count) {
+            repo.sendVoice("c", Recording(File(root, "rec$it.ogg").apply { writeText("voice") }, 1_000, listOf(1)))
+        }
+    }
+
+    @Test
+    fun theReturnOfThePhoneHoldsUntilASlowRecordingIsSettled() = runTest {
+        App(this).run { leaveRecordings(1); runCurrent(); kill() }
+        val app = App(this)
+        app.phone.fileMs = 75_000
+        app.phone.answers["sendVoice"] = FakePhone.after(75_000, """{"state":"sent"}""")
+        val held = async { app.repo.onPhoneBack() }
+        advanceTimeBy(149_000)
+        assertFalse(held.isCompleted)
+        advanceTimeBy(2_000)
+        assertTrue(held.isCompleted)
+        assertEquals(PendingSend.SENT, app.store.outbox().single().state)
+    }
+
+    @Test
+    fun theReturnOfThePhoneHoldsNothingWithoutAReasonAndNeverForGood() = runTest {
+        val idle = App(this)
+        val before = testScheduler.currentTime
+        idle.repo.onPhoneBack()
+        assertEquals(before, testScheduler.currentTime)
+        idle.kill()
+
+        App(this).run { leaveRecordings(4); runCurrent(); kill() }
+        val app = App(this)
+        app.phone.fileMs = 75_000
+        val held = async { app.repo.onPhoneBack() }
+        advanceTimeBy(5 * 60_000)
+        assertTrue(held.isCompleted)
+        assertEquals(4, app.store.outbox().size)
+    }
+
+    @Test
     fun aStartingPhoneIsAskedAgainForASend() = runTest {
         val app = App(this)
         app.phone.answers["messages"] = { thread(message("1", "hi")) }
@@ -1370,6 +1503,52 @@ class DataLayerRepositoryTest {
         app.repo.retry("c", failed.id)
         advanceTimeBy(60_000)
         assertEquals(1, app.phone.sent("sendVoice").size)
+    }
+
+    // Routes
+
+    private fun merged(route: String, via: String) =
+        chat("c", ""","networks":["messenger","whatsapp"],"canSend":true,"sendVia":"$via","route":"$route"""")
+
+    @Test
+    fun aMessageKeepsTheRouteTheUserSawAlsoAfterARestart() = runTest {
+        val first = App(this)
+        first.phone.answers["messages"] = { thread(message("1", "hi"), chat = merged("w1", "messenger")) }
+        first.phone.answers["inbox"] = { inbox(merged("w1", "messenger")) }
+        first.repo.refreshInbox(InboxFilter.Main)
+        first.watch(first.repo.thread("c"))
+        runCurrent()
+        first.offline()
+        first.repo.sendText("c", "taken from the chat")
+        // The recording was started on another route than the chat has now.
+        first.repo.sendVoice("c", Recording(File(root, "rec.ogg").apply { writeText("voice") }, 1_000, listOf(1)), route = "w0")
+        first.repo.sendText("c", "a reply", replyTo = "1", route = "w1")
+        runCurrent()
+        first.kill()
+
+        val second = App(this)
+        second.phone.answers["messages"] = { thread(message("1", "hi"), chat = merged("w2", "whatsapp")) }
+        second.phone.answers["inbox"] = { inbox(merged("w2", "whatsapp")) }
+        second.phone.answers["sendText"] = { "!not_allowed" }
+        second.phone.answers["sendVoice"] = { "!not_allowed" }
+        val (seen, _) = second.watch(second.repo.thread("c"))
+        runCurrent()
+        val texts = second.phone.sent("sendText")
+        assertEquals(listOf("w1", null), texts.map { it.text("route") })
+        assertEquals(listOf(null, "1"), texts.map { it.text("replyTo") })
+        assertEquals("w0", second.phone.sent("sendVoice").single().text("route"))
+        val failed = seen.last().value!!.messages.drop(1)
+        assertEquals(listOf("failed", "failed", "failed"), failed.map { it.status })
+        assertEquals(listOf("messenger", null), failed.take(2).map { it.network })
+        assertEquals("1", failed.last().replyToId)
+
+        // The user's own retry goes nowhere else either.
+        second.repo.retry("c", failed.first().id)
+        runCurrent()
+        assertEquals("w1", second.phone.sent("sendText").last().text("route"))
+        second.repo.sendText("c", "new")
+        runCurrent()
+        assertEquals("w2", second.phone.sent("sendText").last().text("route"))
     }
 
     // Reminders

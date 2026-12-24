@@ -18,10 +18,10 @@ import pl.personal.chatloom.wear.ui.chat.TimelineRow
 import pl.personal.chatloom.wear.ui.chat.choices
 import pl.personal.chatloom.wear.ui.chat.isEmojiOnly
 import pl.personal.chatloom.wear.ui.chat.newestDelivered
-import pl.personal.chatloom.wear.ui.chat.quotedBy
 import pl.personal.chatloom.wear.ui.chat.target
 import pl.personal.chatloom.wear.ui.chat.timeline
 import pl.personal.chatloom.wear.ui.chat.unsent
+import pl.personal.chatloom.wear.ui.voice.VoiceFormat
 
 class TimelineTest {
     private val times = Times(ZoneId.of("UTC"), hours24 = true)
@@ -101,20 +101,15 @@ class TimelineTest {
     }
 
     @Test fun `an answer goes where its message came from`() {
-        val merged = Chat("c", networks = listOf("messenger", "whatsapp"), sendVia = "messenger")
-        val original = message("a", "Ana", 0, "whatsapp")
-        assertEquals(Target(null, "messenger"), merged.target(null, null))
-        assertEquals(Target("Ana: a", "whatsapp"), merged.target("a", original))
-        assertEquals("not loaded, so not named", Target("An earlier message", null), merged.target("a", null))
-        assertEquals("one network is no question", Target("Ana: a", null), Chat("c", networks = listOf("whatsapp")).target("a", original))
-    }
-
-    @Test fun `a quote leads back to its message only when that is certain`() {
-        val reply = message("r", "You", 5).copy(replyTo = Quote("Ana", "a"))
-        val thread = Thread(Chat("c"), listOf(message("a", "Ana", 0), message("b", "Ana", 1), reply))
-        assertEquals("a", thread.quotedBy(reply)?.id)
-        assertNull(thread.copy(messages = thread.messages + message("x", "Ana", 6).copy(text = "a")).quotedBy(reply))
-        assertNull(thread.quotedBy(reply.copy(replyTo = null)))
+        val merged = Chat("c", networks = listOf("messenger", "whatsapp"), sendVia = "messenger", route = "!m", voice = "aac")
+        val original = message("a", "Ana", 0, "whatsapp").copy(voice = "opus")
+        assertEquals(Target(null, "messenger", "!m", VoiceFormat.Aac), merged.target(null, null))
+        assertEquals(Target("Ana: a", "whatsapp", null, VoiceFormat.Opus), merged.target("a", original))
+        assertEquals(Target("Ana: a", "whatsapp", null, null), merged.target("a", original.copy(voice = "none")))
+        assertEquals("not loaded, so nothing is claimed", Target("An earlier message", null, null, null), merged.target("a", null))
+        val single = Chat("c", networks = listOf("whatsapp"), voice = "opus")
+        assertEquals("one network is no question", Target("Ana: a", null, null, VoiceFormat.Opus), single.target("a", original))
+        assertEquals(Target("An earlier message", null, null, VoiceFormat.Opus), single.target("a", null))
     }
 
     @Test fun `only messages the phone has can be answered`() {
