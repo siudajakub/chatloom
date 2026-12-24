@@ -22,7 +22,8 @@ class WatchClock {
   final Future<bool> Function(int time) _write;
 
   late int _last = AppSettings.personalWatchUpdatedAt.value;
-  late int _stored = _last;
+  // Not from [_last]: that one has already moved when this is first read.
+  late int _stored = AppSettings.personalWatchUpdatedAt.value;
   Future<void>? _storing;
 
   /// The next time, for an inbox without chats: that one waits for no store.
