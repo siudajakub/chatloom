@@ -1137,7 +1137,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         for (final member in group.members)
           // Not one that was left, deleted or only invited, or that another
           // person shows.
-          if (!_inactive.contains(member.roomId)) _openSource(member),
+          if (!_inactive.contains(member.roomId)) _openMember(member),
       ]);
       if (!_published) {
         await opened.timeout(openDeadline, onTimeout: () => const []);
@@ -1220,7 +1220,7 @@ class _MergedChatPageState extends State<_MergedChatView>
   /// first rows are shown.
   static const int _storedPages = 4;
 
-  Future<void> _openSource(ConversationRef member) async {
+  Future<void> _openMember(ConversationRef member) async {
     final roomId = member.roomId;
     if (timelines.containsKey(roomId)) {
       _requestKeys(timelines[roomId]!);
