@@ -16,7 +16,9 @@ messages and kept-message previews from encrypted local storage. A saved
 sync cursor alone does not mean these records are ready. While restoring,
 show skeleton rows without cached rows, pins or unread/request badges;
 disable search and the bulk mark-read action. Settings remains available.
-Do not prefetch avatars for hidden rows.
+Do not prefetch avatars for hidden rows. Once restoration finishes, the
+avatars of the first visible rows that are already on disk get at most
+100 ms to reach memory before the rows show, so they do not flash initials.
 
 For an existing inbox, show the saved conversations as soon as local
 restoration finishes; never wait for the network catch-up (assume it will

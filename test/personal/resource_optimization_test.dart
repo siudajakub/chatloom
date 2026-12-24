@@ -313,6 +313,30 @@ void main() {
     expect(event.requests, 3);
   });
 
+  testWidgets('losing focus neither stops nor restarts a planned retry', (
+    tester,
+  ) async {
+    void enter(AppLifecycleState state) =>
+        tester.binding.handleAppLifecycleStateChanged(state);
+    addTearDown(() => enter(AppLifecycleState.resumed));
+    enter(AppLifecycleState.resumed);
+    final room = Room(
+      id: '!fixture:example.invalid',
+      client: Client('unfocused images', database: _Database()),
+    );
+    final event = _ImageEvent(room, 'unfocused')
+      ..loader = () async => throw const SocketException('synthetic');
+    await tester.pumpWidget(_image(event));
+    await tester.pump();
+    expect(event.requests, 1);
+    enter(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(event.requests, 1);
+    await tester.pump(const Duration(seconds: 2));
+    expect(event.requests, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'thumbnail decoding reduces pixels without stretching the source',
     (tester) async {

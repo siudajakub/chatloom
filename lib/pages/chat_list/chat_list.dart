@@ -23,6 +23,7 @@ import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/inbox_row_actions.dart';
 import 'package:chatloom/personal/local_inbox.dart';
 import 'package:chatloom/personal/matrix_error_text.dart';
+import 'package:chatloom/personal/media/avatar_cache.dart';
 import 'package:chatloom/personal/message_notification.dart'
     show personalAppLockConfigured;
 import 'package:chatloom/personal/network_chat_actions.dart';
@@ -51,6 +52,7 @@ import 'package:chatloom/utils/macos_desktop.dart';
 import 'package:chatloom/utils/owned_async_wait.dart';
 import 'package:chatloom/utils/platform_infos.dart';
 import 'package:chatloom/utils/show_update_snackbar.dart';
+import 'package:chatloom/widgets/avatar.dart';
 import 'package:chatloom/widgets/future_loading_dialog.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/services.dart';
@@ -364,9 +366,31 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
     _selectionKey = null;
     rowMemo.clear();
     return _inbox =
-        InboxController(client, personal, localReady: loadLocalInbox(client))
+        InboxController(
+            client,
+            personal,
+            localReady: loadLocalInbox(client),
+            beforeFirstRows: () => _warmFirstAvatars(personal),
+          )
           ..active = _inboxVisible
           ..addListener(_offerShortcuts);
+  }
+
+  /// Reads the avatars of the first screen from disk before it shows. Only
+  /// chats of the inbox view: hidden rows are never fetched ahead.
+  Future<void>? _warmFirstAvatars(PersonalClient personal) {
+    if (!mounted || !_inboxVisible || AvatarCache.opened == null) return null;
+    final projection = InboxProjection.snapshot(personal);
+    return Avatar.warm(
+      personal.client,
+      projection
+          .rooms(personal.client.rooms)
+          .take(Avatar.firstScreenCount)
+          .map(projection.avatarFor)
+          .whereType<Uri>(),
+      size: NotionSize.avatarLg,
+      devicePixelRatio: View.of(context).devicePixelRatio,
+    );
   }
 
   final _shortcuts = ConversationShortcutPublisher();

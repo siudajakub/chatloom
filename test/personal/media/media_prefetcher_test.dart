@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/personal/media/media_inflight.dart';
 import 'package:chatloom/personal/media/media_prefetcher.dart';
 import 'package:chatloom/personal/media/protected_matrix_database.dart';
@@ -14,6 +15,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 const _mb = 1024 * 1024;
 
@@ -61,6 +63,9 @@ class _Ports implements MediaPrefetchPorts {
   int surfaceGeneration = 0;
   bool network = true;
   bool cellular = false;
+  bool pictures = true;
+  @override
+  bool picturesAllowed(MediaPrefetchNetwork network) => pictures;
   @override
   int maxCacheableBytes = 10 * 1000 * 1000;
 
@@ -215,6 +220,37 @@ Event _round(Room room, String id, {int size = 2000, int? thumbnailSize}) =>
         },
       },
     );
+
+/// A photo or video with a separate thumbnail `<id>-thumb`.
+Event _photo(
+  Room room,
+  String id, {
+  String type = MessageTypes.Image,
+  int size = 3 * _mb,
+  int? thumbnailSize = 40 * 1024,
+  Map<String, dynamic> extra = const {},
+}) => Event(
+  room: room,
+  eventId: '\$$id',
+  senderId: '@peer:example.invalid',
+  type: EventTypes.Message,
+  originServerTs: DateTime.utc(2026),
+  content: {
+    'msgtype': type,
+    'body': 'media',
+    'url': 'mxc://example.invalid/$id',
+    'info': {
+      'size': size,
+      if (thumbnailSize != null) ...{
+        'thumbnail_url': 'mxc://example.invalid/$id-thumb',
+        'thumbnail_info': {'size': thumbnailSize, 'mimetype': 'image/jpeg'},
+      },
+    },
+    ...extra,
+  },
+);
+
+String _thumb(String id) => 'mxc://example.invalid/$id-thumb';
 
 void main() {
   late Client client;
@@ -865,6 +901,231 @@ void main() {
     },
   );
 
+  group('photo and video thumbnails', () {
+    test('only separate thumbnails, never an original', () async {
+      final events = [
+        _photo(room, 'photo'),
+        _photo(room, 'bare', thumbnailSize: null),
+        // The SDK shows the original of a photo smaller than its thumbnail.
+        _photo(room, 'tiny', size: 1000),
+        _photo(room, 'video', type: MessageTypes.Video, size: 90 * _mb),
+      ];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, [_thumb('photo'), _thumb('video')]);
+      expect(ports.authorized, [r'$photo:true', r'$video:true']);
+      expect(ports.stored.keys, ports.downloads);
+      scope.dispose();
+    });
+
+    test('the newest ones, then the rows beyond the built range', () async {
+      final events = [for (var i = 0; i < 80; i++) _photo(room, 'p$i')];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, [
+        for (var i = 0; i < MediaPrefetcher.initialCount; i++) _thumb('p$i'),
+      ]);
+      ports.downloads.clear();
+      scope
+        ..noteBuilt(40)
+        ..noteBuilt(44);
+      await _settle();
+      await _settle();
+      // Built rows load themselves; nearest first, older before newer.
+      expect(ports.downloads, [
+        for (var step = 1; step <= MediaPrefetcher.pictureMargin; step++) ...[
+          _thumb('p${44 + step}'),
+          _thumb('p${40 - step}'),
+        ],
+      ]);
+      scope.dispose();
+    });
+
+    test('voice notes go first and always find a free worker', () async {
+      ports.gate = Completer<void>();
+      final events = [
+        for (var i = 0; i < 5; i++) _photo(room, 'p$i'),
+        _voice(room, 'old-voice'),
+      ];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, [
+        'mxc://example.invalid/old-voice',
+        _thumb('p0'),
+      ]);
+      scope.dispose();
+      await _settle();
+
+      ports.downloads.clear();
+      final photos = events.sublist(0, 5);
+      final next = prefetcher.attach(roomIds: {room.id}, events: () => photos);
+      await _settle();
+      expect(ports.downloads, [_thumb('p0')], reason: 'one photo at a time');
+      client.onTimelineEvent.add(_voice(room, 'new-voice'));
+      await _settle();
+      expect(ports.downloads.last, 'mxc://example.invalid/new-voice');
+      ports.gate!.complete();
+      await _settle();
+      expect(ports.downloads, hasLength(6));
+      expect(ports.maxActive, MediaPrefetcher.maxConcurrent);
+      next.dispose();
+    });
+
+    test('photos leave half of the budget to voice notes', () async {
+      final events = [
+        for (var i = 0; i < 40; i++) _photo(room, 'b$i', thumbnailSize: _mb),
+      ];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      scope.noteBuilt(15);
+      await _settle();
+      await _settle();
+      expect(scope.spentBytes, MediaPrefetcher.scopeBudgetBytes ~/ 2);
+      client.onTimelineEvent.add(_voice(room, 'voice', size: 7 * _mb));
+      await _settle();
+      expect(ports.stored, contains('mxc://example.invalid/voice'));
+      scope.dispose();
+    });
+
+    test('cellular keeps to small thumbnails and a short window', () async {
+      ports.cellular = true;
+      final events = [
+        _photo(room, 'large', thumbnailSize: 200 * 1024),
+        for (var i = 1; i < 40; i++) _photo(room, 'c$i'),
+      ];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, isNot(contains(_thumb('large'))));
+      ports.downloads.clear();
+      scope.noteBuilt(20);
+      await _settle();
+      expect(ports.downloads.toSet(), {
+        for (final i in [17, 18, 19, 21, 22, 23]) _thumb('c$i'),
+      });
+      expect(ports.maxActive, 1);
+      scope.dispose();
+    });
+
+    test('protected, view-once and disappearing media stay away', () async {
+      final timed = Room(id: '!timed:example.invalid', client: client)
+        ..partial = false
+        ..setState(
+          StrippedStateEvent(
+            type: beeperDisappearingTimerKey,
+            content: {'type': 'after_send', 'timer': 3600000},
+            senderId: '@bridge:example.invalid',
+            stateKey: '',
+          ),
+        );
+      final events = [
+        _photo(room, 'limited', extra: {'com.beeper.view_once': true}),
+        _photo(
+          room,
+          'raven',
+          extra: {
+            instagramRavenKey: {'version': 1, 'view_mode': 0},
+          },
+        ),
+        _photo(room, 'protected', extra: {'protected_content': true}),
+        _photo(
+          room,
+          'timer',
+          extra: {
+            beeperDisappearingTimerKey: {'type': 'after_read', 'timer': 60000},
+          },
+        ),
+        _photo(timed, 'timed'),
+        _photo(room, 'plain'),
+      ];
+      final scope = prefetcher.attach(
+        roomIds: {room.id, timed.id},
+        events: () => events,
+      );
+      await _settle();
+      expect(ports.downloads, [_thumb('plain')]);
+      scope.dispose();
+    });
+
+    test('Data saver keeps them off mobile data', () async {
+      SharedPreferences.setMockInitialValues({});
+      await AppSettings.init(loadWebConfigFile: false);
+      final production = ClientMediaPrefetchPorts(client);
+      const wifi = MediaPrefetchNetwork.wifiOrEthernet;
+      const cellular = MediaPrefetchNetwork.cellularOrUnknown;
+      expect(production.picturesAllowed(wifi), isTrue);
+      expect(production.picturesAllowed(cellular), isFalse);
+      await AppSettings.personalDataSaver.setItem(false);
+      expect(production.picturesAllowed(cellular), isTrue);
+      await AppSettings.showThumbnailsInTimeline.setItem(false);
+      expect(production.picturesAllowed(wifi), isFalse);
+
+      ports.pictures = false;
+      final events = [_photo(room, 'saved'), _voice(room, 'voice')];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, ['mxc://example.invalid/voice']);
+      scope.dispose();
+    });
+
+    test('a photo on screen is not downloaded beside its row', () async {
+      final leave = MediaInflight.enterScreen(Uri.parse(_thumb('seen')));
+      final events = [_photo(room, 'seen')];
+      var scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, isEmpty);
+      scope.dispose();
+      leave();
+      leave();
+      scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      expect(ports.downloads, [_thumb('seen')]);
+      scope.dispose();
+    });
+
+    test('a row can take over a running prefetch', () async {
+      ports.gate = Completer<void>();
+      final events = [_photo(room, 'slow')];
+      final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
+      await _settle();
+      final uri = Uri.parse(_thumb('slow'));
+      expect(MediaInflight.contains(uri), isTrue);
+      MediaInflight.takeOver(uri);
+      await _settle();
+      expect(MediaInflight.contains(uri), isFalse);
+      expect(ports.cancellations.values.single.valid, isFalse);
+      expect(ports.stored, isEmpty);
+      scope.dispose();
+    });
+
+    for (final end in ['lock', 'logout']) {
+      test('a $end stops them and stores nothing', () async {
+        ports.gate = Completer<void>();
+        final events = [for (var i = 0; i < 4; i++) _photo(room, 'l$i')];
+        final scope = prefetcher.attach(
+          roomIds: {room.id},
+          events: () => events,
+        );
+        await _settle();
+        expect(ports.downloads, hasLength(1));
+        if (end == 'lock') {
+          ports
+            ..surfaceActive = false
+            ..surfaceGeneration += 1;
+          MediaPrefetcher.surfaceChanged();
+        } else {
+          MediaPrefetcher.closeFor(client);
+        }
+        await _settle();
+        expect(ports.cancellations.values.single.valid, isFalse);
+        expect(prefetcher.queuedCount, 0);
+        expect(prefetcher.runningCount, 0);
+        expect(ports.downloads, hasLength(1));
+        expect(ports.stored, isEmpty);
+        scope.dispose();
+      });
+    }
+  });
+
   test('new arrivals in attached rooms are fetched first', () async {
     final events = <Event>[];
     final scope = prefetcher.attach(roomIds: {room.id}, events: () => events);
@@ -1087,6 +1348,8 @@ class _NetworkPorts extends ClientMediaPrefetchPorts {
   @override
   Future<MediaPrefetchNetwork> networkPolicy() async =>
       MediaPrefetchNetwork.wifiOrEthernet;
+  @override
+  bool picturesAllowed(MediaPrefetchNetwork network) => true;
   @override
   bool get surfaceActive => true;
   @override

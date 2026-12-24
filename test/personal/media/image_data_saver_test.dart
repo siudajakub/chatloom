@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Synthetic pixels and transport only; no account or real network.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:chatloom/config/setting_keys.dart';
+import 'package:chatloom/personal/media/media_inflight.dart';
 import 'package:chatloom/personal/media/unmetered_network.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
 import 'package:chatloom/widgets/mxc_image.dart';
@@ -79,6 +81,13 @@ Future<void> _settleNetwork(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Lets a fixture response through without passing a retry delay.
+Future<void> _pumps(WidgetTester tester) async {
+  for (var i = 0; i < 8; i++) {
+    await tester.pump(const Duration(milliseconds: 1));
+  }
+}
+
 void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
@@ -109,6 +118,110 @@ void main() {
     );
     expect(UnmeteredNetwork.isUnmetered([ConnectivityResult.mobile]), isFalse);
     expect(UnmeteredNetwork.isUnmetered(const []), isFalse);
+  });
+
+  final thumbnail = Uri.parse('mxc://example.invalid/thumbnail');
+
+  testWidgets('a photo waits for its prefetch instead of downloading twice', (
+    tester,
+  ) async {
+    var requests = 0;
+    final database = _Database();
+    final client = _Client(
+      database,
+      MockClient((_) async {
+        requests++;
+        return http.Response.bytes(_pixel, 200);
+      }),
+    );
+    final prefetch = Completer<void>();
+    unawaited(MediaInflight.track(thumbnail, prefetch.future));
+    await tester.pumpWidget(
+      _app(
+        MxcImage(
+          event: _event(client, size: 4 * 1024 * 1024, thumbnail: true),
+          width: 250,
+          height: 200,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(requests, 0);
+    expect(MediaInflight.isOnScreen(thumbnail), isTrue);
+
+    database.files[thumbnail] = _pixel;
+    prefetch.complete();
+    await _pumps(tester);
+    expect(find.byType(Image), findsOneWidget);
+    expect(requests, 0);
+    expect(MediaInflight.isOnScreen(thumbnail), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a prefetch that takes too long is stopped, not doubled', (
+    tester,
+  ) async {
+    var requests = 0, cancels = 0;
+    final client = _Client(
+      _Database(),
+      MockClient((_) async {
+        expect(cancels, 1, reason: 'the prefetch ends first');
+        requests++;
+        return http.Response.bytes(_pixel, 200);
+      }),
+    );
+    final prefetch = Completer<void>();
+    unawaited(
+      MediaInflight.track(
+        thumbnail,
+        prefetch.future,
+        cancel: () {
+          cancels++;
+          prefetch.complete();
+        },
+      ),
+    );
+    await tester.pumpWidget(
+      _app(
+        MxcImage(
+          event: _event(client, size: 4 * 1024 * 1024, thumbnail: true),
+          width: 250,
+          height: 200,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(MediaInflight.userWait);
+    await _pumps(tester);
+    expect(cancels, 1);
+    expect(requests, 1);
+    expect(find.byType(Image), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a photo waiting to retry loads as soon as Wi-Fi is back', (
+    tester,
+  ) async {
+    var requests = 0;
+    final client = _Client(
+      _Database(),
+      MockClient((_) async {
+        if (++requests == 1) throw http.ClientException('synthetic outage');
+        return http.Response.bytes(_pixel, 200);
+      }),
+    );
+    await tester.pumpWidget(
+      _app(
+        MxcImage(event: _event(client, size: 1000), width: 250, height: 200),
+      ),
+    );
+    await _pumps(tester);
+    expect(requests, 1);
+    UnmeteredNetwork.debugAvailable = true;
+    await _pumps(tester);
+    expect(requests, 2);
+    expect(find.byType(Image), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final size in [null, 4 * 1024 * 1024]) {

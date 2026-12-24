@@ -168,6 +168,64 @@ void main() {
     },
   );
 
+  for (final path in const [
+    [AppLifecycleState.hidden],
+    [AppLifecycleState.hidden, AppLifecycleState.paused],
+    [
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.detached,
+    ],
+  ]) {
+    testWidgets(
+      'a download survives losing focus and stops when ${path.last.name}',
+      (tester) async {
+        void enter(AppLifecycleState state) =>
+            tester.binding.handleAppLifecycleStateChanged(state);
+        addTearDown(() => enter(AppLifecycleState.resumed));
+        enter(AppLifecycleState.resumed);
+        final transport = _StalledMediaTransport();
+        final client = _RemoteClient(transport);
+        final event = _sticker(client, mimetype: 'image/png');
+        await _pump(tester, MxcImage(event: event, width: 64, height: 64));
+        await tester.pump();
+        expect(transport.requests, 1);
+
+        // The notification shade, or another Mac window in front, and back.
+        enter(AppLifecycleState.inactive);
+        await tester.pump();
+        enter(AppLifecycleState.resumed);
+        await tester.pump();
+        expect(transport.requests, 1);
+        expect(transport.aborts, 0);
+
+        enter(AppLifecycleState.inactive);
+        for (final state in path) {
+          enter(state);
+          await tester.pump();
+        }
+        expect(transport.aborts, 1);
+        expect(transport.requests, 1);
+
+        // Back on screen, even without focus: no click is needed.
+        if (path.last == AppLifecycleState.paused) {
+          enter(AppLifecycleState.hidden);
+          await tester.pump();
+          expect(transport.requests, 1);
+        }
+        enter(
+          path.last == AppLifecycleState.detached
+              ? AppLifecycleState.resumed
+              : AppLifecycleState.inactive,
+        );
+        await tester.pump();
+        expect(transport.requests, 2);
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('a rebuilt copy of an edited photo keeps its download', (
     tester,
   ) async {

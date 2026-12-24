@@ -295,6 +295,50 @@ void main() {
     await rejected;
   });
 
+  test('a failed early opening is tried again by the first avatar', () async {
+    AvatarCache.debugResetShared();
+    // No protected storage in this test: opening fails.
+    AvatarCache.openAhead();
+    final early = AvatarCache.shared();
+    expect(await early, isNull);
+    expect(AvatarCache.opened, isNull);
+    expect(identical(AvatarCache.shared(), early), isFalse);
+  });
+
+  test(
+    'stored avatars come from the open cache of this account only',
+    () async {
+      final directory = await Directory.systemTemp.createTemp('avatar-stored');
+      addTearDown(() => directory.delete(recursive: true));
+      final cache = await StickerMediaCache.open(
+        Directory('${await directory.resolveSymbolicLinks()}/cache'),
+        key: List.filled(32, 1),
+      );
+      final uri = Uri.parse('mxc://example.invalid/stored');
+      const owner = '@fixture:example.invalid';
+      await cache.write(
+        StickerMediaCache.keyFor(owner, uri, 'avatar:256'),
+        Uint8List.fromList(_png),
+      );
+      var requests = 0;
+      final client = _MediaClient(
+        MockClient((_) async {
+          requests++;
+          return http.Response.bytes(_png, 200);
+        }),
+      )..setUserId(owner);
+      expect(await AvatarCache.stored(client, uri, 200), isNull);
+      AvatarCache.debugSetShared(cache);
+      expect(await AvatarCache.stored(client, uri, 200), _png);
+      expect(await AvatarCache.stored(client, uri, 90), isNull);
+      final switched = AvatarCache.stored(client, uri, 200);
+      client.setUserId('@other:example.invalid');
+      expect(await switched, isNull);
+      expect(await AvatarCache.stored(client, uri, 200), isNull);
+      expect(requests, 0);
+    },
+  );
+
   test(
     'prefetch queue stays bounded and drops obsolete account work',
     () async {

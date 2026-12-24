@@ -105,6 +105,49 @@ void main() {
     });
   });
 
+  for (final outcome in ['ready', 'failure', 'detach']) {
+    test('the first avatars follow the local records: $outcome', () {
+      fakeAsync((async) {
+        final client = _CachedClient();
+        ConversationRoom(client, '!fixture:example.invalid');
+        final metadata = Completer<void>(), avatars = Completer<void>();
+        final personal = PersonalClient.of(client);
+        var calls = 0;
+        final inbox = InboxController(
+          client,
+          personal,
+          localReady: metadata.future,
+          beforeFirstRows: () {
+            calls++;
+            return avatars.future;
+          },
+        );
+        async.flushMicrotasks();
+        // Hidden rows are not known yet.
+        expect(calls, 0);
+        metadata.complete();
+        async.flushMicrotasks();
+        expect(calls, 1);
+        expect(inbox.loading, isTrue);
+        if (outcome == 'ready') avatars.complete();
+        if (outcome == 'failure') {
+          avatars.completeError(StateError('fixture'));
+        }
+        if (outcome == 'detach') inbox.detach();
+        async.elapse(Duration.zero);
+        if (outcome != 'detach') {
+          expect(inbox.loading, isFalse);
+          expect(inbox.localLoadFailed, isFalse);
+          expect(inbox.index.rooms, hasLength(1));
+        }
+        inbox.dispose();
+        personal.dispose();
+        async.flushTimers();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+  }
+
   test('local failure ends skeleton and retry restores the inbox once', () {
     fakeAsync((async) {
       final client = _CachedClient();

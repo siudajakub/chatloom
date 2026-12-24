@@ -11,12 +11,14 @@ import 'dart:typed_data';
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/config/themes.dart';
 import 'package:chatloom/personal/media/media_diagnostics.dart';
+import 'package:chatloom/personal/media/media_inflight.dart';
 import 'package:chatloom/personal/media/protected_matrix_database.dart';
 import 'package:chatloom/personal/media/unmetered_network.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/bounded_byte_cache.dart';
 import 'package:chatloom/utils/client_download_content_extension.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/matrix_file_extension.dart';
+import 'package:chatloom/utils/mobile_sync_policy.dart';
 import 'package:chatloom/widgets/cover_resize_image.dart';
 import 'package:chatloom/widgets/lottie_sticker_data.dart';
 import 'package:chatloom/widgets/matrix.dart';
@@ -197,6 +199,66 @@ class MxcImage extends StatefulWidget {
     return false;
   }
 
+  /// Puts the [bytes] of a server thumbnail of [uri] in memory, decoded, as
+  /// if an [MxcImage] with these arguments had shown it before: the next one
+  /// draws it on its first frame. [side] is the logical width and height.
+  /// Completes when the picture is decoded; never throws.
+  static Future<void> seedThumbnail(
+    Client client,
+    Uri uri,
+    Uint8List bytes, {
+    required String cacheKey,
+    required double side,
+    required double devicePixelRatio,
+    MxcBytesLoader? loadBytes,
+  }) {
+    final physical = side * devicePixelRatio;
+    final bucket = _MxcImageState._thumbnailSide(physical);
+    _MxcImageState._imageDataCache.put((
+      client,
+      '',
+      cacheKey,
+      uri.toString(),
+      bucket,
+      bucket,
+      true,
+      false,
+      ThumbnailMethod.scale,
+      loadBytes,
+      null,
+      _MxcImageState._accountOf(client),
+    ), bytes);
+    final decoded = Completer<void>();
+    final pixels = max(1, physical.ceil());
+    final stream = _boxed(
+      MemoryImage(bytes),
+      pixels,
+      pixels,
+    ).resolve(ImageConfiguration.empty);
+    late final ImageStreamListener listener;
+    void done() {
+      stream.removeListener(listener);
+      if (!decoded.isCompleted) decoded.complete();
+    }
+
+    listener = ImageStreamListener((image, _) {
+      // The image cache keeps its own handle.
+      image.dispose();
+      done();
+    }, onError: (Object _, StackTrace? _) => done());
+    stream.addListener(listener);
+    return decoded.future;
+  }
+
+  /// Decodes [original] at the size of its box, never upscaled.
+  static ImageProvider _boxed(MemoryImage original, int? width, int? height) =>
+      ResizeImage(
+        original,
+        width: width,
+        height: height,
+        policy: ResizeImagePolicy.fit,
+      );
+
   /// Encoded bytes another [MxcImage] already holds in memory for [event]'s
   /// media (a timeline bubble, the media grid), whatever size it asked for;
   /// the largest copy wins. Lets the photo viewer start from the picture the
@@ -318,9 +380,12 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       final abort = Completer<void>();
       final done = Completer<MatrixFile>();
       var consumers = 0;
+      final mxc = event.attachmentOrThumbnailMxcUrl(getThumbnail: thumbnail);
+      final leaveScreen = mxc == null ? null : MediaInflight.enterScreen(mxc);
       late final _EventFlight shared;
       final scanner = client.contentScannerConfig != null;
       final deadline = Timer(_transferDeadline(event, thumbnail), () {
+        leaveScreen?.call();
         if (!abort.isCompleted) abort.complete();
         if (!done.isCompleted) {
           done.completeError(TimeoutException('Media download timed out'));
@@ -328,6 +393,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       });
       void settled() {
         deadline.cancel();
+        leaveScreen?.call();
         if (pending[key] == shared) pending.remove(key);
       }
 
@@ -337,6 +403,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
         release: () {
           if (--consumers != 0) return;
           deadline.cancel();
+          leaveScreen?.call();
           if (!abort.isCompleted) abort.complete();
           if (!done.isCompleted) {
             done.completeError(
@@ -348,40 +415,54 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
           if (pending[key] == shared) pending.remove(key);
         },
       );
+      Future<MatrixFile> load() => event.downloadAndDecryptAttachment(
+        getThumbnail: thumbnail,
+        cacheAttachment: !RoundMediaPolicy.fromContent(
+          event.content,
+        ).disappearing,
+        downloadCallback: scanner
+            ? null
+            : (uri) {
+                if (abort.isCompleted) {
+                  throw TimeoutException('Media download timed out');
+                }
+                if (_accountOf(client) != account) {
+                  throw StateError('Media account changed during load');
+                }
+                if (deferOriginal) throw const MediaDownloadDeferred();
+                return client.downloadMediaBytes(
+                  uri,
+                  abortTrigger: abort.future,
+                  cancelled: () => abort.isCompleted,
+                  maxBytes: maxBytes,
+                );
+              },
+      );
+      // A prefetch of the same bytes finishes first and leaves them in the
+      // cache; one that takes too long is stopped, never run beside this.
+      final prefetch = MediaInflight.settle(
+        mxc,
+        cancelled: () => abort.isCompleted,
+      );
       final underlying =
-          Future<MatrixFile>.sync(
-            () => event.downloadAndDecryptAttachment(
-              getThumbnail: thumbnail,
-              cacheAttachment: !RoundMediaPolicy.fromContent(
-                event.content,
-              ).disappearing,
-              downloadCallback: scanner
-                  ? null
-                  : (uri) {
+          (prefetch == null
+                  ? Future<MatrixFile>.sync(load)
+                  : prefetch.then((_) {
                       if (abort.isCompleted) {
-                        throw TimeoutException('Media download timed out');
+                        throw TimeoutException('Media load no longer visible');
                       }
-                      if (_accountOf(client) != account) {
-                        throw StateError('Media account changed during load');
-                      }
-                      if (deferOriginal) throw const MediaDownloadDeferred();
-                      return client.downloadMediaBytes(
-                        uri,
-                        abortTrigger: abort.future,
-                        cancelled: () => abort.isCompleted,
-                        maxBytes: maxBytes,
-                      );
-                    },
-            ),
-          ).then((file) {
-            if (_accountOf(event.room.client) != account) {
-              throw StateError('Media account changed during load');
-            }
-            if (file.bytes.length > _maxImageBytes) {
-              throw const MediaDownloadLimitExceeded(_maxImageBytes);
-            }
-            return file;
-          });
+                      MediaInflight.takeOver(mxc!);
+                      return load();
+                    }))
+              .then((file) {
+                if (_accountOf(event.room.client) != account) {
+                  throw StateError('Media account changed during load');
+                }
+                if (file.bytes.length > _maxImageBytes) {
+                  throw const MediaDownloadLimitExceeded(_maxImageBytes);
+                }
+                return file;
+              });
       unawaited(
         underlying.then<void>(
           (file) {
@@ -526,9 +607,12 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
     });
   }
 
+  /// The app is on screen. `inactive` counts (the notification shade, a
+  /// system dialog, another Mac window in front): the picture is still seen,
+  /// so its download goes on, like the sync loop (`MobileSyncLifecycle`).
   bool get _active {
     final state = WidgetsBinding.instance.lifecycleState;
-    return state == null || state == AppLifecycleState.resumed;
+    return state == null || mobileSyncRunsIn(state);
   }
 
   Client _client() =>
@@ -976,10 +1060,17 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
     _retryTimer = Timer(delay, _tryLoad);
   }
 
-  /// A photo held back on mobile data loads once Wi-Fi is there.
+  /// A photo held back on mobile data loads once Wi-Fi is there, and one
+  /// waiting out its retry delay (up to a minute) is asked for at once.
   void _onNetworkChanged() {
-    if (!mounted || !_deferred || !UnmeteredNetwork.available.value) return;
-    setState(_resetImage);
+    if (!mounted || !UnmeteredNetwork.available.value) return;
+    if (_deferred) {
+      setState(_resetImage);
+    } else if (_retrying && (_retryTimer?.isActive ?? false)) {
+      _retryTimer?.cancel();
+      _failures = 0;
+      unawaited(_tryLoad());
+    }
   }
 
   void _resetImage() {
@@ -1066,12 +1157,19 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    _retryTimer?.cancel();
-    if (state == AppLifecycleState.resumed) {
+    if (mobileSyncRunsIn(state)) {
+      // Losing focus keeps a planned retry; coming back from the background
+      // (first to `inactive`, where a Mac window may stay) has none left.
+      final focusLost =
+          state == AppLifecycleState.inactive &&
+          (_loading || (_retryTimer?.isActive ?? false));
+      if (focusLost) return;
+      _retryTimer?.cancel();
       _failures = 0;
       if (widget.retryFailedAfter != null) _failed = false;
       unawaited(_tryLoad());
     } else {
+      _retryTimer?.cancel();
       // Abort invisible work, retaining already decoded content for resume.
       _generation++;
       _releaseEvent();
@@ -1185,12 +1283,7 @@ class _MxcImageState extends State<MxcImage> with WidgetsBindingObserver {
       final width = decodeSize(widget.width);
       final height = decodeSize(widget.height);
       if (width == null && height == null) return original;
-      return ResizeImage(
-        original,
-        width: width,
-        height: height,
-        policy: ResizeImagePolicy.fit,
-      );
+      return MxcImage._boxed(original, width, height);
     }
 
     Widget errorFallback(
