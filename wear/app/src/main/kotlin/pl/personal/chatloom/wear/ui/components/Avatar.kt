@@ -42,7 +42,7 @@ import pl.personal.chatloom.wear.ui.theme.LocalPalette
 
 /** Decoded pictures, so scrolling back does not decode again. Never written to disk here. */
 class ImageStore(private val repository: WatchRepository) {
-    private val cache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+    private val cache = object : LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
@@ -70,13 +70,25 @@ class ImageStore(private val repository: WatchRepository) {
         cache.evictAll()
     }
 
+    /** The system needs memory: pictures on the screen stay, the rest is decoded again when it is needed. */
+    fun trim() = cache.evictAll()
+
+    /** Never larger than it is shown: [px] is the longer side. */
     private fun decode(bytes: ByteArray, px: Int): ImageBitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        val longest = maxOf(options.outWidth, options.outHeight)
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= px) sample *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
-            ?.asImageBitmap()
+        while (longest / (sample * 2) >= px) sample *= 2
+        options.inJustDecodeBounds = false
+        options.inSampleSize = sample
+        if (longest > px) {
+            // The halving above is cheap but coarse; the densities do the rest of the way.
+            options.inScaled = true
+            options.inDensity = longest
+            options.inTargetDensity = px * sample
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.also { it.prepareToDraw() }?.asImageBitmap()
     }
 }
 

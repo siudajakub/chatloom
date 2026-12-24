@@ -28,9 +28,17 @@ class ScreenshotTest(private val screen: String, private val size: Int, private 
         if (size != 198) RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-round-xhdpi")
         if (font != 1f) RuntimeEnvironment.setFontScale(font)
         UiHarness().show(rule, DemoScreen.valueOf(screen))
-        // Waiting screens with everything they have to say.
-        if (screen.endsWith("Loading")) rule.mainClock.advanceTimeBy(6_000)
         val name = screen.replace(Regex("(?<=[a-z])(?=[A-Z])"), "-").lowercase()
+        // First the placeholder, then the words that take its place.
+        if (screen.endsWith("Loading")) {
+            rule.mainClock.advanceTimeBy(500)
+            save("$name-first")
+            rule.mainClock.advanceTimeBy(6_000)
+        }
+        save(name)
+    }
+
+    private fun save(name: String) {
         val suffix = if (font != 1f) "-font${(font * 100).toInt()}" else ""
         rule.onRoot().captureRoboImage(
             "src/test/screenshots/$name-$size$suffix.png",
@@ -41,7 +49,8 @@ class ScreenshotTest(private val screen: String, private val size: Int, private 
     companion object {
         private val large = setOf(
             DemoScreen.Chats, DemoScreen.Chat, DemoScreen.ChatGroup, DemoScreen.ChatStates, DemoScreen.Reply, DemoScreen.ReplyDraft,
-            DemoScreen.MessagePoll, DemoScreen.MessageVoice, DemoScreen.Voice, DemoScreen.Actions, DemoScreen.Hidden,
+            DemoScreen.MessagePoll, DemoScreen.MessageVoice, DemoScreen.MessageFailed, DemoScreen.Emoji, DemoScreen.Voice, DemoScreen.Actions,
+            DemoScreen.Hidden, DemoScreen.NoPhoneApp, DemoScreen.NeedsReview,
         )
 
         @JvmStatic

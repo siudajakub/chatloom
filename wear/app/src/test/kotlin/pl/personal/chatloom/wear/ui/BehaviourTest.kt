@@ -66,7 +66,11 @@ class BehaviourTest {
     }
 
     private fun incoming(id: String, words: String) = Message(id, "Anna", ts = ui.clock.millis(), kind = "text", text = words, network = "whatsapp", canReply = true)
-    private fun readable() { rule.mainClock.advanceTimeBy(2_000); rule.waitForIdle() }
+    /** Long enough on the screen to count as read. First idle: what the test has just changed starts the time. */
+    private fun readable() { rule.waitForIdle(); rule.mainClock.advanceTimeBy(2_000); rule.waitForIdle() }
+
+    /** The dialog keeps a silent copy of its content to measure it, which only the merged tree leaves out. */
+    private fun confirm() = rule.onNodeWithContentDescription("Confirm", substring = true, ignoreCase = true)
 
     // --- Sending
 
@@ -88,6 +92,7 @@ class BehaviourTest {
     @Test fun `a draft waits for Send and is gone afterwards`() {
         ui.show(rule, DemoScreen.ReplyDraft)
         assertEquals(emptyList<String>(), calls("text"))
+        scrollTo("Send")
         text("Send").doubleTap()
         assertEquals(listOf("text p:anna - I'm running ten minutes late, sorry!"), calls("text"))
         assertNull(ui.app.draft("p:anna"))
@@ -104,6 +109,7 @@ class BehaviourTest {
         val disk = CompletableDeferred<Unit>()
         phone.holdStore = disk
         ui.show(rule, DemoScreen.ReplyDraft)
+        scrollTo("Send")
         text("Send").doubleTap()
         text("Send").performClick()
         assertEquals("not closed before it is stored", "I'm running ten minutes late, sorry!", ui.app.draft("p:anna"))
@@ -116,6 +122,7 @@ class BehaviourTest {
     @Test fun `a message the watch cannot store stays as a draft`() {
         phone.failStore = true
         ui.show(rule, DemoScreen.ReplyDraft)
+        scrollTo("Send")
         text("Send").performClick()
         rule.mainClock.advanceTimeBy(100)
         assertEquals("Not sent. The watch couldn't save it, try again", ui.app.notice?.text)
@@ -356,8 +363,8 @@ class BehaviourTest {
 
     @Test fun `mute until tomorrow`() {
         ui.show(rule, DemoScreen.Mute)
-        scrollTo("Until tomorrow 8:00")
-        text("Until tomorrow 8:00").doubleTap()
+        scrollTo("Until tomorrow 08:00")
+        text("Until tomorrow 08:00").doubleTap()
         assertEquals(listOf("mute p:anna true ${java.time.Instant.parse("2026-12-24T07:00:00Z").toEpochMilli()}"), calls("mute"))
     }
 
@@ -368,7 +375,7 @@ class BehaviourTest {
         rule.waitForIdle()
         assertEquals(emptyList<String>(), calls("archive"))
         rule.onNode(hasText("Archive Anna Nowak?")).assertExists()
-        rule.onNodeWithContentDescription("Confirm", substring = true, ignoreCase = true, useUnmergedTree = true).performClick()
+        confirm().performClick()
         rule.waitForIdle()
         assertEquals(listOf("archive p:anna true"), calls("archive"))
     }
@@ -382,7 +389,38 @@ class BehaviourTest {
         text("Couldn't unpin. Phone not connected").assertExists()
     }
 
+    @Test fun `a double tap closes one screen, not two`() {
+        ui.show(rule, DemoScreen.Chat)
+        rule.runOnIdle { ui.navigation.navigate(Routes.actions("p:anna")) }
+        rule.waitForIdle()
+        scrollTo("Unpin")
+        text("Unpin").doubleTap()
+        assertEquals(listOf("pin p:anna false"), calls("pin"))
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+
+        rule.runOnIdle { ui.navigation.navigate(Routes.actions("p:anna")); ui.navigation.navigate(Routes.remind("p:anna")) }
+        rule.waitForIdle()
+        scrollTo("In 1 hour")
+        text("In 1 hour").doubleTap()
+        assertEquals(1, calls("remind").size)
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `times follow the twelve hour setting too`() {
+        ui.show(rule, DemoScreen.Mute, hours24 = false)
+        scrollTo("Until tomorrow 8:00 AM")
+    }
+
     // --- One message
+
+    @Test fun `an unsent message offers another try and no reactions`() {
+        ui.show(rule, DemoScreen.MessageFailed)
+        text("Try again").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodesWithContentDescription("More reactions").fetchSemanticsNodes().size)
+        gone("Reply")
+        text("Try again").doubleTap()
+        assertEquals(listOf("retry r:leo l4"), calls("retry"))
+    }
 
     @Test fun `a vote is chosen, confirmed and sent once`() {
         ui.show(rule, DemoScreen.MessagePoll)
@@ -395,7 +433,7 @@ class BehaviourTest {
         rule.waitForIdle()
         assertEquals(emptyList<String>(), calls("vote"))
         rule.onNode(hasText("Vote for Saturday 7:00?")).assertExists()
-        rule.onNodeWithContentDescription("Confirm", substring = true, ignoreCase = true, useUnmergedTree = true).doubleTapParent()
+        confirm().doubleTapParent()
         assertEquals(listOf("vote t5 o3"), calls("vote"))
     }
 

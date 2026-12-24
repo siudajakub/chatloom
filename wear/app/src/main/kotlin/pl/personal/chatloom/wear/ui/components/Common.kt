@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -46,10 +47,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.LocalReduceMotion
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
@@ -74,6 +77,7 @@ fun ActionButton(
     filled: Boolean = false,
     danger: Boolean = false,
     enabled: Boolean = true,
+    centered: Boolean = false,
     transformation: SurfaceTransformation? = null,
 ) {
     val foreground = when {
@@ -99,7 +103,12 @@ fun ActionButton(
         transformation = transformation,
         secondaryLabel = secondary?.let { { Text(it, style = Type.Meta, maxLines = 2, overflow = TextOverflow.Ellipsis) } },
         icon = icon?.let { { Icon(it, null, Modifier.size(22.dp)) } },
-        label = { Text(label, style = Type.Label, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+        label = {
+            Text(
+                label, if (centered) Modifier.fillMaxWidth() else Modifier, style = Type.Label, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+            )
+        },
     )
 }
 
@@ -173,41 +182,53 @@ private const val SlowAfterMs = 5_000L
 
 /** True once something has been [waiting] for longer than an awake phone needs. */
 @Composable
-fun rememberSlow(waiting: Boolean): Boolean {
-    var slow by remember(waiting) { mutableStateOf(false) }
+fun rememberSlow(waiting: Boolean): Boolean = rememberWaited(waiting, SlowAfterMs)
+
+/** True once [waiting] has lasted for [ms]. What comes sooner than that never flashes a placeholder. */
+@Composable
+fun rememberWaited(waiting: Boolean, ms: Long): Boolean {
+    var passed by remember(waiting) { mutableStateOf(false) }
     LaunchedEffect(waiting) {
         if (waiting) {
-            delay(SlowAfterMs)
-            slow = true
+            delay(ms)
+            passed = true
         }
     }
-    return waiting && slow
+    return waiting && passed
 }
 
-/** Lies over the skeleton, so nothing below it moves when it appears. */
+/** Stored content is on the screen well before this; only a wait for the phone gets a skeleton. */
+const val SkeletonAfterMs = 300L
+
+/** Takes the place of the skeleton: a long wait needs words, and nothing that moves. */
 @Composable
-fun WakingNote(waiting: Boolean, modifier: Modifier = Modifier) {
-    if (!rememberSlow(waiting)) return
-    Text(
-        WakingPhone,
-        modifier.padding(bottom = 24.dp).clip(Radius.Pill).background(Ink.Border).padding(horizontal = 14.dp, vertical = 7.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        style = Type.Preview, color = Ink.Text, textAlign = TextAlign.Center,
-    )
+fun WakingText(modifier: Modifier = Modifier) {
+    Column(modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(WakingPhone, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.Label, color = Ink.Text, textAlign = TextAlign.Center)
+        Text("This can take a minute", style = Type.Meta, color = Ink.TextSecondary, textAlign = TextAlign.Center)
+    }
+}
+
+/** Turns only while somebody can see it; an endless animation under the dimmed clock would draw all day. */
+@Composable
+fun Spinner(modifier: Modifier = Modifier, stroke: Dp = 2.dp) {
+    if (LocalAmbient.current) Box(modifier) else CircularProgressIndicator(modifier, strokeWidth = stroke)
 }
 
 /** Rows in the shape of the list to come. Breathes for a while, then rests; still under reduced motion. */
 @Composable
 fun SkeletonRow(modifier: Modifier = Modifier) {
     val alpha = remember { Animatable(1f) }
-    val still = LocalReduceMotion.current
+    val still = LocalReduceMotion.current || LocalAmbient.current
     LaunchedEffect(still) {
-        if (!still) alpha.animateTo(.45f, repeatable(12, tween(900, easing = LinearEasing), RepeatMode.Reverse))
+        if (!still) alpha.animateTo(.45f, repeatable(4, tween(900, easing = LinearEasing), RepeatMode.Reverse))
         alpha.snapTo(1f)
     }
     Row(
-        modifier.fillMaxWidth().heightIn(min = 58.dp).graphicsLayer { this.alpha = alpha.value }
-            .clip(Radius.Row).background(Ink.Surface).padding(horizontal = 10.dp, vertical = 9.dp),
+        modifier.fillMaxWidth().heightIn(min = 58.dp).graphicsLayer {
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+            this.alpha = alpha.value
+        }.clip(Radius.Row).background(Ink.Surface).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(38.dp).clip(Radius.Pill).background(Ink.Border))

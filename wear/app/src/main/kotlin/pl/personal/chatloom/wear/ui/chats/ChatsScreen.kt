@@ -2,11 +2,17 @@
 package pl.personal.chatloom.wear.ui.chats
 
 import androidx.compose.animation.core.snap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,19 +25,21 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.LocalReduceMotion
@@ -40,28 +48,35 @@ import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.CircularProgressIndicator
-import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
-import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Inbox
 import pl.personal.chatloom.wear.data.InboxFilter
+import pl.personal.chatloom.wear.data.Link
 import pl.personal.chatloom.wear.data.Loaded
+import pl.personal.chatloom.wear.ui.Fixed
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.ScreenTitle
 import pl.personal.chatloom.wear.ui.components.SkeletonRow
+import pl.personal.chatloom.wear.ui.components.SkeletonAfterMs
+import pl.personal.chatloom.wear.ui.components.Spinner
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
-import pl.personal.chatloom.wear.ui.components.WakingNote
+import pl.personal.chatloom.wear.ui.components.StayAtTop
 import pl.personal.chatloom.wear.ui.components.WakingPhone
+import pl.personal.chatloom.wear.ui.components.WakingText
+import pl.personal.chatloom.wear.ui.components.listPadding
+import pl.personal.chatloom.wear.ui.components.rememberRowSpec
 import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.components.rememberTextInput
+import pl.personal.chatloom.wear.ui.components.rememberWaited
+import pl.personal.chatloom.wear.ui.components.roundRow
+import pl.personal.chatloom.wear.ui.components.rowHeight
+import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
 import pl.personal.chatloom.wear.ui.state.EmptyScreen
@@ -91,14 +106,15 @@ fun ChatsScreen(
     val state by model.state.collectAsStateWithLifecycle()
     val paging by model.paging.collectAsStateWithLifecycle()
     val link by app.repository.link.collectAsStateWithLifecycle()
-    val hello by app.repository.hello.collectAsStateWithLifecycle()
-    val retrying by model.retrying.collectAsStateWithLifecycle()
+    val hidden by app.repository.hello.select { it.hidden }
     val inbox = state.inbox.value
     // Another filter starts empty; that is no content taken back.
     key(state.filter) { GuardContent(state.inbox, inbox?.hidden == true) }
     LaunchedEffect(state.inbox, app.closed) { app.inboxAnswered(state.inbox) }
-    val block = app.closed?.blocked() ?: blocked(state.inbox, link, hello.hidden || inbox?.hidden == true)
+    val block = app.closed?.blocked() ?: blocked(state.inbox, link, hidden || inbox?.hidden == true)
+    if (block != Blocked.Loading) SideEffect { app.ready = true }
     if (block != null && block != Blocked.Loading) {
+        val retrying by model.retrying.collectAsStateWithLifecycle()
         BlockedScreen(block, retrying, model::retry)
         return
     }
@@ -137,26 +153,30 @@ private fun EmptyLine(filter: InboxFilter) {
     )
 }
 
+/** Two quiet controls: 40 dp to look at, 48 dp to hit. */
 @Composable
 private fun FilterRow(filter: InboxFilter, onFilter: () -> Unit, onSearch: () -> Unit) {
-    val quiet = Ink.Surface
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Button(
-            onClick = onFilter,
-            modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 84.dp, max = 116.dp)
-                .semantics { contentDescription = "Chat list"; stateDescription = filter.label() },
-            shape = Radius.Pill,
-            colors = ButtonDefaults.buttonColors(containerColor = quiet, contentColor = Ink.Text),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, end = 8.dp),
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Chip(
+            onFilter, 82.dp, Modifier.widthIn(max = 122.dp).semantics { contentDescription = "Chat list"; stateDescription = filter.label() },
+            PaddingValues(start = 16.dp, end = 8.dp),
         ) {
-            Text(filter.label(), Modifier.weight(1f, fill = false), style = Type.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(filter.label(), Modifier.weight(1f, fill = false), style = Type.Label, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(20.dp), tint = Ink.TextSecondary)
         }
-        FilledTonalIconButton(
-            onClick = onSearch,
-            modifier = Modifier.size(48.dp),
-            colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = quiet, contentColor = Ink.TextSecondary),
-        ) { Icon(Icons.Outlined.Search, "Search by name", Modifier.size(22.dp)) }
+        Chip(onSearch, 42.dp, Modifier.semantics { contentDescription = "Search by name" }) {
+            Icon(Icons.Outlined.Search, null, Modifier.size(22.dp), tint = Ink.TextSecondary)
+        }
+    }
+}
+
+@Composable
+private fun Chip(onClick: () -> Unit, minWidth: Dp, modifier: Modifier, padding: PaddingValues = PaddingValues(0.dp), content: @Composable RowScope.() -> Unit) {
+    Box(modifier.heightIn(min = 48.dp).clip(Radius.Pill).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 3.dp), Alignment.Center) {
+        Row(
+            Modifier.widthIn(min = minWidth).heightIn(min = 40.dp).clip(Radius.Pill).background(Ink.Surface).padding(padding),
+            Arrangement.Center, Alignment.CenterVertically, content,
+        )
     }
 }
 
@@ -178,15 +198,11 @@ private fun ChatList(
     LaunchedEffect(chats) { chats?.forEach { app.known[it.id] = it } }
 
     val list = rememberTransformingLazyColumnState()
-    val spec = rememberTransformationSpec()
+    val spec = rememberRowSpec()
     val still = LocalReduceMotion.current
 
     // A new message lifts its chat to the top; whoever rests at the top should see that.
-    var atTop by remember { mutableStateOf(true) }
-    LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress }.collect { moving -> if (!moving) atTop = !list.canScrollBackward }
-    }
-    LaunchedEffect(chats?.firstOrNull()?.id) { if (atTop && list.canScrollBackward) list.scrollToItem(0) }
+    StayAtTop(list, chats?.firstOrNull()?.id)
 
     val hasMore = loaded.value?.hasMore == true
     LaunchedEffect(hasMore, paging, chats?.size) {
@@ -195,29 +211,29 @@ private fun ChatList(
             .collect { near -> if (near && list.layoutInfo.totalItemsCount > 0) onMore() }
     }
 
-    ScreenScaffold(list, timeText = { StatusTimeText(if (offline) "Offline" else null) }) { padding ->
-        TransformingLazyColumn(Modifier.fillMaxSize(), list, padding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // Stored chats need no placeholder, and a phone that does not answer needs words instead.
+    val waiting = rememberWaited(loading, SkeletonAfterMs)
+    val slow = rememberSlow(loading)
+    ScreenScaffold(list, timeText = { StatusTimeText(if (offline) "Offline" else null) }) {
+        TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(extraTop = 3.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             header()
-            if (loading) {
-                items(4, key = { "skeleton$it" }) {
-                    SkeletonRow(if (it == 0) Modifier.semantics { contentDescription = "Loading chats" } else Modifier)
+            when {
+                slow -> item(key = "waking") { WakingText(Modifier.padding(top = 18.dp)) }
+                loading && !waiting -> Unit
+                loading -> items(3, key = { "skeleton$it" }) {
+                    SkeletonRow(if (it == 0) roundRow(spec).semantics { contentDescription = "Loading chats" } else roundRow(spec))
                 }
-            } else {
-                items(chats.orEmpty().size, key = { chats!![it].id }, contentType = { "chat" }) { index ->
-                    val chat = chats!![index]
-                    ChatRow(
-                        chat,
-                        onOpen = { onChat(chat.id) },
-                        onActions = { onActions(chat.id) },
-                        modifier = Modifier.transformedHeight(this, spec)
-                            .animateItem(placementSpec = if (still) snap() else ItemPlacement),
-                        transformation = SurfaceTransformation(spec),
-                    )
+                else -> {
+                    items(chats.orEmpty().size, key = { chats!![it].id }, contentType = { "chat" }) { index ->
+                        val modifier = remember(this, spec, still) {
+                            Modifier.transformedHeight(this, spec).animateItem(placementSpec = if (still) snap() else ItemPlacement)
+                        }
+                        ChatRow(Fixed(chats!![index]), onChat, onActions, modifier, remember(this, spec) { SurfaceTransformation(spec) })
+                    }
+                    if (hasMore) item(key = "more") { MoreRow(paging, onMore) }
                 }
-                if (hasMore) item(key = "more") { MoreRow(paging, onMore) }
             }
         }
-        WakingNote(loading, Modifier.align(Alignment.BottomCenter))
     }
 }
 
@@ -232,7 +248,8 @@ private fun MoreRow(paging: Paging, onRetry: () -> Unit) {
         ActionButton("Couldn't load more", onRetry, icon = Icons.Outlined.Refresh, secondary = "Tap to try again")
     } else {
         Column(Modifier.padding(12.dp), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-            CircularProgressIndicator(Modifier.size(24.dp).semantics { contentDescription = "Loading more chats" })
+            // Before the request there is nothing to wait for: the row is only the end of the list.
+            if (paging == Paging.Loading) Spinner(Modifier.size(24.dp).semantics { contentDescription = "Loading more chats" }) else Spacer(Modifier.size(24.dp))
             if (rememberSlow(paging == Paging.Loading)) Text(WakingPhone, style = Type.Meta, color = Ink.TextSecondary)
         }
     }
@@ -242,30 +259,30 @@ private fun MoreRow(paging: Paging, onRetry: () -> Unit) {
 fun SearchScreen(model: SearchViewModel, query: String, onChat: (String) -> Unit, onActions: (String) -> Unit) {
     val app = LocalApp.current
     val loaded by model.state.collectAsStateWithLifecycle()
-    val link by app.repository.link.collectAsStateWithLifecycle()
-    val hello by app.repository.hello.collectAsStateWithLifecycle()
+    val offline by app.repository.link.select { it.offline }
+    val hidden by app.repository.hello.select { it.hidden }
     LaunchedEffect(loaded.error) { loaded.error?.let(app::report) }
     // A failed search can be repeated, so only its own answer decides here.
-    val block = blocked(loaded, pl.personal.chatloom.wear.data.Link.Connected, hello.hidden || loaded.value?.hidden == true)
+    val block = blocked(loaded, Link.Connected, hidden || loaded.value?.hidden == true)
     when {
         block != null && block != Blocked.Loading -> BlockedScreen(block, onRetry = model::search)
         loaded.value?.chats?.isEmpty() == true -> EmptyScreen("No chats found", "Nothing matches \"$query\".")
-        else -> ChatList(loaded, link.offline, onChat, onActions) { item(key = "title") { ScreenTitle(query) } }
+        else -> ChatList(loaded, offline, onChat, onActions) { item(key = "title") { ScreenTitle(query) } }
     }
 }
 
 @Composable
 fun FilterScreen(selected: InboxFilter, unread: Int, onSelect: (InboxFilter) -> Unit) {
     val list = rememberTransformingLazyColumnState()
-    val spec = rememberTransformationSpec()
-    ScreenScaffold(list) { padding ->
-        TransformingLazyColumn(Modifier.fillMaxSize(), list, padding) {
+    val spec = rememberRowSpec()
+    ScreenScaffold(list) {
+        TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item { ScreenTitle("Show") }
             items(InboxFilter.entries.size) { index ->
                 val filter = InboxFilter.entries[index]
                 Button(
                     onClick = { onSelect(filter) },
-                    modifier = Modifier.fillMaxSize().heightIn(min = 48.dp).transformedHeight(this, spec)
+                    modifier = rowHeight(spec).fillMaxWidth().heightIn(min = 48.dp)
                         .semantics { stateDescription = if (filter == selected) "Selected" else "" },
                     shape = Radius.Row,
                     colors = ButtonDefaults.buttonColors(

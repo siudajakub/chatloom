@@ -28,8 +28,11 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import pl.personal.chatloom.wear.data.Chat
+import pl.personal.chatloom.wear.ui.Fixed
 import pl.personal.chatloom.wear.ui.LocalNow
+import pl.personal.chatloom.wear.ui.LocalProbe
 import pl.personal.chatloom.wear.ui.LocalTimes
+import pl.personal.chatloom.wear.ui.TimedText
 import pl.personal.chatloom.wear.ui.Times
 import pl.personal.chatloom.wear.ui.components.Avatar
 import pl.personal.chatloom.wear.ui.components.UnreadMark
@@ -39,23 +42,25 @@ import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 
+/** Takes the id-based callbacks as they are: a lambda per row would compose every row for one changed chat. */
 @Composable
 fun ChatRow(
-    chat: Chat,
-    onOpen: () -> Unit,
-    onActions: () -> Unit,
+    row: Fixed<Chat>,
+    onOpen: (String) -> Unit,
+    onActions: (String) -> Unit,
     modifier: Modifier = Modifier,
     transformation: SurfaceTransformation? = null,
 ) {
+    val chat = row.value
+    LocalProbe.current?.invoke(chat.id)
     val palette = LocalPalette.current
     val now = LocalNow.current
     val times = LocalTimes.current
     // As on the phone: a muted chat keeps its bold name but asks for no attention.
     val loud = chat.isUnread && !chat.muted
-    val spoken = spokenRow(chat, times, now)
     Card(
-        onClick = onOpen,
-        onLongClick = onActions,
+        onClick = { onOpen(chat.id) },
+        onLongClick = { onActions(chat.id) },
         onLongClickLabel = "Chat options",
         modifier = modifier.fillMaxWidth().heightIn(min = 58.dp),
         shape = Radius.Row,
@@ -63,7 +68,7 @@ fun ChatRow(
         contentPadding = PaddingValues(start = 10.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
         transformation = transformation,
     ) {
-        Row(Modifier.clearAndSetSemantics { contentDescription = spoken }, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.clearAndSetSemantics { contentDescription = spokenRow(chat, times, now.value) }, verticalAlignment = Alignment.CenterVertically) {
             Avatar(chat.title, chat.avatar, chat.networks, 38.dp)
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -89,7 +94,7 @@ fun ChatRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.End) {
-                        Text(times.age(chat.ts, now), style = Type.Meta, color = if (loud) palette.accent else Ink.TextTertiary, maxLines = 1)
+                        TimedText(Type.Meta, if (loud) palette.accent else Ink.TextTertiary, maxLines = 1, key = chat.ts) { age(chat.ts, it) }
                         if (chat.isUnread) UnreadMark(chat.unread, chat.muted)
                     }
                 }

@@ -9,10 +9,13 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -20,12 +23,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.wear.compose.foundation.AmbientMode
+import androidx.wear.compose.foundation.AmbientTickEffect
 import androidx.wear.compose.foundation.rememberAmbientModeManager
 import androidx.wear.compose.material3.Text
-import pl.personal.chatloom.wear.ui.LocalNow
+import java.time.Clock
 import pl.personal.chatloom.wear.ui.LocalTimes
+import pl.personal.chatloom.wear.ui.rememberMinute
 import pl.personal.chatloom.wear.ui.theme.Ink
 
 /** True while the watch dims to its low-power display. */
@@ -36,14 +43,21 @@ private val hasAmbientManager by lazy {
     runCatching { Class.forName("com.google.wear.services.ambient.AmbientManager") }.isSuccess
 }
 
+/** [ticks] counts the moments the system wakes a dimmed screen: a timer of our own would sleep with the processor. */
+@Immutable
+data class Ambient(val on: Boolean = false, val ticks: Int = 0)
+
 @Composable
-fun rememberAmbient(): Boolean {
+fun rememberAmbient(): Ambient {
+    var ticks by remember { mutableIntStateOf(0) }
     val reported = if (hasAmbientManager && LocalActivity.current != null) {
-        rememberAmbientModeManager().currentAmbientMode is AmbientMode.Ambient
+        val manager = rememberAmbientModeManager()
+        manager.AmbientTickEffect(remember<() -> Unit> { { ticks++ } })
+        manager.currentAmbientMode is AmbientMode.Ambient
     } else {
         false
     }
-    return reported || rememberDisplayDimmed()
+    return Ambient(reported || rememberDisplayDimmed(), ticks)
 }
 
 /** Second source for the same fact: watches that keep an activity visible without telling it. */
@@ -68,10 +82,16 @@ private fun rememberDisplayDimmed(): Boolean {
     return state
 }
 
-/** Only the time: no names, no text, few lit pixels. */
+/** Only the time: no names, no text, few lit pixels, and a little elsewhere each minute to spare them. */
 @Composable
-fun AmbientScreen(modifier: Modifier = Modifier) {
+fun AmbientScreen(clock: Clock, ticks: Int, modifier: Modifier = Modifier) {
+    val minute by rememberMinute(clock, LocalLifecycleOwner.current)
+    val now = remember(minute, ticks) { clock.millis() }
+    val step = (now / 60_000 % 5).toInt() - 2
     Box(modifier.fillMaxSize().background(Ink.Background), contentAlignment = Alignment.Center) {
-        Text(LocalTimes.current.face(LocalNow.current), color = Ink.TextSecondary, fontSize = 32.sp, fontWeight = FontWeight.Light)
+        Text(
+            LocalTimes.current.face(now), Modifier.offset(x = (step * 3).dp, y = (step * step - 2).dp),
+            color = Ink.TextSecondary, fontSize = 32.sp, fontWeight = FontWeight.Light,
+        )
     }
 }

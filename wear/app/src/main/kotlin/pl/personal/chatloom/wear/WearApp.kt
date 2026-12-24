@@ -2,23 +2,24 @@
 package pl.personal.chatloom.wear
 
 import android.net.Uri
-import android.text.format.DateFormat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -30,16 +31,16 @@ import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
-import java.time.Clock
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import pl.personal.chatloom.wear.data.Failure
+import pl.personal.chatloom.wear.data.Hello
 import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.LocalNow
 import pl.personal.chatloom.wear.ui.LocalTimes
-import pl.personal.chatloom.wear.ui.Times
 import pl.personal.chatloom.wear.ui.actions.ActionsScreen
 import pl.personal.chatloom.wear.ui.actions.MuteScreen
 import pl.personal.chatloom.wear.ui.actions.RemindScreen
@@ -53,6 +54,7 @@ import pl.personal.chatloom.wear.ui.chats.ChatsViewModel
 import pl.personal.chatloom.wear.ui.chats.FilterScreen
 import pl.personal.chatloom.wear.ui.chats.SearchScreen
 import pl.personal.chatloom.wear.ui.chats.SearchViewModel
+import pl.personal.chatloom.wear.ui.components.Ambient
 import pl.personal.chatloom.wear.ui.components.AmbientScreen
 import pl.personal.chatloom.wear.ui.components.LocalAmbient
 import pl.personal.chatloom.wear.ui.components.LocalImages
@@ -62,7 +64,11 @@ import pl.personal.chatloom.wear.ui.components.rememberAmbient
 import pl.personal.chatloom.wear.ui.reply.EmojiScreen
 import pl.personal.chatloom.wear.ui.reply.ReplyScreen
 import pl.personal.chatloom.wear.ui.reply.emojiChoices
+import pl.personal.chatloom.wear.ui.rememberMinute
+import pl.personal.chatloom.wear.ui.rememberScreenLifecycle
+import pl.personal.chatloom.wear.ui.rememberTimes
 import pl.personal.chatloom.wear.ui.reply.rememberSendOnce
+import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.theme.ChatLoomTheme
 import pl.personal.chatloom.wear.ui.voice.VoiceFormat
@@ -92,16 +98,17 @@ fun WearApp(
     app: AppViewModel,
     openChat: Flow<String> = emptyFlow(),
     navigation: NavHostController = rememberSwipeDismissableNavController(),
-    ambient: Boolean = rememberAmbient(),
+    ambient: Ambient = rememberAmbient(),
 ) {
-    val hello by app.repository.hello.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val greeting = app.repository.hello
+    // Not tied to the lifecycle: a lock taken off a dimmed watch must be known before it lights up.
+    val hidden by remember(greeting) { greeting.map { it.hidden }.distinctUntilChanged() }.collectAsState(greeting.value.hidden)
+    val look by greeting.select { Hello(accent = it.accent, bubbleTop = it.bubbleTop, bubbleBottom = it.bubbleBottom) }
     val clock = app.services.clock
-    val times = remember(clock) { Times(clock.zone, DateFormat.is24HourFormat(context)) }
-    val now by rememberMinute(clock)
+    val screens = rememberScreenLifecycle(resting = ambient.on)
     val haptics = LocalHapticFeedback.current
-    LaunchedEffect(hello.hidden) { if (hello.hidden) app.close(Failure.ContentHidden) else app.unhidden() }
-    val closed = hello.hidden || app.closed != null
+    LaunchedEffect(hidden) { if (hidden) app.close(Failure.ContentHidden) else app.unhidden() }
+    val closed = hidden || app.closed != null
     // The chat list says what happened; every screen above it held content.
     val wiped = remember { mutableIntStateOf(app.wipes) }
     LaunchedEffect(closed, app.wipes) {
@@ -113,23 +120,29 @@ fun WearApp(
             if (app.closed == null) navigation.navigate(Routes.chat(id)) { popUpTo(Routes.Chats) }
         }
     }
-    ChatLoomTheme(hello) {
+    LifecycleStartEffect(app, lifecycleOwner = screens) {
+        app.player.watch(true)
+        onStopOrDispose { app.player.watch(false) }
+    }
+    ChatLoomTheme(look) {
         CompositionLocalProvider(
             LocalApp provides app,
             LocalImages provides app.images,
-            LocalTimes provides times,
-            LocalNow provides now,
-            LocalAmbient provides ambient,
+            LocalTimes provides rememberTimes(clock, screens),
+            LocalNow provides rememberMinute(clock, screens),
+            LocalAmbient provides ambient.on,
             LocalHapticFeedback provides remember(haptics) { SparingHaptics(haptics) },
         ) {
             Box(Modifier.fillMaxSize()) {
-                // Covered means covered for TalkBack too.
-                Box(if (ambient) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
-                    AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation) }
+                CompositionLocalProvider(LocalLifecycleOwner provides screens) {
+                    // Covered means covered for TalkBack too.
+                    Box(if (ambient.on) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
+                        AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation) }
+                    }
                 }
                 NoticeOverlay(app, Modifier.align(Alignment.BottomCenter))
                 // Over the screens, not instead of them: they keep their state and are back at once.
-                if (ambient) AmbientScreen()
+                if (ambient.on) AmbientScreen(clock, ambient.ticks)
             }
         }
     }
@@ -145,21 +158,15 @@ private class SparingHaptics(private val inner: HapticFeedback) : HapticFeedback
 }
 
 @Composable
-private fun rememberMinute(clock: Clock) = produceState(clock.millis(), clock) {
-    while (true) {
-        value = clock.millis()
-        delay(60_000 - value % 60_000)
-    }
-}
-
-@Composable
 private fun Screens(app: AppViewModel, navigation: NavHostController) {
     val id = listOf(navArgument("id") { type = NavType.StringType })
     val to = navArgument("to") { type = NavType.StringType; nullable = true; defaultValue = null }
     fun NavBackStackEntry.text(key: String) = arguments?.getString(key).orEmpty()
-    fun back() = navigation.popBackStack()
+    // Each names the screen it closes: the second half of a double tap finds it gone and closes nothing else.
+    fun close(route: String) = navigation.popBackStack(route, inclusive = true)
     fun toChat() {
-        if (!navigation.popBackStack("chat/{id}", inclusive = false)) navigation.popBackStack(Routes.Chats, false)
+        val open = runCatching { navigation.getBackStackEntry("chat/{id}") }.isSuccess
+        navigation.popBackStack(if (open) "chat/{id}" else Routes.Chats, inclusive = false)
     }
 
     SwipeDismissableNavHost(navigation, Routes.Chats) {
@@ -176,11 +183,11 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
             Page(app) {
                 val owner = remember(entry) { navigation.getBackStackEntry(Routes.Chats) }
                 val model = chatsModel(app, owner)
-                val state by model.state.collectAsStateWithLifecycle()
-                val hello by app.repository.hello.collectAsStateWithLifecycle()
-                FilterScreen(state.filter, hello.unread) {
+                val filter by model.state.select { it.filter }
+                val unread by app.repository.hello.select { it.unread }
+                FilterScreen(filter, unread) {
                     model.select(it)
-                    back()
+                    close(Routes.Filter)
                 }
             }
         }
@@ -228,9 +235,8 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
             val model = sharedChatModel(app, navigation, entry, chat)
             Page(app, model) {
                 val send = rememberSendOnce(chat, entry.arguments?.getString("to"), remember(chat) { { toChat() } })
-                val thread by model.thread.collectAsStateWithLifecycle()
-                val hello by app.repository.hello.collectAsStateWithLifecycle()
-                EmojiScreen("Send emoji", emojiChoices(thread.value?.reactions?.ifEmpty { null } ?: hello.reactions), onPick = send)
+                val reactions = reactionChoices(app, model)
+                EmojiScreen("Send emoji", remember(reactions) { emojiChoices(reactions) }, onPick = send)
             }
         }
         composable("voice/{id}/{format}", id) { entry ->
@@ -256,15 +262,14 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
             val chat = entry.text("id")
             val model = sharedChatModel(app, navigation, entry, chat)
             Page(app, model) {
-                val thread by model.thread.collectAsStateWithLifecycle()
-                val hello by app.repository.hello.collectAsStateWithLifecycle()
-                val message = thread.value?.messages?.firstOrNull { it.id == entry.text("message") }
+                val id = entry.text("message")
+                val message by model.thread.select { loaded -> loaded.value?.messages?.firstOrNull { it.id == id } }
                 EmojiScreen(
-                    "React", (thread.value?.reactions?.ifEmpty { null } ?: hello.reactions),
+                    "React", reactionChoices(app, model),
                     chosen = message?.reactions?.filter { it.own }?.map { it.key }?.toSet().orEmpty(),
                 ) { key ->
                     message?.let { app.toggleReaction(chat, it, key) }
-                    back()
+                    close("reactions/{id}/{message}")
                 }
             }
         }
@@ -275,17 +280,17 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
             val chat = entry.text("id")
             Page(app) {
                 ActionsScreen(
-                    chat, onDone = { back() }, onLeaveChat = { navigation.popBackStack(Routes.Chats, false) },
+                    chat, onDone = { close("actions/{id}") }, onLeaveChat = { navigation.popBackStack(Routes.Chats, false) },
                     onMute = { navigation.navigate(Routes.mute(chat)) { launchSingleTop = true } },
                     onRemind = { navigation.navigate(Routes.remind(chat)) { launchSingleTop = true } },
                 )
             }
         }
         composable("mute/{id}", id) { entry ->
-            Page(app) { MuteScreen(entry.text("id")) { navigation.popBackStack("actions/{id}", true) } }
+            Page(app) { MuteScreen(entry.text("id")) { close("actions/{id}") } }
         }
         composable("remind/{id}", id) { entry ->
-            Page(app) { RemindScreen(entry.text("id")) { navigation.popBackStack("actions/{id}", true) } }
+            Page(app) { RemindScreen(entry.text("id")) { close("actions/{id}") } }
         }
     }
 }
@@ -297,13 +302,26 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
  */
 @Composable
 private fun Page(app: AppViewModel, model: ChatViewModel? = null, content: @Composable () -> Unit) {
-    val hello by app.repository.hello.collectAsStateWithLifecycle()
-    if (hello.hidden || app.closed != null) return
-    if (model != null) {
-        val loaded by model.thread.collectAsStateWithLifecycle()
-        GuardContent(loaded)
-    }
+    SideEffect { app.ready = true }
+    val hidden by app.repository.hello.select { it.hidden }
+    if (hidden || app.closed != null) return
+    if (model != null) GuardThread(model)
     content()
+}
+
+/** On its own, so that a new message does not compose the page around it again. */
+@Composable
+private fun GuardThread(model: ChatViewModel) {
+    val loaded by model.thread.collectAsStateWithLifecycle()
+    GuardContent(loaded)
+}
+
+/** What this chat allows, or the usual reactions while that is not known. */
+@Composable
+private fun reactionChoices(app: AppViewModel, model: ChatViewModel): List<String> {
+    val own by model.thread.select { it.value?.reactions.orEmpty() }
+    val usual by app.repository.hello.select { it.reactions }
+    return own.ifEmpty { usual }
 }
 
 @Composable

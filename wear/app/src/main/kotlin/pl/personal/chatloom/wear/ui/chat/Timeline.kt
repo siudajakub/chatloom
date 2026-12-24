@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear.ui.chat
 
+import androidx.compose.runtime.Immutable
 import pl.personal.chatloom.wear.data.Message
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.ui.Times
@@ -9,8 +10,11 @@ import pl.personal.chatloom.wear.ui.Times
 sealed interface TimelineRow {
     val key: String
 
-    data class Separator(override val key: String, val label: String) : TimelineRow
+    /** The words depend on today, so the row only knows the moment. */
+    data class Separator(override val key: String, val ts: Long) : TimelineRow
 
+    // Messages are only ever replaced, so an equal row need not be composed again.
+    @Immutable
     data class Entry(
         val message: Message,
         val joinsAbove: Boolean,
@@ -29,7 +33,7 @@ private const val SeparatorGapMs = 60 * 60_000L
 private val Unbubbled = setOf("call", "notice")
 
 /** Messenger-like grouping, newest row first (the list is laid out from the bottom). */
-fun timeline(thread: Thread, times: Times, now: Long): List<TimelineRow> {
+fun timeline(thread: Thread, times: Times): List<TimelineRow> {
     val messages = thread.messages
     val merged = thread.chat.networks.size > 1
     // Only the last delivered own message says "Read" or "Sent", as in Messenger.
@@ -51,7 +55,7 @@ fun timeline(thread: Thread, times: Times, now: Long): List<TimelineRow> {
 
     val rows = ArrayList<TimelineRow>(messages.size + 8)
     messages.forEachIndexed { index, message ->
-        if (separated(index)) rows += TimelineRow.Separator("t:${message.id}", times.separator(message.ts, now))
+        if (separated(index)) rows += TimelineRow.Separator("t:${message.id}", message.ts)
         val joinsAbove = joined(index)
         rows += TimelineRow.Entry(
             message = message,
@@ -79,3 +83,6 @@ fun Message.summary(): String = when {
 
 /** Newest message the phone knows; a local pending send has no id there yet. */
 fun Thread.newestDelivered(): Message? = messages.lastOrNull { !it.own || it.status == "sent" || it.status == "read" }
+
+/** Not with the phone yet: it can neither be answered nor reacted to there. */
+val Message.unsent get() = own && status in setOf("sending", "failed", "unconfirmed")

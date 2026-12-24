@@ -15,6 +15,7 @@ import pl.personal.chatloom.wear.ui.chat.TimelineRow
 import pl.personal.chatloom.wear.ui.chat.isEmojiOnly
 import pl.personal.chatloom.wear.ui.chat.newestDelivered
 import pl.personal.chatloom.wear.ui.chat.timeline
+import pl.personal.chatloom.wear.ui.chat.unsent
 
 class TimelineTest {
     private val times = Times(ZoneId.of("UTC"), hours24 = true)
@@ -22,7 +23,7 @@ class TimelineTest {
     private fun message(id: String, sender: String, minute: Int, network: String? = null) =
         Message(id, sender, sender == "You", start + minute * 60_000L, "text", id, network = network)
 
-    private fun rows(thread: Thread) = timeline(thread, times, start + 60 * 60_000L).asReversed()
+    private fun rows(thread: Thread) = timeline(thread, times).asReversed()
     private fun entry(thread: Thread, id: String) = rows(thread).filterIsInstance<TimelineRow.Entry>().first { it.message.id == id }
 
     @Test fun `messages close together join, others do not`() {
@@ -72,6 +73,13 @@ class TimelineTest {
     @Test fun `a pending send is never the message marked as read`() {
         val thread = Thread(Chat("c"), listOf(message("a", "Ana", 0), message("local", "You", 1).copy(status = "sending")))
         assertEquals("a", thread.newestDelivered()?.id)
+    }
+
+    @Test fun `only messages the phone has can be answered`() {
+        val own = message("a", "You", 0)
+        listOf("sending", "failed", "unconfirmed").forEach { assertTrue(it, own.copy(status = it).unsent) }
+        listOf("sent", "read").forEach { assertFalse(it, own.copy(status = it).unsent) }
+        assertFalse(message("b", "Ana", 0).copy(status = "failed").unsent)
     }
 
     @Test fun `large emoji`() {

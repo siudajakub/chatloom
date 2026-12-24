@@ -15,6 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import pl.personal.chatloom.wear.demo.DemoActivity
+import pl.personal.chatloom.wear.ui.components.WakingPhone
 
 /** On a real watch system image, with no phone and no pairing. */
 @OptIn(ExperimentalTestApi::class)
@@ -25,8 +26,9 @@ class SmokeTest {
 
     @Test fun startsWithoutAPhone() {
         ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use {
-            val waiting = hasContentDescription("Loading chats")
-            val alone = hasText("Phone not connected") or hasText("ChatLoom isn't on your phone")
+            // Both are short: the placeholder comes after a moment and gives way to words.
+            val waiting = hasContentDescription("Loading chats") or hasText(WakingPhone)
+            val alone = hasText("Phone not connected") or hasText("Phone app not found")
             rule.waitUntilAtLeastOneExists(waiting or alone, 20_000)
         }
     }

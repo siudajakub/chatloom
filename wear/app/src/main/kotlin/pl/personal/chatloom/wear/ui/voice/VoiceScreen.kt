@@ -9,8 +9,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,11 +36,14 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -64,8 +67,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.SavedStateHandle
@@ -80,6 +83,7 @@ import androidx.wear.compose.material3.Text
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import pl.personal.chatloom.wear.data.Outcome
 import pl.personal.chatloom.wear.data.Recording
@@ -88,6 +92,7 @@ import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.Times
 import pl.personal.chatloom.wear.ui.components.LocalAmbient
+import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.StateAction
 import pl.personal.chatloom.wear.ui.state.StateScreen
 import pl.personal.chatloom.wear.ui.theme.Ink
@@ -130,6 +135,7 @@ class VoiceViewModel(app: AppViewModel, format: VoiceFormat, private val saved: 
 }
 
 private const val DraftId = "recording"
+private val Running = RecorderState.Recording(0, 0f)
 
 @Composable
 fun VoiceScreen(model: VoiceViewModel, chatId: String, onSent: () -> Unit) {
@@ -137,7 +143,9 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, onSent: () -> Unit) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val recorder = model.recorder
-    val state by recorder.state.collectAsStateWithLifecycle()
+    val live = recorder.state.collectAsStateWithLifecycle()
+    // The level moves twenty times a second; only the ring and the digits follow it.
+    val state by remember(live) { derivedStateOf { live.value.let { if (it is RecorderState.Recording) Running else it } } }
     var refused by rememberSaveable { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         refused = !granted
@@ -193,7 +201,7 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, onSent: () -> Unit) {
                 },
             )
             RecorderState.HandedOver -> Unit
-            else -> Record(now) {
+            else -> Record(now, live) {
                 app.player.stop()
                 if (now is RecorderState.Recording || allowed()) recorder.toggle() else ask.launch(Manifest.permission.RECORD_AUDIO)
             }
@@ -201,74 +209,89 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, onSent: () -> Unit) {
     }
 }
 
+/** The size of the two clocks here. In dp: the ring and the bars around them do not grow with the font either. */
 @Composable
-private fun Record(state: RecorderState, onToggle: () -> Unit) {
-    val recording = state as? RecorderState.Recording
+private fun digits(size: Dp) = TextStyle(fontSize = with(LocalDensity.current) { size.toSp() }, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+
+@Composable
+private fun Record(state: RecorderState, live: State<RecorderState>, onToggle: () -> Unit) {
+    val recording = state is RecorderState.Recording
     val still = LocalReduceMotion.current
     val view = LocalView.current
     // Dimming would end the recording, so the screen stays on while one runs.
-    DisposableEffect(recording != null) {
-        view.keepScreenOn = recording != null
+    DisposableEffect(recording) {
+        view.keepScreenOn = recording
         onDispose { view.keepScreenOn = false }
     }
-    val level by animateFloatAsState(recording?.level ?: 0f, if (still) snap() else tween(90), label = "level")
-    val left = RecorderController.MaxMs - (recording?.elapsedMs ?: 0)
+    val level = remember { Animatable(0f) }
+    LaunchedEffect(recording, still) {
+        if (!recording) return@LaunchedEffect level.snapTo(0f)
+        snapshotFlow { (live.value as? RecorderState.Recording)?.level ?: 0f }.collectLatest {
+            if (still) level.snapTo(it) else level.animateTo(it, tween(90))
+        }
+    }
+    val time by remember(live) { derivedStateOf { Times.duration((live.value as? RecorderState.Recording)?.elapsedMs ?: 0) } }
+    val hint by remember(live) { derivedStateOf { advice(live.value) } }
     Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), Arrangement.Center, Alignment.CenterHorizontally) {
         Text(
-            Times.duration(recording?.elapsedMs ?: 0),
-            Modifier.semantics { contentDescription = if (recording != null) "Recording" else "Ready to record" },
-            style = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
-            color = if (recording != null) Ink.Text else Ink.TextTertiary,
+            time, Modifier.semantics { contentDescription = if (recording) "Recording" else "Ready to record" },
+            style = digits(26.dp), color = if (recording) Ink.Text else Ink.TextTertiary,
         )
-        val ring = if (recording != null) Ink.Danger else LocalPalette.current.accentFill
+        val ring = if (recording) Ink.Danger else LocalPalette.current.accentFill
         Box(
             Modifier.padding(vertical = 4.dp).size(98.dp).drawBehind {
-                if (recording != null) drawCircle(ring.copy(alpha = .28f), radius = size.minDimension / 2 * (.72f + .28f * level))
+                if (recording) drawCircle(ring.copy(alpha = .28f), radius = size.minDimension / 2 * (.72f + .28f * level.value))
             }.clip(Radius.Pill).clickable(role = Role.Button, onClick = onToggle)
-                .semantics { contentDescription = if (recording != null) "Stop recording" else "Start recording" },
+                .semantics { contentDescription = if (recording) "Stop recording" else "Start recording" },
             Alignment.Center,
         ) {
             Box(Modifier.size(68.dp).clip(Radius.Pill).background(ring), Alignment.Center) {
-                Icon(if (recording != null) Icons.Filled.Stop else Icons.Filled.Mic, null, Modifier.size(32.dp), tint = Color.White)
+                Icon(if (recording) Icons.Filled.Stop else Icons.Filled.Mic, null, Modifier.size(32.dp), tint = Color.White)
             }
         }
         Text(
-            when {
-                recording != null && left <= 30_000 -> "${(left + 999) / 1000} s left"
-                recording != null -> "Tap to stop"
-                (state as? RecorderState.Ready)?.tooShort == true -> "Too short, try again"
-                state == RecorderState.Failed -> "The microphone is busy"
-                else -> "Tap to record"
-            },
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = Type.Preview, color = if (state == RecorderState.Failed) Ink.Danger else Ink.TextSecondary, textAlign = TextAlign.Center,
         )
+    }
+}
+
+private fun advice(state: RecorderState): String {
+    if (state is RecorderState.Recording) {
+        val left = RecorderController.MaxMs - state.elapsedMs
+        return if (left <= 30_000) "${(left + 999) / 1000} s left" else "Tap to stop"
+    }
+    return when {
+        (state as? RecorderState.Ready)?.tooShort == true -> "Too short, try again"
+        state == RecorderState.Failed -> "The microphone is busy"
+        else -> "Tap to record"
     }
 }
 
 @Composable
 private fun Review(recording: Recording, onPlay: () -> Unit, onDiscard: () -> Unit, onSend: () -> Unit) {
     val app = LocalApp.current
-    val all by app.player.state.collectAsStateWithLifecycle()
-    val playback = all.of(DraftId)
+    val phase by app.player.state.select { it.of(DraftId).phase }
+    val playback = app.player.state.collectAsStateWithLifecycle()
+    val time by remember(playback, recording) {
+        derivedStateOf { playback.value.of(DraftId).let { Times.duration(if (it.phase == PlayPhase.Idle) recording.durationMs else it.positionMs) } }
+    }
     val accent = LocalPalette.current.accent
     val side = LocalConfiguration.current.screenWidthDp.dp * .6f
     Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
-        Text(
-            Times.duration(if (playback.phase == PlayPhase.Idle) recording.durationMs else playback.positionMs),
-            style = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"), color = Ink.Text,
-        )
+        Text(time, style = digits(24.dp), color = Ink.Text)
         Spacer(Modifier.height(8.dp))
         Box(
             Modifier.width(side).height(34.dp).clearAndSetSemantics { }.drawBehind {
                 val bars = 26
                 val slot = size.width / bars
                 val width = slot * .55f
+                val reached = playback.value.of(DraftId).progress * bars
                 repeat(bars) { i ->
                     val peak = recording.waveform.getOrElse(i * recording.waveform.size / bars) { 0 } / 1024f
                     val height = (size.height * peak).coerceAtLeast(width)
                     drawRoundRect(
-                        if (i < playback.progress * bars) accent else Ink.TextTertiary,
+                        if (i < reached) accent else Ink.TextTertiary,
                         Offset(i * slot + (slot - width) / 2, (size.height - height) / 2), Size(width, height), CornerRadius(width / 2),
                     )
                 }
@@ -278,8 +301,8 @@ private fun Review(recording: Recording, onPlay: () -> Unit, onDiscard: () -> Un
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Round(Icons.Outlined.DeleteOutline, "Discard", Ink.Selected, onDiscard)
             Round(
-                if (playback.phase == PlayPhase.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                if (playback.phase == PlayPhase.Playing) "Pause" else "Listen", Ink.Selected, onPlay,
+                if (phase == PlayPhase.Playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (phase == PlayPhase.Playing) "Pause" else "Listen", Ink.Selected, onPlay,
             )
             Round(Icons.AutoMirrored.Filled.Send, "Send voice message", LocalPalette.current.accentFill, onSend, wide = true)
         }

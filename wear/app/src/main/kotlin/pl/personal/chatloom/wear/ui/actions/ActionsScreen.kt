@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.flowWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.AlertDialog
@@ -29,14 +31,18 @@ import androidx.wear.compose.material3.AlertDialogDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import androidx.wear.compose.material3.lazy.transformedHeight
 import androidx.compose.ui.graphics.vector.ImageVector
 import java.time.ZonedDateTime
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.ui.LocalApp
+import pl.personal.chatloom.wear.ui.LocalTimes
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.ScreenTitle
+import pl.personal.chatloom.wear.ui.components.listPadding
+import pl.personal.chatloom.wear.ui.components.rememberRowSpec
+import pl.personal.chatloom.wear.ui.components.rowHeight
 import pl.personal.chatloom.wear.ui.theme.Type
 
 private class Item(val label: String, val icon: ImageVector, val danger: Boolean = false, val run: () -> Unit)
@@ -45,9 +51,10 @@ private class Item(val label: String, val icon: ImageVector, val danger: Boolean
 fun ActionsScreen(chatId: String, onDone: () -> Unit, onLeaveChat: () -> Unit, onMute: () -> Unit, onRemind: () -> Unit) {
     val app = LocalApp.current
     // After a restart nothing is known yet; the conversation itself tells.
-    val chat by produceState(app.known[chatId], app.known[chatId]) {
+    val owner = LocalLifecycleOwner.current
+    val chat by produceState(app.known[chatId], app.known[chatId], owner) {
         value = app.known[chatId]
-        if (value == null) app.repository.thread(chatId).collect { loaded -> loaded.value?.chat?.let { value = it } }
+        if (value == null) value = app.repository.thread(chatId).flowWithLifecycle(owner.lifecycle).mapNotNull { it.value?.chat }.first()
     }
     var archiving by remember { mutableStateOf(false) }
     val now = chat ?: Chat(chatId)
@@ -110,7 +117,8 @@ fun ActionsScreen(chatId: String, onDone: () -> Unit, onLeaveChat: () -> Unit, o
 @Composable
 fun MuteScreen(chatId: String, onDone: () -> Unit) {
     val app = LocalApp.current
-    val choices = remember { muteChoices(ZonedDateTime.now(app.services.clock)) }
+    val times = LocalTimes.current
+    val choices = remember(times) { muteChoices(ZonedDateTime.now(app.services.clock), times) }
     ActionList("Mute", choices.map { choice ->
         Item(choice.label, Icons.Outlined.NotificationsOff) {
             app.act("mute:$chatId", "Couldn't mute", { app.update(chatId) { it.copy(muted = true) }; app.say("Muted") }) { mute(chatId, true, choice.at) }
@@ -122,7 +130,8 @@ fun MuteScreen(chatId: String, onDone: () -> Unit) {
 @Composable
 fun RemindScreen(chatId: String, onDone: () -> Unit) {
     val app = LocalApp.current
-    val choices = remember { reminderChoices(ZonedDateTime.now(app.services.clock)) }
+    val times = LocalTimes.current
+    val choices = remember(times) { reminderChoices(ZonedDateTime.now(app.services.clock), times) }
     ActionList("Remind me", choices.map { choice ->
         Item(choice.label, Icons.Outlined.Alarm) {
             app.act("remind:$chatId", "Couldn't set the reminder", { app.say("Reminder set") }) { remind(chatId, choice.at!!) }
@@ -134,14 +143,14 @@ fun RemindScreen(chatId: String, onDone: () -> Unit) {
 @Composable
 private fun ActionList(title: String, items: List<Item>) {
     val list = rememberTransformingLazyColumnState()
-    val spec = rememberTransformationSpec()
-    ScreenScaffold(list) { padding ->
-        TransformingLazyColumn(Modifier.fillMaxSize(), list, padding, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val spec = rememberRowSpec()
+    ScreenScaffold(list) {
+        TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             item { ScreenTitle(title) }
             items(items.size) { index ->
                 val item = items[index]
                 ActionButton(
-                    item.label, item.run, Modifier.transformedHeight(this, spec), icon = item.icon, danger = item.danger,
+                    item.label, item.run, rowHeight(spec), icon = item.icon, danger = item.danger,
                     transformation = SurfaceTransformation(spec),
                 )
             }

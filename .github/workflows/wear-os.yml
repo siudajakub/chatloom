@@ -9,7 +9,8 @@ on:
     paths: ['wear/**', 'android/**', 'lib/personal/wear/**', '.github/workflows/wear-os.yml']
 
 concurrency:
-  group: wear-os-${{ github.ref }}
+  # Pushes run side by side; a pull request keeps only its newest state.
+  group: wear-os-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 permissions:

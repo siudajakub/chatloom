@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import pl.personal.chatloom.wear.data.Failure
 import pl.personal.chatloom.wear.data.Loaded
-import pl.personal.chatloom.wear.data.Message
 import pl.personal.chatloom.wear.data.Outcome
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.data.WatchRepository
@@ -76,8 +75,6 @@ class ChatViewModel(
             if (markedUpTo == messageId) markedUpTo = before
         }
     }
-
-    fun message(id: String): Message? = thread.value.value?.messages?.firstOrNull { it.id == id }
 
     private companion object {
         /** As long as the watch waits for a sleeping phone. */

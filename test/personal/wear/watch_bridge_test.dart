@@ -1676,6 +1676,7 @@ void main() {
       final nobody = await after(() async {
         phone.client.signOut();
         second.signOut();
+        return null;
       });
       expect(nobody, isNot(contains('account')));
       expect(phone.transport.urgent, everyElement(isTrue));

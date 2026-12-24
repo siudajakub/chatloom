@@ -3,9 +3,10 @@ package pl.personal.chatloom.wear.ui.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,10 +40,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -51,8 +62,10 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,9 +76,6 @@ import androidx.wear.compose.foundation.ScrollInfoProvider
 import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
 import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.foundation.rotary.rotaryScrollable
-import androidx.wear.compose.material3.CircularProgressIndicator
-import androidx.wear.compose.material3.EdgeButton
-import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.ScrollIndicator
@@ -77,15 +87,18 @@ import kotlinx.coroutines.launch
 import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.ui.LocalApp
-import pl.personal.chatloom.wear.ui.LocalNow
 import pl.personal.chatloom.wear.ui.LocalTimes
+import pl.personal.chatloom.wear.ui.TimedText
 import pl.personal.chatloom.wear.ui.chats.Paging
 import pl.personal.chatloom.wear.ui.components.LocalAmbient
+import pl.personal.chatloom.wear.ui.components.SkeletonAfterMs
+import pl.personal.chatloom.wear.ui.components.Spinner
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
-import pl.personal.chatloom.wear.ui.components.WakingNote
 import pl.personal.chatloom.wear.ui.components.WakingPhone
-import pl.personal.chatloom.wear.ui.components.fadeUnderTitle
+import pl.personal.chatloom.wear.ui.components.WakingText
 import pl.personal.chatloom.wear.ui.components.rememberSlow
+import pl.personal.chatloom.wear.ui.components.rememberWaited
+import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
 import pl.personal.chatloom.wear.ui.state.blocked
@@ -108,9 +121,9 @@ fun ChatScreen(
     val app = LocalApp.current
     val loaded by model.thread.collectAsStateWithLifecycle()
     val link by app.repository.link.collectAsStateWithLifecycle()
-    val hello by app.repository.hello.collectAsStateWithLifecycle()
+    val hidden by app.repository.hello.select { it.hidden }
     val title = loaded.value?.chat?.title ?: app.known[model.chatId]?.title
-    when (val block = blocked(loaded, link, hello.hidden)) {
+    when (val block = blocked(loaded, link, hidden)) {
         null -> Conversation(model, loaded, loaded.value!!, link.offline, onReply, onMessage, onActions)
         Blocked.Loading -> LoadingChat(title)
         else -> {
@@ -122,16 +135,21 @@ fun ChatScreen(
 
 @Composable
 internal fun LoadingChat(title: String?) {
+    val waiting = rememberWaited(true, SkeletonAfterMs)
+    val slow = rememberSlow(true)
     ScreenScaffold(timeText = { StatusTimeText(null, title) }) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = "Loading messages" }) {
-            listOf(.52f to false, .36f to false, .46f to true).forEachIndexed { index, (width, own) ->
-                Box(
-                    Modifier.align(if (own) Alignment.TopEnd else Alignment.TopStart)
-                        .padding(top = (44 + index * 36).dp, start = 14.dp, end = 14.dp)
-                        .fillMaxWidth(width).height(30.dp).clip(Radius.Pill).background(if (own) Ink.Border else Ink.Surface),
-                )
+            if (slow) {
+                WakingText(Modifier.align(Alignment.Center))
+            } else if (waiting) {
+                listOf(.52f to false, .36f to false, .46f to true).forEachIndexed { index, (width, own) ->
+                    Box(
+                        Modifier.align(if (own) Alignment.TopEnd else Alignment.TopStart)
+                            .padding(top = (52 + index * 36).dp, start = 14.dp, end = 14.dp)
+                            .fillMaxWidth(width).height(30.dp).clip(Radius.Pill).background(if (own) Ink.Border else Ink.Surface),
+                    )
+                }
             }
-            WakingNote(true, Modifier.align(Alignment.BottomCenter))
         }
     }
 }
@@ -148,12 +166,11 @@ private fun Conversation(
 ) {
     val app = LocalApp.current
     val times = LocalTimes.current
-    val now = LocalNow.current
     val haptics = LocalHapticFeedback.current
     val still = LocalReduceMotion.current
     val scope = rememberCoroutineScope()
     val older by model.older.collectAsStateWithLifecycle()
-    val rows = remember(thread, times, now) { timeline(thread, times, now) }
+    val rows = remember(thread, times) { timeline(thread, times) }
     LaunchedEffect(thread.chat) { app.known[thread.chat.id] = thread.chat }
 
     val list = rememberLazyListState(initialFirstVisibleItemIndex = Newest)
@@ -219,19 +236,19 @@ private fun Conversation(
             app.act("open", "Couldn't open", { app.say("Check your phone") }) { openOnPhone(model.chatId) }
         })
     }
-    val edgeButton: @Composable BoxScope.() -> Unit = remember(replyLabel, replyAction) {
-        { EdgeButton(onClick = replyAction, buttonSize = EdgeButtonSize.Small) { Text(replyLabel, style = Type.Label) } }
+    val retry = remember<(String) -> Unit>(app, model, haptics) {
+        { id: String -> if (app.retry(model.chatId, id)) haptics.performHapticFeedback(HapticFeedbackType.Confirm) }
     }
+    val scroll = remember(list) { ConversationScroll(list) }
+    val titleRoom = 15.dp + with(LocalDensity.current) { 17.sp.toDp() }
     val focus = remember { FocusRequester() }
     ScreenScaffold(
-        scrollInfoProvider = remember(list) { ConversationScroll(list) },
-        edgeButton = edgeButton,
+        scrollInfoProvider = scroll,
         timeText = { StatusTimeText(if (offline) "Offline" else null, thread.chat.title.ifBlank { null }) },
         scrollIndicator = { ScrollIndicator(list, Modifier.align(Alignment.CenterEnd)) },
-        edgeButtonSpacing = 4.dp,
-    ) { padding ->
+    ) {
         LazyColumn(
-            Modifier.fillMaxSize().fadeUnderTitle().semantics {
+            Modifier.fillMaxSize().semantics {
                 testTag = "conversation"
                 // The curved title is silent for TalkBack.
                 paneTitle = thread.chat.title.ifBlank { "Chat" }
@@ -239,23 +256,18 @@ private fun Conversation(
                 .requestFocusOnHierarchyActive()
                 .rotaryScrollable(RotaryScrollableDefaults.behavior(list), focus, reverseDirection = true),
             state = list,
-            contentPadding = sidePadding(padding),
+            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = titleRoom, bottom = ReplyBarHeight + ReplyBarGap),
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
         ) {
             item(key = "options") { OptionsRow(list, onActions) }
             items(rows.size, key = { rows[it].key }, contentType = { rows[it]::class }) { index ->
-                when (val row = rows[index]) {
-                    is TimelineRow.Separator -> TimeSeparator(row.label, Modifier.hugCircle(list, row.key, 0))
-                    is TimelineRow.Entry -> MessageRow(
-                        row, model.chatId, offline,
-                        onOpen = { onMessage(row.message.id) },
-                        onRetry = {
-                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                            app.repository.retry(model.chatId, row.message.id)
-                        },
-                        modifier = Modifier.hugCircle(list, row.key, if (row.message.own) -1 else 1),
-                    )
+                val row = rows[index]
+                val side = if (row !is TimelineRow.Entry) 0 else if (row.message.own) -1 else 1
+                val modifier = remember(list, row.key, side) { Modifier.hugCircle(list, row.key, side) }
+                when (row) {
+                    is TimelineRow.Separator -> TimeSeparator(row.ts, modifier)
+                    is TimelineRow.Entry -> MessageRow(row, model.chatId, offline, onMessage, retry, modifier)
                 }
             }
             if (hasMore) item(key = "older") { OlderRow(older, model::loadOlder) }
@@ -263,6 +275,7 @@ private fun Conversation(
         if (rows.isEmpty()) {
             Text("No messages yet", Modifier.align(Alignment.Center), style = Type.Label, color = Ink.TextSecondary)
         }
+        ReplyBar(replyLabel, scroll, replyAction, Modifier.align(Alignment.BottomCenter))
         if (unseen && !atNewest) {
             NewMessagesPill(Modifier.align(Alignment.BottomCenter)) {
                 scope.launch { if (still) list.scrollToItem(Newest) else list.animateScrollToItem(Newest) }
@@ -273,12 +286,41 @@ private fun Conversation(
 
 private const val ReadAfterMs = 700L
 
-@Composable
-private fun sidePadding(padding: PaddingValues) = PaddingValues(
-    start = 10.dp, end = 10.dp, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding(),
-)
+private val ReplyBarHeight = 52.dp
+private val ReplyBarGap = 6.dp
 
-/** Tells the scaffold how much room there is under the newest message, whatever lies below it. */
+/**
+ * The one main action, along the lower edge of the watch. It slides out of the
+ * way with the newest message. As [androidx.wear.compose.material3.EdgeButton],
+ * but drawn as a plain shape: that one blends in an offscreen buffer on every
+ * frame that scrolls.
+ */
+@Composable
+private fun ReplyBar(label: String, scroll: ConversationScroll, onClick: () -> Unit, modifier: Modifier) {
+    val touch = remember { MutableInteractionSource() }
+    val pressed by touch.collectIsPressedAsState()
+    val accent = LocalPalette.current.accentFill
+    val fill = if (pressed) Color.Black.copy(alpha = .25f).compositeOver(accent) else accent
+    val screen = LocalConfiguration.current.screenHeightDp.dp
+    Box(
+        modifier.graphicsLayer { translationY = (size.height + ReplyBarGap.toPx() - scroll.lastItemOffset).coerceIn(0f, size.height * 1.2f) }
+            .size(screen * (if (label.length > 8) .74f else .6f), ReplyBarHeight)
+            .drawWithCache {
+                val radius = screen.toPx() / 2
+                val edge = radius - 3.dp.toPx()
+                val top = CornerRadius(22.dp.toPx())
+                val middle = Offset(size.width / 2, size.height - radius)
+                val shape = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, topLeftCornerRadius = top, topRightCornerRadius = top)) }
+                val glass = Path().apply { addOval(Rect(middle, edge)) }
+                val path = Path.combine(PathOperation.Intersect, shape, glass)
+                onDrawBehind { drawPath(path, fill) }
+            }
+            .clickable(touch, indication = null, role = Role.Button, onClick = onClick),
+        Alignment.Center,
+    ) { Text(label, Modifier.padding(bottom = 4.dp), style = Type.Label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+}
+
+/** How much room there is under the newest message, whatever lies below it. */
 private class ConversationScroll(private val list: LazyListState) : ScrollInfoProvider {
     // The title stays: it says whose chat this is.
     override val isScrollAwayValid = false
@@ -319,11 +361,8 @@ private fun Modifier.hugCircle(list: LazyListState, key: String, side: Int) = gr
 }
 
 @Composable
-private fun TimeSeparator(label: String, modifier: Modifier) {
-    Text(
-        label, modifier.fillMaxWidth().padding(top = 10.dp, bottom = 3.dp), style = Type.Meta,
-        color = Ink.TextTertiary, textAlign = TextAlign.Center,
-    )
+private fun TimeSeparator(ts: Long, modifier: Modifier) {
+    TimedText(Type.Meta, Ink.TextTertiary, modifier.fillMaxWidth().padding(top = 10.dp, bottom = 3.dp), TextAlign.Center, key = ts) { separator(ts, it) }
 }
 
 @Composable
@@ -333,7 +372,10 @@ private fun OptionsRow(list: LazyListState, onClick: () -> Unit) {
         return (1f + item.offset.toFloat() / item.size.coerceAtLeast(1)).coerceIn(0f, 1f)
     }
     val enabled by remember(list) { derivedStateOf { revealed() > .6f } }
-    Box(Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer { alpha = revealed() }, Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(top = 4.dp).graphicsLayer {
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        alpha = revealed()
+    }, Alignment.Center) {
         Row(
             Modifier.clip(Radius.Pill).background(Ink.Surface).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .heightIn(min = 48.dp).padding(horizontal = 16.dp),
@@ -362,7 +404,7 @@ private fun OlderRow(older: Paging, onRetry: () -> Unit) {
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(Modifier.size(22.dp).semantics { contentDescription = "Loading older messages" }, strokeWidth = 2.dp)
+                if (older == Paging.Loading) Spinner(Modifier.size(22.dp).semantics { contentDescription = "Loading older messages" })
                 if (rememberSlow(older == Paging.Loading)) Text(WakingPhone, style = Type.Micro, color = Ink.TextSecondary, maxLines = 1)
             }
         }

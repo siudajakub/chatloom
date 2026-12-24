@@ -35,14 +35,15 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -61,7 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import pl.personal.chatloom.wear.data.Message
@@ -69,17 +69,21 @@ import pl.personal.chatloom.wear.data.Poll
 import pl.personal.chatloom.wear.data.Quote
 import pl.personal.chatloom.wear.data.Reaction
 import pl.personal.chatloom.wear.ui.LocalApp
+import pl.personal.chatloom.wear.ui.LocalProbe
 import pl.personal.chatloom.wear.ui.LocalTimes
 import pl.personal.chatloom.wear.ui.Times
 import pl.personal.chatloom.wear.ui.components.NetworkGlyph
 import pl.personal.chatloom.wear.ui.components.Picture
+import pl.personal.chatloom.wear.ui.components.Spinner
 import pl.personal.chatloom.wear.ui.components.networkName
 import pl.personal.chatloom.wear.ui.components.rememberPicture
+import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 import pl.personal.chatloom.wear.ui.voice.PlayPhase
+import pl.personal.chatloom.wear.ui.voice.Playback
 
 /** 18 dp corners, 4 dp where a bubble joins its group on the sender's side. */
 private fun bubbleShape(own: Boolean, joinsAbove: Boolean, joinsBelow: Boolean): Shape {
@@ -104,11 +108,13 @@ fun MessageRow(
     row: TimelineRow.Entry,
     chatId: String,
     offline: Boolean,
-    onOpen: () -> Unit,
-    onRetry: () -> Unit,
+    onOpenMessage: (String) -> Unit,
+    onRetryMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val message = row.message
+    LocalProbe.current?.invoke(message.id)
+    val onOpen = { onOpenMessage(message.id) }
     when (message.kind) {
         "call" -> return CallRow(message, onOpen, modifier)
         "notice" -> return Text(
@@ -125,7 +131,7 @@ fun MessageRow(
         message.replyTo?.let { QuotePill(it, message.own, maxWidth) }
         Bubble(row, chatId, maxWidth, onOpen)
         if (message.reactions.isNotEmpty()) Reactions(message.reactions, message.own)
-        if (row.showStatus) StatusLine(message, offline, onRetry)
+        if (row.showStatus) StatusLine(message, offline) { onRetryMessage(message.id) }
     }
 }
 
@@ -153,7 +159,7 @@ private fun QuotePill(quote: Quote, own: Boolean, maxWidth: Dp) {
             .semantics(mergeDescendants = true) { contentDescription = "Replying to ${quote.sender}: ${quote.text}" },
     ) {
         if (quote.sender.isNotBlank()) {
-            Text(quote.sender, style = Type.Micro, color = Ink.TextTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(quote.sender, style = Type.Micro, color = Ink.TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(quote.text, style = Type.Meta, color = Ink.TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
@@ -228,20 +234,19 @@ private fun LabelContent(icon: ImageVector, message: Message, modifier: Modifier
 @Composable
 fun VoiceContent(message: Message, chatId: String, transcriptLines: Int = 3) {
     val app = LocalApp.current
-    val all by app.player.state.collectAsStateWithLifecycle()
-    val playback = all.of(message.id)
+    val id = message.id
+    val phase by app.player.state.select(id) { it.of(id).phase }
+    // Read where it is drawn: a moving position must not compose the bubble again.
+    val playback = app.player.state.collectAsStateWithLifecycle()
+    val progress = remember(playback, id) { derivedStateOf { playback.value.of(id).progress } }
     Column(Modifier.padding(end = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PlayButton(playback.phase, message.media?.playable == true, message.own) {
-                app.player.toggle(message.id) { app.repository.voiceAudio(chatId, message.id) }
+            PlayButton(phase, message.media?.playable == true, message.own) {
+                app.player.toggle(id) { app.repository.voiceAudio(chatId, id) }
             }
-            Track(playback.progress, message.quietInk, message.ink, Modifier.width(44.dp))
+            VoiceBars({ progress.value }, message.quietInk, message.ink)
             Spacer(Modifier.width(8.dp))
-            val total = message.media?.durationMs ?: 0
-            Text(
-                Times.duration(if (playback.phase == PlayPhase.Idle || playback.phase == PlayPhase.Loading) total else (total - playback.positionMs)),
-                style = Type.Meta, color = message.quietInk, maxLines = 1,
-            )
+            VoiceTime(playback, id, message.media?.durationMs ?: 0, message.quietInk)
         }
         val words = message.transcript?.gist ?: message.transcript?.text
         if (!words.isNullOrBlank()) {
@@ -254,6 +259,39 @@ fun VoiceContent(message: Message, chatId: String, transcriptLines: Int = 3) {
         }
     }
 }
+
+/** What is left while it plays, the whole length otherwise. */
+@Composable
+private fun VoiceTime(playback: State<Playback>, id: String, total: Long, color: Color) {
+    val text by remember(playback, id, total) {
+        derivedStateOf {
+            val now = playback.value.of(id)
+            Times.duration(if (now.phase == PlayPhase.Playing || now.phase == PlayPhase.Paused) total - now.positionMs else total)
+        }
+    }
+    Text(text, style = Type.Meta, color = color, maxLines = 1)
+}
+
+/** The sign for "voice", not a waveform: the phone sends none. Fills while it plays. */
+@Composable
+private fun VoiceBars(progress: () -> Float, rest: Color, played: Color) {
+    Box(
+        Modifier.size(44.dp, 16.dp).drawBehind {
+            val slot = size.width / BarHeights.size
+            val width = 2.5.dp.toPx()
+            val reached = progress() * BarHeights.size
+            BarHeights.forEachIndexed { index, share ->
+                val height = size.height * share
+                drawRoundRect(
+                    if (index < reached) played else rest.copy(alpha = rest.alpha * .55f),
+                    Offset(index * slot + (slot - width) / 2, (size.height - height) / 2), Size(width, height), CornerRadius(width / 2),
+                )
+            }
+        },
+    )
+}
+
+private val BarHeights = floatArrayOf(.35f, .6f, .9f, .55f, 1f, .7f, .4f, .75f, .5f)
 
 @Composable
 fun PlayButton(phase: PlayPhase, enabled: Boolean, onAccent: Boolean, onClick: () -> Unit) {
@@ -270,7 +308,7 @@ fun PlayButton(phase: PlayPhase, enabled: Boolean, onAccent: Boolean, onClick: (
         val fill = if (onAccent) Color.White.copy(alpha = .22f) else LocalPalette.current.accentFill
         Box(Modifier.size(32.dp).clip(Radius.Pill).background(if (enabled) fill else Ink.Border), Alignment.Center) {
             when (phase) {
-                PlayPhase.Loading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                PlayPhase.Loading -> Spinner(Modifier.size(20.dp))
                 PlayPhase.Playing -> Icon(Icons.Filled.Pause, null, Modifier.size(20.dp), tint = Color.White)
                 else -> Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), tint = if (enabled) Color.White else Ink.TextTertiary)
             }
@@ -438,13 +476,11 @@ private fun Reactions(reactions: List<Reaction>, own: Boolean) {
 
 @Composable
 private fun StatusLine(message: Message, offline: Boolean, onRetry: () -> Unit) {
-    // Taps between the first one and the new status do nothing.
-    var asked by remember(message.id, message.status) { mutableStateOf(false) }
     when (message.status) {
         "failed", "unconfirmed" -> {
             val failed = message.status == "failed"
             Row(
-                Modifier.heightIn(min = 48.dp).clip(Radius.Pill).clickable(onClickLabel = "Try again", role = Role.Button, enabled = !asked) { asked = true; onRetry() }
+                Modifier.heightIn(min = 48.dp).clip(Radius.Pill).clickable(onClickLabel = "Try again", role = Role.Button, onClick = onRetry)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

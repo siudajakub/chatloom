@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear.ui
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -52,6 +53,10 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
     private var notices = 0L
     private var sends = 0L
     private val running = HashSet<String>()
+    private val tapped = HashMap<String, Long>()
+
+    /** The first screen has something to say; until then the splash stays, for a moment. */
+    @Volatile var ready = false
 
     /** Set while the phone refuses all content: hidden, signed out or switched off. */
     var closed by mutableStateOf<Failure?>(null)
@@ -81,6 +86,18 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
     }
 
     /**
+     * One place for every action: true if [key] is not in flight and was not
+     * tapped a moment ago. The second half of a double tap often comes when a
+     * quick answer has already ended the first.
+     */
+    private fun claim(key: String): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (key in running || tapped[key]?.let { now - it < DoubleTapMs } == true) return false
+        tapped[key] = now
+        return true
+    }
+
+    /**
      * Runs one action at a time per [key], so a double tap acts once. [failed]
      * is the start of the message: "Couldn't mute".
      */
@@ -92,7 +109,8 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
         explain: (Failure) -> String = ::failureText,
         action: suspend WatchRepository.() -> Outcome<*>,
     ) {
-        if (!running.add(key)) return
+        if (!claim(key)) return
+        running += key
         viewModelScope.launch {
             try {
                 when (val result = repository.action()) {
@@ -106,6 +124,13 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
                 running -= key
             }
         }
+    }
+
+    /** The same message again, under the same action id. False for the rest of a double tap. */
+    fun retry(chatId: String, messageId: String): Boolean {
+        if (!claim("retry:$messageId")) return false
+        repository.retry(chatId, messageId)
+        return true
     }
 
     fun update(chatId: String, change: (Chat) -> Chat) {
@@ -166,6 +191,7 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
         wipers.toList().forEach { it() }
         images.clear()
         known.clear()
+        tapped.clear()
         notice = null
         saved.keys().filter { it.startsWith(DraftPrefix) }.forEach { saved.remove<String>(it) }
         services.recordings.listFiles()?.forEach { if (it != handing) it.delete() }
@@ -177,6 +203,7 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
     private companion object {
         const val DraftPrefix = "draft:"
         const val NoInbox = -1L
+        const val DoubleTapMs = 600L
         const val NotStored = "Not sent"
         const val StoreAdvice = "The watch couldn't save it, try again"
     }
@@ -184,6 +211,3 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
 
 val LocalApp = staticCompositionLocalOf<AppViewModel> { error("No AppViewModel") }
 val LocalTimes = staticCompositionLocalOf<Times> { error("No Times") }
-
-/** Minute-precise "now" for ages and separators. */
-val LocalNow = androidx.compose.runtime.compositionLocalOf { 0L }

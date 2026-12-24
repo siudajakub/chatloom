@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,34 +62,40 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.foundation.requestFocusOnHierarchyActive
 import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.foundation.rotary.rotaryScrollable
 import androidx.wear.compose.material3.AlertDialog
 import androidx.wear.compose.material3.AlertDialogDefaults
-import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.compose.material3.lazy.TransformationSpec
 import pl.personal.chatloom.wear.data.Message
-import pl.personal.chatloom.wear.data.Outcome
 import pl.personal.chatloom.wear.data.PendingSend
 import pl.personal.chatloom.wear.data.Poll
+import pl.personal.chatloom.wear.data.PollOption
 import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
-import pl.personal.chatloom.wear.ui.LocalNow
-import pl.personal.chatloom.wear.ui.LocalTimes
+import pl.personal.chatloom.wear.ui.TimedText
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.Picture
+import pl.personal.chatloom.wear.ui.components.RoundText
+import pl.personal.chatloom.wear.ui.components.Spinner
+import pl.personal.chatloom.wear.ui.components.StayAtTop
 import pl.personal.chatloom.wear.ui.components.WakingPhone
+import pl.personal.chatloom.wear.ui.components.listPadding
 import pl.personal.chatloom.wear.ui.components.networkName
 import pl.personal.chatloom.wear.ui.components.rememberPicture
+import pl.personal.chatloom.wear.ui.components.rememberRowSpec
 import pl.personal.chatloom.wear.ui.components.rememberSlow
+import pl.personal.chatloom.wear.ui.components.roundRow
+import pl.personal.chatloom.wear.ui.components.rowHeight
 import pl.personal.chatloom.wear.ui.reply.EmojiButton
+import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
 import pl.personal.chatloom.wear.ui.state.blocked
@@ -118,7 +125,8 @@ fun MessageScreen(
 ) {
     val app = LocalApp.current
     val loaded by model.thread.collectAsStateWithLifecycle()
-    val hello by app.repository.hello.collectAsStateWithLifecycle()
+    val hidden by app.repository.hello.select { it.hidden }
+    val usual by app.repository.hello.select { it.reactions }
     // Kept, so a message that scrolls out of the loaded window does not vanish while it is read.
     var kept by remember { mutableStateOf<Message?>(null) }
     if (loaded.value == null) kept = null
@@ -131,7 +139,7 @@ fun MessageScreen(
     val message = found ?: kept
     if (message == null) {
         val link by app.repository.link.collectAsStateWithLifecycle()
-        when (val block = blocked(loaded, link, hello.hidden)) {
+        when (val block = blocked(loaded, link, hidden)) {
             null -> BlockedScreen(Blocked.NotFound) {}
             Blocked.Loading -> LoadingChat(null)
             else -> BlockedScreen(block, onRetry = model::retryLoad)
@@ -141,134 +149,138 @@ fun MessageScreen(
     if (kept != message) kept = message
 
     val chatId = model.chatId
-    val times = LocalTimes.current
     val list = rememberTransformingLazyColumnState()
-    val spec = rememberTransformationSpec()
+    val spec = rememberRowSpec()
     val haptics = LocalHapticFeedback.current
-    val reactions = (loaded.value?.reactions?.ifEmpty { null } ?: hello.reactions)
+    val reactions = loaded.value?.reactions?.ifEmpty { null } ?: usual
     val canSend = loaded.value?.chat?.canSend == true
+    val merged = (loaded.value?.chat?.networks?.size ?: 0) > 1
+    val ballot = message.poll?.let { rememberBallot(it, "$chatId/${message.id}") }
 
-    ScreenScaffold(list) { padding ->
-        TransformingLazyColumn(Modifier.fillMaxSize(), list, padding, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // A transcript that arrives, or an update of the status, must not carry the reader away from the start.
+    StayAtTop(list, message.transcript to message.status)
+    ScreenScaffold(list) {
+        TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(key = "head") {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(roundRow(spec).fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         if (message.own) "You" else message.sender, style = Type.Title, color = Ink.Text, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                     )
-                    val merged = (loaded.value?.chat?.networks?.size ?: 0) > 1
-                    Text(
-                        listOfNotNull(times.separator(message.ts, LocalNow.current), networkName(message.network).takeIf { merged }, "Edited".takeIf { message.edited })
-                            .joinToString(" · "),
-                        style = Type.Meta, color = Ink.TextTertiary, textAlign = TextAlign.Center,
-                    )
-                }
-            }
-            item(key = "body") { MessageBody(message, chatId, onImage) }
-            if (message.poll != null) {
-                item(key = "vote") { PollVote(message.poll, "$chatId/${message.id}") { ids, done -> app.act("vote:${message.id}", "Couldn't vote", done) { vote(chatId, message.id, ids) } } }
-            }
-            message.transcript?.let { transcript ->
-                if (transcript.canRequest) {
-                    item(key = "transcribe") {
-                        var asked by remember { mutableStateOf(false) }
-                        ActionButton(
-                            if (asked) "Transcribing…" else "Transcribe",
-                            {
-                                asked = true
-                                app.act("transcribe:${message.id}", "Couldn't transcribe") {
-                                    transcribe(chatId, message.id).also { if (it is Outcome.Failed) asked = false }
-                                }
-                            },
-                            Modifier.transformedHeight(this, spec), icon = Icons.Outlined.Subtitles,
-                            secondary = "This may take a while", enabled = !asked, transformation = SurfaceTransformation(spec),
-                        )
+                    val facts = listOfNotNull(networkName(message.network).takeIf { merged }, "Edited".takeIf { message.edited })
+                    TimedText(Type.Meta, Ink.TextTertiary, textAlign = TextAlign.Center, key = message.ts to facts) { now ->
+                        (listOf(separator(message.ts, now)) + facts).joinToString(" · ")
                     }
                 }
             }
-            if (message.canReact && reactions.isNotEmpty()) {
-                item(key = "react") { ReactionBar(reactions, message, { app.toggleReaction(chatId, message, it) }, onMoreReactions) }
-            }
+            messageBody(message, chatId, spec, onImage)
+            // What did not go out comes first: nobody can answer or react to it yet.
             if (message.own && message.status in setOf("failed", "unconfirmed")) {
                 item(key = "retry") {
-                    var asked by remember(message.status) { mutableStateOf(false) }
                     ActionButton(
                         "Try again",
-                        {
-                            asked = true
-                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                            app.repository.retry(chatId, message.id)
-                        },
-                        Modifier.transformedHeight(this, spec), icon = Icons.Outlined.Refresh, enabled = !asked, filled = true,
+                        { if (app.retry(chatId, message.id)) haptics.performHapticFeedback(HapticFeedbackType.Confirm) },
+                        rowHeight(spec), icon = Icons.Outlined.Refresh, filled = true,
                         secondary = if (message.status == "failed") "Not sent" else "Never sends it twice", transformation = SurfaceTransformation(spec),
                     )
                 }
             }
-            if (message.canReply && canSend) {
+            if (message.poll != null && ballot != null) pollItems(message.poll, ballot, spec)
+            if (message.transcript?.canRequest == true) {
+                item(key = "transcribe") {
+                    var asked by remember { mutableStateOf(false) }
+                    ActionButton(
+                        if (asked) "Transcribing…" else "Transcribe",
+                        {
+                            app.act("transcribe:${message.id}", "Couldn't transcribe", onFailed = { asked = false }) {
+                                asked = true
+                                transcribe(chatId, message.id)
+                            }
+                        },
+                        rowHeight(spec), icon = Icons.Outlined.Subtitles,
+                        secondary = "This may take a while", enabled = !asked, transformation = SurfaceTransformation(spec),
+                    )
+                }
+            }
+            if (message.canReact && !message.unsent && reactions.isNotEmpty()) {
+                item(key = "react") { ReactionBar(reactions, message, roundRow(spec), { app.toggleReaction(chatId, message, it) }, onMoreReactions) }
+            }
+            if (message.canReply && canSend && !message.unsent) {
                 item(key = "reply") {
-                    ActionButton("Reply", onReply, Modifier.transformedHeight(this, spec), icon = Icons.AutoMirrored.Outlined.Reply, transformation = SurfaceTransformation(spec))
+                    ActionButton("Reply", onReply, rowHeight(spec), icon = Icons.AutoMirrored.Outlined.Reply, transformation = SurfaceTransformation(spec))
                 }
             }
             item(key = "phone") {
                 ActionButton(
                     "Open on phone",
                     { app.act("open", "Couldn't open", { app.say("Check your phone") }) { openOnPhone(chatId) } },
-                    Modifier.transformedHeight(this, spec), icon = Icons.Outlined.Smartphone, transformation = SurfaceTransformation(spec),
+                    rowHeight(spec), icon = Icons.Outlined.Smartphone, transformation = SurfaceTransformation(spec),
                 )
             }
         }
     }
+    if (message.poll != null && ballot != null) {
+        ConfirmVote(message.poll, ballot) { ids -> app.act("vote:${message.id}", "Couldn't vote") { vote(chatId, message.id, ids) } }
+    }
 }
 
-@Composable
-private fun MessageBody(message: Message, chatId: String, onImage: (String) -> Unit) {
+/** Several rows, so that each of them can follow the round edge on its own. */
+private fun TransformingLazyColumnScope.messageBody(message: Message, chatId: String, spec: TransformationSpec, onImage: (String) -> Unit) {
     when (message.kind) {
-        "voice" -> Column(Modifier.fillMaxWidth()) {
-            Box(Modifier.align(Alignment.CenterHorizontally).clip(Radius.Card).background(Ink.IncomingBubble)) {
-                VoiceContent(message.copy(own = false, transcript = null), chatId)
+        "voice" -> {
+            item(key = "body") {
+                val bare = remember(message) { message.copy(own = false, transcript = null) }
+                Box(roundRow(spec).clip(Radius.Card).background(Ink.IncomingBubble)) { VoiceContent(bare, chatId) }
             }
             val transcript = message.transcript
             val text = transcript?.text ?: transcript?.gist
-            if (!text.isNullOrBlank()) {
-                transcript?.gist?.takeIf { it != text }?.let {
-                    Text(it, Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp), style = Type.Label, color = Ink.Text)
+            when {
+                !text.isNullOrBlank() -> {
+                    transcript?.gist?.takeIf { it != text }?.let { gist ->
+                        item(key = "gist") { RoundText(gist, Modifier.fillMaxWidth().padding(horizontal = 8.dp), Type.Label, Ink.Text) }
+                    }
+                    item(key = "words") { RoundText(text, Modifier.fillMaxWidth().padding(horizontal = 8.dp), Type.Message, Ink.Text) }
                 }
-                Text(text, Modifier.padding(horizontal = 8.dp, vertical = 6.dp), style = Type.Message, color = Ink.Text)
-            } else if (transcript?.state == "pending") {
-                Text("Transcribing…", Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp), style = Type.Meta, color = Ink.TextSecondary)
-            } else if (transcript?.state == "failed") {
-                Text("No transcript", Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp), style = Type.Meta, color = Ink.TextTertiary)
+                transcript?.state == "pending" -> note("words", "Transcribing…", spec)
+                transcript?.state == "failed" -> note("words", "No transcript", spec)
             }
         }
-        "image", "video", "round", "sticker" -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            val media = message.media
-            val side = (LocalConfiguration.current.screenWidthDp * .72f).dp
-            val (picture, retry) = rememberPicture(media?.ref, 480)
-            val shape = if (message.kind == "round") Radius.Pill else Radius.Card
-            val zoom = message.kind == "image" && media?.ref != null
-            Box(
-                Modifier.width(side).aspectRatio(if (media != null && media.w > 0 && media.h > 0) (media.w.toFloat() / media.h).coerceIn(.6f, 2f) else 1f)
-                    .clip(shape).background(Ink.Surface)
-                    .clickable(enabled = zoom || picture == Picture.Failed, onClickLabel = if (picture == Picture.Failed) "Load again" else "View full screen") {
-                        if (picture == Picture.Failed) retry() else onImage(media!!.ref!!)
-                    }.semantics { contentDescription = message.text.ifBlank { "Photo" } },
-                Alignment.Center,
-            ) {
-                when (picture) {
-                    is Picture.Ready -> Image(picture.bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    Picture.Loading -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                    Picture.Failed -> Icon(Icons.Outlined.BrokenImage, null, Modifier.size(24.dp), tint = Ink.TextTertiary)
-                }
-            }
-            if (message.kind == "video" || message.kind == "round") {
-                Text("Videos play on your phone", Modifier.padding(top = 6.dp), style = Type.Meta, color = Ink.TextSecondary)
-            }
-            if (message.kind != "sticker") message.caption()?.let { FullText(it) }
+        "image", "video", "round", "sticker" -> {
+            item(key = "body") { MessagePicture(message, roundRow(spec), onImage) }
+            if (message.kind == "video" || message.kind == "round") note("where", "Videos play on your phone", spec)
+            if (message.kind != "sticker") message.caption()?.let { caption -> item(key = "words") { FullText(caption) } }
         }
-        "poll" -> message.poll ?: FullText(message.text)
-        else -> Column {
-            FullText(message.text)
-            if (message.truncated) Text("The rest is on your phone", Modifier.fillMaxWidth(), style = Type.Meta, color = Ink.TextSecondary, textAlign = TextAlign.Center)
+        else -> {
+            if (message.poll == null) item(key = "body") { FullText(message.text) }
+            if (message.truncated) note("where", "The rest is on your phone", spec)
+        }
+    }
+}
+
+private fun TransformingLazyColumnScope.note(key: String, text: String, spec: TransformationSpec) {
+    item(key = key) { Text(text, roundRow(spec), style = Type.Meta, color = Ink.TextSecondary, textAlign = TextAlign.Center) }
+}
+
+@Composable
+private fun MessagePicture(message: Message, modifier: Modifier, onImage: (String) -> Unit) {
+    val media = message.media
+    val side = (LocalConfiguration.current.screenWidthDp * .72f).dp
+    // Large enough for the full screen, which then opens without another load.
+    val (picture, retry) = rememberPicture(media?.ref, 480)
+    val shape = if (message.kind == "round") Radius.Pill else Radius.Card
+    val zoom = message.kind == "image" && media?.ref != null
+    Box(
+        modifier.width(side).aspectRatio(if (media != null && media.w > 0 && media.h > 0) (media.w.toFloat() / media.h).coerceIn(.6f, 2f) else 1f)
+            .clip(shape).background(Ink.Surface)
+            .clickable(enabled = zoom || picture == Picture.Failed, onClickLabel = if (picture == Picture.Failed) "Load again" else "View full screen") {
+                if (picture == Picture.Failed) retry() else onImage(media!!.ref!!)
+            }.semantics { contentDescription = message.text.ifBlank { "Photo" } },
+        Alignment.Center,
+    ) {
+        when (picture) {
+            is Picture.Ready -> Image(picture.bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            Picture.Loading -> Spinner(Modifier.size(24.dp))
+            Picture.Failed -> Icon(Icons.Outlined.BrokenImage, null, Modifier.size(24.dp), tint = Ink.TextTertiary)
         }
     }
 }
@@ -277,20 +289,20 @@ private fun MessageBody(message: Message, chatId: String, onImage: (String) -> U
 private fun FullText(text: String) {
     // Short text sits in the middle of the round screen; long text needs a steady left edge.
     val short = text.length < 60 && '\n' !in text
-    Text(
-        text, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), style = Type.Message, color = Ink.Text,
-        textAlign = if (short) TextAlign.Center else TextAlign.Start,
+    RoundText(
+        text, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), Type.Message, Ink.Text,
+        if (short) TextAlign.Center else TextAlign.Start,
     )
 }
 
 @Composable
-private fun ReactionBar(reactions: List<String>, message: Message, onToggle: (String) -> Unit, onMore: () -> Unit) {
+private fun ReactionBar(reactions: List<String>, message: Message, modifier: Modifier, onToggle: (String) -> Unit, onMore: () -> Unit) {
     val mine = message.reactions.filter { it.own }.map { it.key }
     // Three fit beside "more" at 198 dp with full-size targets; an own reaction is always among them.
     val shown = (mine + reactions).distinctBy { it.replace("\uFE0F", "") }
     val room = if (LocalConfiguration.current.screenWidthDp >= 220) 4 else 3
     val first = if (shown.size > room) shown.take(room - 1) else shown
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         first.forEach { key -> EmojiButton(key, mine.any { sameEmoji(it, key) }) { onToggle(key) } }
         if (shown.size > first.size) {
             Box(
@@ -303,60 +315,80 @@ private fun ReactionBar(reactions: List<String>, message: Message, onToggle: (St
 }
 
 /** Choosing is free; only the confirmed button votes. */
+private class Ballot(val mine: List<String>, chosen: MutableState<List<String>>) {
+    var chosen by chosen
+    var confirming by mutableStateOf(false)
+    val changed get() = chosen.toSet() != mine.toSet()
+}
+
 @Composable
-internal fun PollVote(poll: Poll, key: String, onVote: (List<String>, done: () -> Unit) -> Unit) {
-    val mine = poll.options.filter { it.own }.map { it.id }
-    var chosen by rememberSaveable(key, mine) { mutableStateOf(mine) }
-    var confirming by remember { mutableStateOf(false) }
+private fun rememberBallot(poll: Poll, key: String): Ballot {
+    val mine = remember(poll) { poll.options.filter { it.own }.map { it.id } }
+    val chosen = rememberSaveable(key, mine) { mutableStateOf(mine) }
+    return remember(chosen, mine) { Ballot(mine, chosen) }
+}
+
+private fun TransformingLazyColumnScope.pollItems(poll: Poll, ballot: Ballot, spec: TransformationSpec) {
     val votes = poll.options.sumOf { it.votes }.coerceAtLeast(1)
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(poll.question, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), style = Type.Label, color = Ink.Text, textAlign = TextAlign.Center)
-        poll.options.forEach { option ->
-            val on = option.id in chosen
-            Column(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Radius.Row).background(if (on) LocalPalette.current.accentTint else Ink.Surface)
-                    .clickable(enabled = !poll.closed) {
-                        chosen = when {
-                            !poll.multi -> listOf(option.id)
-                            on -> chosen - option.id
-                            else -> chosen + option.id
-                        }
-                    }
-                    .semantics(mergeDescendants = true) { selected = on; role = if (poll.multi) Role.Checkbox else Role.RadioButton }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!poll.closed || option.own) {
-                        Icon(
-                            if (on) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, Modifier.size(18.dp),
-                            tint = if (on) LocalPalette.current.accent else Ink.TextTertiary,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(option.text, Modifier.weight(1f), style = Type.Label, color = Ink.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    Text("${option.votes}", Modifier.padding(start = 6.dp).semantics { contentDescription = "${option.votes} votes" }, style = Type.Meta, color = Ink.TextSecondary)
-                }
-                Track(option.votes.toFloat() / votes, Ink.TextTertiary, LocalPalette.current.accent, Modifier.fillMaxWidth().padding(top = 5.dp))
-            }
-        }
-        if (poll.closed) {
-            Text("Poll closed", Modifier.fillMaxWidth().padding(4.dp), style = Type.Meta, color = Ink.TextSecondary, textAlign = TextAlign.Center)
-        } else {
-            val changed = chosen.toSet() != mine.toSet()
-            ActionButton("Vote", { confirming = true }, icon = Icons.Outlined.HowToVote, filled = changed, enabled = changed && (chosen.isNotEmpty() || mine.isNotEmpty()))
+    item(key = "question") {
+        Text(poll.question, roundRow(spec).fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), style = Type.Label, color = Ink.Text, textAlign = TextAlign.Center)
+    }
+    items(poll.options.size, key = { "option:${poll.options[it].id}" }) { PollChoice(poll, poll.options[it], votes, ballot, roundRow(spec)) }
+    if (poll.closed) {
+        note("closed", "Poll closed", spec)
+    } else {
+        item(key = "vote") {
+            ActionButton(
+                "Vote", { ballot.confirming = true }, rowHeight(spec), icon = Icons.Outlined.HowToVote,
+                filled = ballot.changed, enabled = ballot.changed, transformation = SurfaceTransformation(spec),
+            )
         }
     }
-    val names = poll.options.filter { it.id in chosen }.joinToString { it.text }
+}
+
+@Composable
+private fun PollChoice(poll: Poll, option: PollOption, votes: Int, ballot: Ballot, modifier: Modifier) {
+    val on = option.id in ballot.chosen
+    Column(
+        modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Radius.Row).background(if (on) LocalPalette.current.accentTint else Ink.Surface)
+            .clickable(enabled = !poll.closed) {
+                ballot.chosen = when {
+                    !poll.multi -> listOf(option.id)
+                    on -> ballot.chosen - option.id
+                    else -> ballot.chosen + option.id
+                }
+            }
+            .semantics(mergeDescendants = true) { selected = on; role = if (poll.multi) Role.Checkbox else Role.RadioButton }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!poll.closed || option.own) {
+                Icon(
+                    if (on) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null, Modifier.size(18.dp),
+                    tint = if (on) LocalPalette.current.accent else Ink.TextTertiary,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(option.text, Modifier.weight(1f), style = Type.Label, color = Ink.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text("${option.votes}", Modifier.padding(start = 6.dp).semantics { contentDescription = "${option.votes} votes" }, style = Type.Meta, color = Ink.TextSecondary)
+        }
+        Track(option.votes.toFloat() / votes, Ink.TextTertiary, LocalPalette.current.accent, Modifier.fillMaxWidth().padding(top = 5.dp))
+    }
+}
+
+@Composable
+private fun ConfirmVote(poll: Poll, ballot: Ballot, onVote: (List<String>) -> Unit) {
+    val names = poll.options.filter { it.id in ballot.chosen }.joinToString { it.text }
     AlertDialog(
-        visible = confirming,
-        onDismissRequest = { confirming = false },
+        visible = ballot.confirming,
+        onDismissRequest = { ballot.confirming = false },
         title = { Text(if (names.isEmpty()) "Remove your vote?" else "Vote for $names?", style = Type.Title, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis) },
         confirmButton = {
             AlertDialogDefaults.ConfirmButton({
-                if (confirming) {
-                    confirming = false
-                    onVote(chosen) {}
+                if (ballot.confirming) {
+                    ballot.confirming = false
+                    onVote(ballot.chosen)
                 }
             })
         },
@@ -409,7 +441,7 @@ fun ImageScreen(ref: String) {
                     contentScale = ContentScale.Fit,
                 )
                 Picture.Loading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(Modifier.size(32.dp))
+                    Spinner(Modifier.size(32.dp), 3.dp)
                     if (rememberSlow(true)) Text(WakingPhone, style = Type.Preview, color = Ink.TextSecondary)
                 }
                 Picture.Failed -> ActionButton("Load again", retry, Modifier.padding(horizontal = 24.dp), icon = Icons.Outlined.Refresh)

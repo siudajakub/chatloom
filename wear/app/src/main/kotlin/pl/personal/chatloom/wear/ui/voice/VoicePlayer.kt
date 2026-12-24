@@ -22,7 +22,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.personal.chatloom.wear.data.Failure
@@ -57,6 +57,12 @@ class VoicePlayer(
     private val _state = MutableStateFlow(Playback())
     val state: StateFlow<Playback> = _state.asStateFlow()
     private var job: Job? = null
+    private val watched = MutableStateFlow(true)
+
+    /** Sound goes on under a dimmed screen, but nobody needs its position there. */
+    fun watch(value: Boolean) {
+        watched.value = value
+    }
 
     fun toggle(id: String, source: suspend () -> Outcome<VoiceAudio>) {
         val now = _state.value
@@ -104,10 +110,12 @@ class VoicePlayer(
         if (!engine.start()) return fail("Something else is using the sound")
         _state.value = _state.value.copy(phase = PlayPhase.Playing)
         job = scope.launch {
-            while (isActive) {
-                delay(200)
-                val now = _state.value
-                if (now.phase == PlayPhase.Playing) _state.value = now.copy(positionMs = engine.positionMs)
+            watched.collectLatest { seen ->
+                while (seen) {
+                    delay(PollMs)
+                    val now = _state.value
+                    if (now.phase == PlayPhase.Playing) _state.value = now.copy(positionMs = engine.positionMs)
+                }
             }
         }
     }
@@ -130,6 +138,10 @@ class VoicePlayer(
     private fun fail(text: String) {
         stop()
         onError(text)
+    }
+
+    private companion object {
+        const val PollMs = 250L
     }
 }
 

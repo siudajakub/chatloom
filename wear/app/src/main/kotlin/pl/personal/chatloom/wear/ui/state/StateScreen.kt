@@ -4,10 +4,9 @@ package pl.personal.chatloom.wear.ui.state
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -27,9 +26,9 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -40,42 +39,47 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
-import androidx.wear.compose.material3.lazy.rememberTransformationSpec
-import androidx.wear.compose.material3.lazy.transformedHeight
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.WakingPhone
+import pl.personal.chatloom.wear.ui.components.listPadding
+import pl.personal.chatloom.wear.ui.components.rememberRowSpec
 import pl.personal.chatloom.wear.ui.components.rememberSlow
+import pl.personal.chatloom.wear.ui.components.roundRow
+import pl.personal.chatloom.wear.ui.components.rowHeight
 import pl.personal.chatloom.wear.ui.theme.Ink
-import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 
 data class StateAction(val label: String, val icon: ImageVector, val enabled: Boolean = true, val run: () -> Unit)
 
-/** A whole screen saying what is wrong and the one thing to do about it. */
+/**
+ * A whole screen saying what is wrong and the one thing to do about it. That
+ * action has to be readable without scrolling, so the rest stays small.
+ */
 @Composable
 fun StateScreen(icon: ImageVector, title: String, body: String, action: StateAction? = null) {
     val state = rememberTransformingLazyColumnState()
-    val spec = rememberTransformationSpec()
-    ScreenScaffold(state) { padding ->
+    val spec = rememberRowSpec()
+    // In a large font the words need the room more than the picture does.
+    val pictured = LocalDensity.current.fontScale < 1.2f
+    ScreenScaffold(state) {
         TransformingLazyColumn(
-            Modifier.fillMaxSize(), state, padding,
-            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+            Modifier.fillMaxSize(), state, listPadding(),
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
+            if (pictured) item { Icon(icon, null, Modifier.size(24.dp), tint = Ink.TextSecondary) }
             item {
-                Box(Modifier.size(40.dp).clip(Radius.Pill).background(Ink.Surface), Alignment.Center) {
-                    Icon(icon, null, Modifier.size(22.dp), tint = Ink.TextSecondary)
-                }
+                Text(
+                    title, roundRow(spec).fillMaxWidth().semantics { heading() },
+                    style = Type.Title, color = Ink.Text, textAlign = TextAlign.Center,
+                )
             }
-            item {
-                Text(title, Modifier.padding(horizontal = 12.dp).semantics { heading() }, style = Type.Title, color = Ink.Text, textAlign = TextAlign.Center)
-            }
-            item { Text(body, Modifier.padding(horizontal = 10.dp), style = Type.Preview, color = Ink.TextSecondary, textAlign = TextAlign.Center) }
+            item { Text(body, roundRow(spec).padding(horizontal = 4.dp), style = Type.Preview, color = Ink.TextSecondary, textAlign = TextAlign.Center) }
             action?.let {
                 item {
                     ActionButton(
-                        it.label, it.run, Modifier.padding(top = 4.dp).transformedHeight(this, spec),
-                        icon = it.icon, filled = true, enabled = it.enabled, transformation = SurfaceTransformation(spec),
+                        it.label, it.run, rowHeight(spec).padding(top = 5.dp, start = 8.dp, end = 8.dp),
+                        icon = it.icon.takeIf { pictured }, filled = true, enabled = it.enabled, centered = !pictured, transformation = SurfaceTransformation(spec),
                     )
                 }
             }
@@ -111,25 +115,25 @@ fun BlockedScreen(blocked: Blocked, retrying: Boolean = false, onRetry: () -> Un
             )
         }
         Blocked.Disabled -> StateScreen(
-            Icons.Outlined.PhonelinkLock, "Watch access is off", "Turn it on in the ChatLoom settings on your phone.", retry,
+            Icons.Outlined.PhonelinkLock, "Watch access is off", "Turn it on in ChatLoom on your phone.", retry,
         )
         Blocked.SignedOut -> StateScreen(
             Icons.AutoMirrored.Outlined.Login, "Signed out", "Sign in to ChatLoom on your phone.", openPhone,
         )
         Blocked.NoPhoneApp -> StateScreen(
-            Icons.Outlined.InstallMobile, "ChatLoom isn't on your phone", "Install or update it on the phone paired with this watch.", retry,
+            Icons.Outlined.InstallMobile, "Phone app not found", "Install or update ChatLoom on your phone.", retry,
         )
         Blocked.PhoneUnreachable -> StateScreen(
-            Icons.Outlined.PhonelinkOff, "Phone not connected", "Chats come from your phone. Keep it on and connected.", retry,
+            Icons.Outlined.PhonelinkOff, "Phone not connected", "Turn it on and keep it connected.", retry,
         )
         Blocked.NotReady -> StateScreen(
-            Icons.Outlined.HourglassEmpty, "Not ready yet", "Open ChatLoom on your phone and finish signing in.", openPhone,
+            Icons.Outlined.HourglassEmpty, "Not ready yet", "Finish signing in on your phone.", openPhone,
         )
         Blocked.NeedsReview -> StateScreen(
-            Icons.Outlined.ErrorOutline, "Check your phone", "ChatLoom has a security question that only your phone can show.", openPhone,
+            Icons.Outlined.ErrorOutline, "Check your phone", "Finish the security check in ChatLoom.", openPhone,
         )
         Blocked.NotFound -> StateScreen(Icons.Outlined.SearchOff, "Chat not found", "It may have been removed or merged.")
-        Blocked.Failed -> StateScreen(Icons.Outlined.CloudOff, "Couldn't load", "Something went wrong between the watch and your phone.", retry)
+        Blocked.Failed -> StateScreen(Icons.Outlined.CloudOff, "Couldn't load", "Your phone sent no usable answer.", retry)
     }
 }
 

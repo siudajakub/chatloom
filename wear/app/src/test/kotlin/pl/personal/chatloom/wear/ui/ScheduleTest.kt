@@ -12,6 +12,9 @@ import pl.personal.chatloom.wear.ui.actions.reminderChoices
 
 class ScheduleTest {
     private val warsaw = ZoneId.of("Europe/Warsaw")
+    private val times = Times(warsaw, hours24 = true)
+    private fun muteChoices(now: ZonedDateTime) = muteChoices(now, times)
+    private fun reminderChoices(now: ZonedDateTime) = reminderChoices(now, times)
     private fun at(text: String, zone: ZoneId = warsaw) = ZonedDateTime.of(java.time.LocalDateTime.parse(text), zone)
     private fun utc(ms: Long?) = Instant.ofEpochMilli(ms!!).toString()
 
@@ -22,9 +25,17 @@ class ScheduleTest {
     }
 
     @Test fun `evening reminder disappears once it has passed`() {
-        assertEquals(listOf("In 1 hour", "Tonight at 20:00", "Tomorrow at 9:00"), reminderChoices(at("2026-12-23T19:59:59")).map { it.label })
-        assertEquals(listOf("In 1 hour", "Tomorrow at 9:00"), reminderChoices(at("2026-12-23T20:00:00")).map { it.label })
-        assertEquals(listOf("In 1 hour", "Tomorrow at 9:00"), reminderChoices(at("2026-12-23T23:30:00")).map { it.label })
+        assertEquals(listOf("In 1 hour", "Tonight at 20:00", "Tomorrow at 09:00"), reminderChoices(at("2026-12-23T19:59:59")).map { it.label })
+        assertEquals(listOf("In 1 hour", "Tomorrow at 09:00"), reminderChoices(at("2026-12-23T20:00:00")).map { it.label })
+        assertEquals(listOf("In 1 hour", "Tomorrow at 09:00"), reminderChoices(at("2026-12-23T23:30:00")).map { it.label })
+    }
+
+    @Test fun `labels follow the watch's own 12 or 24 hours`() {
+        val now = at("2026-12-23T17:10:00")
+        assertEquals("Until tomorrow 08:00", muteChoices(now)[2].label)
+        val twelve = Times(warsaw, hours24 = false)
+        assertEquals("Until tomorrow 8:00 AM", muteChoices(now, twelve)[2].label)
+        assertEquals(listOf("In 1 hour", "Tonight at 8:00 PM", "Tomorrow at 9:00 AM"), reminderChoices(now, twelve).map { it.label })
     }
 
     @Test fun `eight in the morning stays eight across both clock changes`() {

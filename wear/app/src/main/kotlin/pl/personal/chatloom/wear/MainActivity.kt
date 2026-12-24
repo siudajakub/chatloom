@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear
 
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import java.io.File
 import java.security.MessageDigest
 import java.time.Clock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import pl.personal.chatloom.wear.data.WatchGraph
 import pl.personal.chatloom.wear.data.WatchRepository
 import pl.personal.chatloom.wear.ui.AppViewModel
@@ -27,13 +35,18 @@ class MainActivity : ComponentActivity() {
         viewModelFactory { initializer { AppViewModel(androidServices(WatchGraph.repository(applicationContext)), createSavedStateHandle()) } }
     }
     private val openChat = Channel<String>(Channel.CONFLATED)
+    private val chatsToOpen = openChat.receiveAsFlow()
+    private var opening: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        installSplashScreen()
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        // The stored list is usually read within this time, so the first frame already shows it.
+        val latest = SystemClock.uptimeMillis() + SplashMs
+        splash.setKeepOnScreenCondition { !app.ready && SystemClock.uptimeMillis() < latest }
         // A restored activity already stands where its user left it.
         if (savedInstanceState == null) open(intent)
-        setContent { WearApp(app, openChat.receiveAsFlow()) }
+        setContent { WearApp(app, chatsToOpen) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -42,14 +55,26 @@ class MainActivity : ComponentActivity() {
         open(intent)
     }
 
+    @Suppress("DEPRECATION") // Android 14 and later only send the levels above this one.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && lifecycle.currentState.isAtLeast(Lifecycle.State.CREATED)) app.images.trim()
+    }
+
+    /** The last intent wins, also over one whose token is still being read. */
     private fun open(intent: Intent?) {
+        opening?.cancel()
         if (intent?.hasExtra(ExtraChatId) != true) return
-        chatToOpen(intent, WatchGraph.launchToken(applicationContext))?.let(openChat::trySend)
+        opening = lifecycleScope.launch {
+            val token = withContext(Dispatchers.IO) { WatchGraph.launchToken(applicationContext) }
+            chatToOpen(intent, token)?.let { openChat.trySend(it) }
+        }
     }
 
     companion object {
         const val ExtraChatId = "chatId"
         const val ExtraLaunchToken = "launchToken"
+        private const val SplashMs = 300L
     }
 }
 
