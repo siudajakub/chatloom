@@ -69,6 +69,9 @@ picture "$out/search-1.png"
 dump "$out/search-1.xml" > /dev/null
 adb shell dumpsys activity activities | grep -E 'ResumedActivity|topResumed' | tee "$out/search-activity.txt"
 tap '(?i)keyboard|^type' "$out/search-1.xml" && sleep 4
+# On its first use Gboard may ask for the contacts.
+dump "$out/search-2.xml" > /dev/null
+tap 'Cancel the warning' "$out/search-2.xml" && sleep 3
 picture "$out/search-2.png"
 adb shell input text an
 sleep 2
