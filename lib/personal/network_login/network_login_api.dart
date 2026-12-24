@@ -327,6 +327,20 @@ class NetworkCookieField {
     );
   }
 
+  /// [value] as the bridge expects it. Browsers show cookies URL-encoded
+  /// (Slack's `d` is `xoxd-…%2B…`), while [pattern] matches the decoded
+  /// value; same rule as the bridge bot's `maybeURLDecodeCookie`.
+  String normalize(String value) {
+    if (cookieNames.isEmpty) return value;
+    try {
+      return Uri.decodeComponent(value);
+    } on ArgumentError {
+      return value; // A bare "%": not URL-encoded.
+    } on FormatException {
+      return value;
+    }
+  }
+
   String? check(String value) {
     if (value.isEmpty) return required ? 'Paste $id.' : null;
     final pattern = this.pattern;
