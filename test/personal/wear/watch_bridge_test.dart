@@ -2170,6 +2170,29 @@ void main() {
       );
     });
 
+    test('activity status alone tells the watch nothing', () async {
+      await phone.ok('hello');
+      await settle();
+      expect(phone.transport.published, hasLength(1));
+      SyncUpdate accountData(String type) => SyncUpdate(
+        nextBatch: type,
+        rooms: RoomsUpdate(
+          join: {
+            room.id: JoinedRoomUpdate(
+              accountData: [BasicEvent(type: type, content: const {})],
+            ),
+          },
+        ),
+      );
+      room.last(r'$quiet', 'Seen with the next real change', minute: 52);
+      phone.client.onSync.add(accountData('com.chatloom.presence'));
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(phone.transport.published, hasLength(1));
+      phone.client.onSync.add(accountData('m.tag'));
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      expect(phone.transport.published, hasLength(2));
+    });
+
     test('a push refreshes it before the process may stop', () async {
       WatchBridge.debugInstance = phone.bridge;
       await phone.ok('hello');

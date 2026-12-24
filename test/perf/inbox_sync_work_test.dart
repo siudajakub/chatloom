@@ -80,6 +80,42 @@ void main() {
     });
   });
 
+  test('activity status of a contact publishes no inbox', () {
+    fakeAsync((async) {
+      final fixture = perfInbox();
+      final inbox = InboxController(
+        fixture.client,
+        PersonalClient.of(fixture.client),
+      );
+      inbox.index;
+      async.elapse(const Duration(seconds: 2));
+      final published = inbox.generation;
+      void sync(String type) {
+        fixture.client.onSync.add(
+          SyncUpdate(
+            nextBatch: type,
+            rooms: RoomsUpdate(
+              join: {
+                fixture.rooms[42].id: JoinedRoomUpdate(
+                  accountData: [BasicEvent(type: type, content: const {})],
+                ),
+              },
+            ),
+          ),
+        );
+        async.elapse(const Duration(seconds: 2));
+      }
+
+      sync('com.chatloom.presence');
+      expect(inbox.generation, published);
+      sync('m.tag');
+      expect(inbox.generation, greaterThan(published));
+
+      inbox.dispose();
+      async.flushTimers();
+    });
+  });
+
   test('view pre-filters never change a selection', () {
     final fixture = perfInbox();
     final personal = PersonalClient.of(fixture.client);

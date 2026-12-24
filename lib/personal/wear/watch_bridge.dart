@@ -9,6 +9,7 @@ import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/message_notification.dart'
     show personalAppLockConfigured;
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/presence_status.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
@@ -562,7 +563,7 @@ class WatchBridge {
       final changed =
           (update.timeline?.events?.isNotEmpty ?? false) ||
           (update.state?.isNotEmpty ?? false) ||
-          (update.accountData?.isNotEmpty ?? false) ||
+          accountDataBeyondPresence(update.accountData) ||
           update.unreadNotifications != null;
       inbox |= changed;
       // Someone read the messages; typing is not shown on the watch.

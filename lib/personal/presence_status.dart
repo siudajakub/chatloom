@@ -2,6 +2,7 @@
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
+import 'package:matrix/matrix.dart' show BasicEvent;
 
 /// The display-only "Show activity status" preference for chat headers.
 ///
@@ -34,6 +35,11 @@ enum PresencePrecision { exact, recently, week, month }
 /// puppet for a 1:1 portal. It is private to the account, never in the
 /// timeline, and invisible to the contact.
 const chatloomPresenceType = 'com.chatloom.presence';
+
+/// Whether room [accountData] says more than when a contact was online. Only
+/// an open chat's header shows that, so nothing else reacts to it.
+bool accountDataBeyondPresence(Iterable<BasicEvent>? accountData) =>
+    accountData?.any((event) => event.type != chatloomPresenceType) ?? false;
 
 /// A parsed `com.chatloom.presence` value:
 /// `{"presence":"online|offline","last_active_ts":ms,

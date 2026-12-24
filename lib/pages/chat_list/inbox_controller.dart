@@ -7,6 +7,7 @@ import 'package:chatloom/personal/network_chat_actions.dart';
 import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/performance_probe_client.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/presence_status.dart';
 import 'package:chatloom/personal/ui/notion_network_adapter.dart';
 import 'package:chatloom/personal/ui/notion_network_filter.dart';
 import 'package:chatloom/utils/owned_async_wait.dart';
@@ -283,12 +284,13 @@ class InboxController extends ChangeNotifier {
   /// signal by itself). The exception is a receipt on the room's last own
   /// message: it turns the row's ticks into "read". Another is an update in
   /// which the SDK replaced the room's last event (a preview placeholder).
-  bool _irrelevantEphemeralOnly(String roomId, JoinedRoomUpdate update) {
-    final ephemeral = update.ephemeral;
+  /// A contact's activity status shows only in the header of an open chat.
+  bool _irrelevantOnly(String roomId, JoinedRoomUpdate update) {
+    final ephemeral = update.ephemeral ?? const [];
+    final accountData = update.accountData ?? const [];
     final own = client.userID;
     if (own == null ||
-        ephemeral == null ||
-        ephemeral.isEmpty ||
+        (ephemeral.isEmpty && accountData.isEmpty) ||
         !ephemeral.every(
           (event) =>
               event.type == 'm.typing' ||
@@ -296,7 +298,7 @@ class InboxController extends ChangeNotifier {
         ) ||
         !(update.timeline?.events?.isEmpty ?? true) ||
         !(update.state?.isEmpty ?? true) ||
-        !(update.accountData?.isEmpty ?? true) ||
+        accountDataBeyondPresence(accountData) ||
         update.summary != null) {
       return false;
     }
@@ -333,7 +335,7 @@ class InboxController extends ChangeNotifier {
     final ids = <String>{
       for (final entry
           in rooms?.join?.entries ?? <MapEntry<String, JoinedRoomUpdate>>[])
-        if (!_irrelevantEphemeralOnly(entry.key, entry.value)) entry.key,
+        if (!_irrelevantOnly(entry.key, entry.value)) entry.key,
       ...?rooms?.invite?.keys,
       ...?rooms?.leave?.keys,
       ...?rooms?.knock?.keys,
