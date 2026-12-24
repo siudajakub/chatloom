@@ -77,6 +77,7 @@ import 'package:chatloom/personal/round_video/telegram_room_binding.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
 import 'package:chatloom/personal/scheduled_composer.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
+import 'package:chatloom/personal/seen_positions.dart';
 import 'package:chatloom/personal/send_warmup.dart';
 import 'package:chatloom/personal/summary/catch_up.dart';
 import 'package:chatloom/personal/summary/conversation_summary.dart';
@@ -104,6 +105,7 @@ import 'package:chatloom/widgets/matrix.dart';
 import 'package:chatloom/widgets/share_scaffold_dialog.dart';
 import 'package:collection/collection.dart';
 import 'package:emoji_picker_flutter/emoji_picker_flutter.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
@@ -310,9 +312,17 @@ class _MergedChatPageState extends State<_MergedChatView>
   /// Every source was read, or [openDeadline] is over: show what is there.
   bool _openDeadlinePassed = false;
 
-  /// The read marker of every source with new messages when it was opened;
-  /// reading moves the room's own marker.
-  final _openedUnread = <String, String>{};
+  /// What counted as read in every source with new messages when it was
+  /// opened (see [_readIdsOf]); reading moves the room's own marker.
+  final _openedUnread = <String, Set<String>>{};
+
+  /// As in the ordinary chat: the newest messages are on screen, the first
+  /// unread ones above were not reached. Nothing is marked read or recorded
+  /// as seen until the reader scrolls, goes there or sends.
+  bool _unreadNotShown = false;
+
+  /// "First unread" over the jump button.
+  bool _firstUnreadOffered = false;
 
   /// Sources whose history does not reach the others' rows yet, each with
   /// the time from which its messages are shown. Without them their rows
@@ -449,6 +459,8 @@ class _MergedChatPageState extends State<_MergedChatView>
           room.hasNewMessages &&
           room.notificationCount >= _holdUnreadRows;
     });
+    // Before anything can be marked read.
+    _capturePositions();
     _adoptPreloads();
     _load();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1017,6 +1029,7 @@ class _MergedChatPageState extends State<_MergedChatView>
 
   void _adoptWaiting() {
     final anchor = _scrollAnchor();
+    final adopted = _waiting.keys.toSet();
     setState(() {
       _waiting.clear();
       _waitingReady = false;
@@ -1026,6 +1039,10 @@ class _MergedChatPageState extends State<_MergedChatView>
       if (readMarkerEventId == null) {
         _readMarkerResolved = false;
         _resolveReadMarker();
+        // Its newest messages show up here, its first unread ones do not.
+        if (!_scrolledUp && adopted.any(_beyondLoaded)) {
+          _unreadNotShown = _firstUnreadOffered = true;
+        }
       }
     });
     _keepAnchor(anchor);
@@ -1082,28 +1099,94 @@ class _MergedChatPageState extends State<_MergedChatView>
     }
   }
 
+  /// Takes each source's read position, once. A source that was not known
+  /// yet is added later, unless this page already marked some of it read.
+  void _capturePositions() {
+    final before = _readPositions;
+    final now = catchUpPositions(
+      group.members
+          .where((member) => !viewed.containsKey(member.roomId))
+          .map((member) => personal.client.getRoomById(member.roomId))
+          .nonNulls,
+    );
+    if (before != null && now.keys.every(before.containsKey)) return;
+    final all = {...now, ...?before};
+    _readPositions = Map.unmodifiable({
+      for (final room in all.keys.sortedBy((room) => room.id)) room: all[room]!,
+    });
+    _listRevision++;
+  }
+
+  /// Where [room] was read up to: its read marker, a newer own receipt or, in
+  /// incognito, what this device already showed. The newest one loaded
+  /// counts. Empty when nothing is new.
+  static Set<String> _readIdsOf(Room room) {
+    if (!room.hasNewMessages || room.fullyRead.isEmpty) return const {};
+    final marker = PersonalPrivacy.policy.allowAutomaticRead
+        ? room.fullyRead
+        : SeenPositions.instance.openMarker(room, room.fullyRead);
+    if (marker.isEmpty) return const {};
+    return {
+      marker,
+      room.fullyRead,
+      for (final receipt in room.receiptState.ownMainTimelineReceipts)
+        receipt.eventId,
+    };
+  }
+
+  /// Whether the read position of this source is older than what is loaded.
+  bool _beyondLoaded(String roomId) {
+    final read = _openedUnread[roomId];
+    final t = timelines[roomId];
+    return read != null &&
+        t != null &&
+        !_waiting.containsKey(roomId) &&
+        _pageable(t) &&
+        !t.events.any((e) => read.contains(e.eventId));
+  }
+
+  /// The oldest message that follows its own source's read position.
+  Event? _oldestUnread() {
+    Event? oldest;
+    for (final t in timelines.values) {
+      final read = _openedUnread[t.room.id];
+      if (read == null || _waiting.containsKey(t.room.id)) continue;
+      final readIndex = t.events.indexWhere((e) => read.contains(e.eventId));
+      if (readIndex <= 0) continue;
+      for (var i = readIndex - 1; i >= 0; i--) {
+        final e = t.events[i];
+        if (!isMergedChatRow(e)) continue;
+        if (oldest == null ||
+            e.originServerTs.isBefore(oldest.originServerTs)) {
+          oldest = e;
+        }
+        break;
+      }
+    }
+    return oldest;
+  }
+
+  /// Whether older history is needed to show where the unread messages
+  /// start: a read position is not loaded, or another source does not reach
+  /// back that far and hides the row.
+  bool get _unreadStartMissing {
+    if (_openedUnread.keys.any(_beyondLoaded)) return true;
+    final oldest = _oldestUnread();
+    if (oldest == null || !_shownHasMore) return false;
+    final key = _rowKey(oldest);
+    final index = _rows.indexWhere((e) => _rowKey(e) == key);
+    return index < 0 || index + 1 >= _rows.length;
+  }
+
   /// The unread divider sits under the newest read row: just older than the
   /// oldest row that follows its own source's read marker (as the ordinary
   /// chat places it under that source's marker). Frozen once loaded.
   void _resolveReadMarker() {
     if (_readMarkerResolved) return;
     _readMarkerResolved = true;
-    Event? oldestUnread;
-    for (final t in timelines.values) {
-      final fullyRead = _openedUnread[t.room.id];
-      if (fullyRead == null || _waiting.containsKey(t.room.id)) continue;
-      final readIndex = t.events.indexWhere((e) => e.eventId == fullyRead);
-      if (readIndex <= 0) continue;
-      for (var i = readIndex - 1; i >= 0; i--) {
-        final e = t.events[i];
-        if (!isMergedChatRow(e)) continue;
-        if (oldestUnread == null ||
-            e.originServerTs.isBefore(oldestUnread.originServerTs)) {
-          oldestUnread = e;
-        }
-        break;
-      }
-    }
+    // Not at the start of one source while another goes further back.
+    if (_unreadStartMissing) return;
+    final oldestUnread = _oldestUnread();
     if (oldestUnread == null) return;
     final key = _rowKey(oldestUnread);
     final index = _rows.indexWhere((e) => _rowKey(e) == key);
@@ -1136,11 +1219,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         // Cached rooms can still provide history; missing sources remain retryable.
       }
       if (!mounted) return;
-      _readPositions ??= catchUpPositions(
-        group.members
-            .map((member) => personal.client.getRoomById(member.roomId))
-            .nonNulls,
-      );
+      _capturePositions();
       final sources = InboxProjection.snapshot(personal).sourcesOf(group);
       for (final source in sources) {
         if (!source.sendable) _inactive.add(source.member.roomId);
@@ -1220,9 +1299,8 @@ class _MergedChatPageState extends State<_MergedChatView>
   void _addTimeline(Timeline timeline) {
     final room = timeline.room;
     timelines[room.id] = timeline;
-    if (room.hasNewMessages && room.fullyRead.isNotEmpty) {
-      _openedUnread.putIfAbsent(room.id, () => room.fullyRead);
-    }
+    final read = _readIdsOf(room);
+    if (read.isNotEmpty) _openedUnread.putIfAbsent(room.id, () => read);
   }
 
   static bool _lacksRow(Timeline t) =>
@@ -1322,7 +1400,9 @@ class _MergedChatPageState extends State<_MergedChatView>
       final row = marker == null
           ? -1
           : _rows.indexWhere((e) => e.eventId == marker);
-      if (row >= 1 && conversationUnreadCount(_rows, row) >= _holdUnreadRows) {
+      if (_unreadStartMissing ||
+          (row >= 1 &&
+              conversationUnreadCount(_rows, row) >= _holdUnreadRows)) {
         _hold.value = true;
       }
     }
@@ -1349,10 +1429,111 @@ class _MergedChatPageState extends State<_MergedChatView>
   /// True while the list is laid out but invisible (see [ChatEventList]).
   final ValueNotifier<bool> _hold = ValueNotifier(false);
 
+  /// The longest the list stays invisible while older history is read for
+  /// the start of the unread messages (as in the ordinary chat).
+  static const Duration unreadSearchLimit = ChatController.markerSearchLimit;
+
+  /// More unread messages than this are not reached within that time.
+  static const int _unreadSearchReach = 150;
+
+  /// Pages per tap on "First unread".
+  static const int _firstUnreadPages = 20;
+
+  /// Reads older history until the unread messages start in it. False when
+  /// that failed, took too many [pages] or was [givenUp].
+  Future<bool> _loadUnreadStart({
+    required int pages,
+    required Future<void> Function() page,
+    bool Function()? givenUp,
+  }) async {
+    var left = pages;
+    while (_unreadStartMissing) {
+      if (givenUp?.call() ?? false) return false;
+      if (historyLoading) {
+        // The list pages by itself; look again when that page is in.
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return false;
+        continue;
+      }
+      if (left-- == 0) return false;
+      await page();
+      if (!mounted || historyError != null) return false;
+    }
+    return true;
+  }
+
+  void _resolveReadMarkerAgain() => setState(() {
+    readMarkerEventId = null;
+    _readMarkerResolved = false;
+    _resolveReadMarker();
+    _listRevision++;
+  });
+
+  Future<void> _jumpToFirstUnread() async {
+    setState(() => _firstUnreadOffered = false);
+    final found = await _loadUnreadStart(
+      pages: _firstUnreadPages,
+      page: _pageForJump,
+    );
+    if (!mounted) return;
+    if (!found) {
+      // The next tap goes on from here.
+      setState(() => _firstUnreadOffered = true);
+      return;
+    }
+    _resolveReadMarkerAgain();
+    final marker = readMarkerEventId;
+    if (marker != null) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      final row = _rows.indexWhere((e) => e.eventId == marker);
+      if (row >= 1) {
+        await conversationRevealRow(
+          context,
+          scrollController,
+          row - 1,
+          animate: true,
+        );
+      }
+    }
+    if (!mounted) return;
+    _unreadNotShown = false;
+    _scheduleVisibilityScan();
+  }
+
   /// Telegram: a conversation with unread messages opens with the "N unread
   /// messages" divider right under the header; the jump button counts them.
   Future<void> _openAtUnread() async {
     try {
+      if (_unreadStartMissing) {
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+        final far = _openedUnread.keys.any(
+          (id) =>
+              _beyondLoaded(id) &&
+              timelines[id]!.room.notificationCount > _unreadSearchReach,
+        );
+        var givenUp = false;
+        final found =
+            !far &&
+            await _loadUnreadStart(
+              pages: _firstUnreadPages,
+              page: () => _requestPage(waiting: false),
+              givenUp: () => givenUp,
+            ).timeout(
+              unreadSearchLimit,
+              onTimeout: () {
+                givenUp = true;
+                return false;
+              },
+            );
+        if (!mounted) return;
+        if (!found) {
+          setState(() => _unreadNotShown = _firstUnreadOffered = true);
+          return;
+        }
+        _resolveReadMarkerAgain();
+      }
       final marker = readMarkerEventId;
       if (marker == null) return;
       final markerRow = _rows.indexWhere((e) => e.eventId == marker);
@@ -1684,6 +1865,13 @@ class _MergedChatPageState extends State<_MergedChatView>
   void _applyTimelineChange() {
     // Before the first rows are shown they are collected, not drawn.
     if (!mounted || !_published) return;
+    // The local echo of anything sent here.
+    if (_unreadNotShown &&
+        timelines.values.any(
+          (t) => t.events.firstOrNull?.status.isSending ?? false,
+        )) {
+      _unreadNotShown = false;
+    }
     final anchor = _scrollAnchor();
     _recomputeMerged();
     // Only the update that brought a message animates it; any later update
@@ -1744,6 +1932,13 @@ class _MergedChatPageState extends State<_MergedChatView>
   }
 
   void _onScroll() {
+    if (_unreadNotShown &&
+        scrollController.hasClients &&
+        (scrollController.offset > 0 ||
+            scrollController.position.userScrollDirection !=
+                ScrollDirection.idle)) {
+      _unreadNotShown = false;
+    }
     final up = scrollController.hasClients && scrollController.offset > 120;
     if (mounted && up != _scrolledUp) {
       setState(() {
@@ -1781,6 +1976,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         held: _waiting.keys,
         atBottom: () =>
             !_hold.value &&
+            !_unreadNotShown &&
             scrollController.hasClients &&
             scrollController.offset <= 1,
       );
@@ -1788,6 +1984,7 @@ class _MergedChatPageState extends State<_MergedChatView>
     // Nothing is seen while the list is still being positioned, invisible.
     if (!mounted ||
         _hold.value ||
+        _unreadNotShown ||
         !PersonalPrivacy.surfaceUnlocked ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
         ModalRoute.of(context)?.isCurrent == false ||
@@ -1815,6 +2012,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         newest[event.room.id] = event;
       }
     }
+    final atBottom = scrollController.offset <= 1;
     for (final seen in newest.values) {
       // The newest row of a source on its live timeline: the marker goes to
       // its newest event of any type (a reaction the server counts is no
@@ -1826,6 +2024,14 @@ class _MergedChatPageState extends State<_MergedChatView>
         loaded: timeline?.events ?? const [],
         live: timeline != null && timeline.allowNewEvent,
       );
+      // Where an incognito reopen starts (device-local, never sent).
+      if (atBottom && !PersonalPrivacy.policy.allowAutomaticRead) {
+        SeenPositions.instance.record(
+          seen.room,
+          seen.eventId,
+          originServerTs: seen.originServerTs,
+        );
+      }
       final old = viewed[event.room.id];
       if (old == null || event.originServerTs.isAfter(old.originServerTs)) {
         viewed[event.room.id] = event;
@@ -3849,6 +4055,7 @@ class _MergedChatPageState extends State<_MergedChatView>
     _search?.dispose();
     _hold.dispose();
     _mentionsHandled.dispose();
+    SeenPositions.instance.flush(personal.client);
     _generation++;
     if ((_savedDraftText ?? '') != sendController.text && editEvent == null) {
       try {
@@ -4238,6 +4445,11 @@ class _MergedChatPageState extends State<_MergedChatView>
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
+                              ConversationFirstUnreadButton(
+                                visible: _firstUnreadOffered && !searching,
+                                onPressed: () =>
+                                    unawaited(_jumpToFirstUnread()),
+                              ),
                               ConversationMentionButton(
                                 rooms: _readSources,
                                 handled: _mentionsHandled,

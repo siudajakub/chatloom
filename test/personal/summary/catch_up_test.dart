@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/pages/chat/chat.dart';
+import 'package:chatloom/pages/chat/chat_timeline_preload.dart';
 import 'package:chatloom/pages/chat_list/chat_actions_menu.dart';
 import 'package:chatloom/pages/chat_list/chat_list.dart';
 import 'package:chatloom/personal/merged_chat_page.dart';
@@ -493,6 +494,28 @@ void main() {
     );
     await settle(tester);
     expect(personal.uploads, hasLength(2));
+    await unmount(tester);
+  });
+
+  testWidgets('a merged chat read ahead by the inbox tap offers it at once', (
+    tester,
+  ) async {
+    fill(room, 30);
+    final other = _Room(client, '!other-$fixture:example.invalid');
+    other.message(r'$other', 'Read there', minute: 0);
+    final group = PersonGroup(
+      id: 'fictional-person',
+      name: 'Anna',
+      members: [personal.ref(room), personal.ref(other)],
+      defaultRoomId: room.id,
+    );
+    await tester.runAsync(() => ChatTimelinePreload.warmAll([room, other]));
+    await mount(tester, MergedChatPage(personal: personal, group: group));
+    await openFromDivider(tester);
+    expect(
+      personal.uploads.single.messages.where((m) => m.missed),
+      hasLength(30),
+    );
     await unmount(tester);
   });
 

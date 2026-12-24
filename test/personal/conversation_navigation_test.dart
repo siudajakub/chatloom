@@ -341,6 +341,30 @@ void main() {
       await _unmount(tester);
     });
 
+    testWidgets('a search that fails offline marks nothing read either', (
+      tester,
+    ) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.binding.setSurfaceSize(const Size(400, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await AppSettings.personalIncognito.setItem(false);
+      addTearDown(() => AppSettings.personalIncognito.setItem(true));
+      final history = Completer<void>();
+      room.historyGate = history.future;
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      history.completeError(StateError('fixture offline'));
+      await tester.pumpAndSettle();
+      final controller = tester.state<ChatController>(
+        find.byType(ChatPageWithRoom),
+      );
+      expect(controller.timelineHold.value, isFalse);
+      expect(controller.scrollUpBannerEventId, r'$busy-9');
+      controller.updateView();
+      await tester.pumpAndSettle();
+      expect(room.readMarkers, isEmpty);
+      await _unmount(tester);
+    });
+
     testWidgets('sending after a given-up search marks read again', (
       tester,
     ) async {

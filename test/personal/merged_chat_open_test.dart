@@ -514,6 +514,58 @@ void main() {
     await unmount(tester);
   });
 
+  group('unread messages beyond the first page', () {
+    final pill = find.text('First unread');
+
+    /// Two loaded messages, one more unread page and the read one behind it.
+    void farUnread() {
+      b.message(r'$b0', 'Messenger message', minute: 0);
+      a.serverPages
+        ..add(a.page(r'$a5', 'Third unread', minute: 5))
+        ..add(a.page(r'$a1', 'Read before', minute: 1));
+      a.lastEvent = a.sourceEvents.first;
+      a.roomAccountData['m.fully_read'] = BasicEvent(
+        type: 'm.fully_read',
+        content: {'event_id': r'$a1'},
+      );
+    }
+
+    testWidgets('are looked up before the chat shows', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      farUnread();
+      await mount(tester);
+      await settle(tester);
+      expect(a.serverRequests, 2);
+      expect(find.text('3 unread messages'), findsOneWidget);
+      expect(pill, findsNothing);
+      await unmount(tester);
+    });
+
+    testWidgets('stay unread when that takes too long', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      farUnread();
+      a.serverGate = Completer<void>();
+      await mount(tester);
+      await settle(tester);
+      expect(PersonalPrivacy.frozenReadCutoff(a), isNull);
+      await tester.pump(const Duration(milliseconds: 1500));
+      await settle(tester);
+      expect(find.text('Second WhatsApp message'), findsOneWidget);
+      expect(pill, findsOneWidget);
+      expect(PersonalPrivacy.frozenReadCutoff(a), isNull);
+
+      a.serverGate!.complete();
+      await settle(tester);
+      expect(PersonalPrivacy.frozenReadCutoff(a), isNull);
+      await tester.tap(pill);
+      await settle(tester);
+      expect(find.text('3 unread messages'), findsOneWidget);
+      expect(pill, findsNothing);
+      expect(PersonalPrivacy.frozenReadCutoff(a), r'$a20');
+      await unmount(tester);
+    });
+  });
+
   testWidgets('a preload nobody adopts is dropped', (tester) async {
     await tester.runAsync(() => ChatTimelinePreload.warmAll([a, b]));
     final other = _Source(client, '!other:example.invalid');

@@ -1272,14 +1272,21 @@ class ChatController extends State<ChatPageWithRoom>
       // search is given up, so the chat never jumps under the reader.
       if (readMarkerEventId.isNotEmpty && readMarkerEventIndex == -1) {
         var givenUp = false;
-        readMarkerEventIndex = await _findOpeningMarker(() => givenUp).timeout(
-          markerSearchLimit,
-          onTimeout: () {
-            givenUp = true;
-            _unreadNotShown = true;
-            return -1;
-          },
-        );
+        try {
+          readMarkerEventIndex = await _findOpeningMarker(() => givenUp)
+              .timeout(
+                markerSearchLimit,
+                onTimeout: () {
+                  givenUp = true;
+                  _unreadNotShown = true;
+                  return -1;
+                },
+              );
+        } catch (e, s) {
+          // Offline: the unread messages above were not shown either.
+          logBackgroundError('timeline_open', e, s);
+          _unreadNotShown = true;
+        }
         if (!mounted || timeline == null) return;
       }
 
