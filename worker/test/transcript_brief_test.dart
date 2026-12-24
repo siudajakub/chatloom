@@ -193,8 +193,12 @@ void main() {
     await target.waitForIdle();
   }
 
-  PersonalOperation request(String id, String event) => PersonalOperation(
-    opId: 'request-$id',
+  PersonalOperation request(
+    String id,
+    String event, {
+    String? op,
+  }) => PersonalOperation(
+    opId: op ?? 'request-$id',
     kind: 'transcript.request',
     entityId: id,
     baseRevision: store.job(id)?['revision'] as int? ?? 0,
@@ -588,7 +592,7 @@ void main() {
       engine.accept(briefRequest('t', 'brief'));
       await engine.tick();
       await until(() => gister.descriptions == 1);
-      engine.accept(request('t', r'$t'));
+      engine.accept(request('t', r'$t', op: 'again'));
       gister.hold!.complete();
       gister.hold = null;
       await engine.waitForIdle();
