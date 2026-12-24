@@ -205,6 +205,11 @@ class SpeechTranscriber
         if (e.errorCode != 2) {
           throw const WorkerFailure('ffprobe_execution_failed');
         }
+      } on WorkerFailure catch (e) {
+        // FFmpeg 6's ffprobe gives up on a file with a stream whose decoder is
+        // not allowed: every video. FFmpeg itself ignores that stream, so the
+        // sound is measured below; a broken file fails there as well.
+        if (e.code != 'media_conversion_failed') rethrow;
       }
     }
     // Count decoded PCM samples without retaining them. FFmpeg 6's final
