@@ -479,6 +479,10 @@ def op_cl_reminders(a):
     return worker("reminders", {})
 
 
+def op_cl_networks(a):
+    return worker("networks", {})
+
+
 def op_cl_scheduled(a):
     return worker("scheduled", {})
 
@@ -508,6 +512,7 @@ READ_OPS = {
     "chatloom_status": op_cl_status,
     "chatloom_organization": op_cl_organization,
     "chatloom_people": op_cl_people,
+    "chatloom_networks": op_cl_networks,
     "chatloom_conversation": op_cl_conversation,
     "chatloom_transcripts": op_cl_transcripts,
     "chatloom_summaries": op_cl_summaries,

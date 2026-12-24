@@ -15,7 +15,7 @@ agent ── HTTPS ──> nginx ──> remote/app.py ── Unix socket ──
 
 | Permission | Tools | Asks you each time |
 |---|---|---|
-| `chats.read` | accounts, chats, messages, search, unread digest, images and text files, ChatLoom inbox (Main, Aside, moved down), merged people, existing transcripts and summaries, reminders | no |
+| `chats.read` | accounts, chats, messages, search, unread digest, images and text files, ChatLoom inbox (Main, Groups, Aside, moved down), merged people, existing transcripts and summaries, reminders | no |
 | `chats.write` | `send_message`, `edit_message`, `react`, `approval_status`, `cancel_approval` | **yes, with your passkey** |
 | `chats.manage` | mark read, archive, reminders, Main/Aside, move down | no |
 | `chats.transcribe` | paid transcription; only when `openrouter_key_file` is set | no |

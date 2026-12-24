@@ -418,7 +418,7 @@ class ToolTests(Base):
         s = self.s.ready()
         t = s.connect().access_token
         inbox = s.tool(t, "chatloom_inbox")
-        self.assertEqual([c["name"] for c in inbox["conversations"]], ["Ania", "Kanał ogłoszeń"])
+        self.assertEqual([c["name"] for c in inbox["conversations"]], ["Ania"])  # the Telegram channel is under Groups
         self.assertEqual(len(inbox["conversations"][0]["chats"]), 2)
         self.assertEqual([c["name"] for c in s.tool(t, "chatloom_inbox", view="aside")["conversations"]], ["Klub książki"])
         self.assertEqual(s.tool(t, "list_people", query="ann")["people"][0]["person_id"], "p1")
@@ -1005,6 +1005,43 @@ class SecondReviewTests(Base):
         self.assertIn("[chatloom_conflict]", s.tool(t, "set_placement", chat_id=WA, placement="main"))
         bodies = [b for op, b in s.worker.calls if op == "set_placement"]
         self.assertEqual((len(bodies), bodies[0]["opId"]), (4, bodies[2]["opId"]))
+
+    def test_the_inbox_places_chats_like_the_app(self):
+        s = self.s.ready()
+        t = s.connect().access_token
+
+        def view(name):
+            rows = s.tool(t, "chatloom_inbox", view=name)["conversations"]
+            return {c["chat_id"] for r in rows for c in r["chats"]}
+        org = s.worker.answers["organization"]["items"]
+        org[0].pop("placement")  # no choice of J: Telegram groups go to Groups
+        self.assertIn(TG, view("groups"))
+        self.assertNotIn(TG, view("main"))
+        self.assertEqual(s.tool(t, "get_chat", chat_id=TG)["chatloom"]["placement"], "main")  # a stored person wins
+        s.worker.answers["conversation"] = {"entity": TG, "person": None}
+        self.assertEqual(s.tool(t, "get_chat", chat_id=TG)["chatloom"]["placement"], "groups")
+        org[0]["pinned"] = True
+        self.assertIn(TG, view("main"))
+        org[0].pop("pinned")
+        s.worker.answers["networks"] = {"networks": [{"network": "telegram", "groupPlacement": "inbox"}]}
+        self.assertIn(TG, view("main"))
+        org[0]["lowPriority"] = True
+        self.assertNotIn(TG, view("main"))
+        self.assertIn(TG, view("low_priority"))
+        org[0]["placement"] = "ignored"
+        self.assertFalse(any(TG in view(v) for v in ("main", "groups", "aside", "low_priority", "archived")))
+
+    def test_a_write_still_waiting_is_never_filed_twice(self):
+        s = self.s.ready()
+        t = s.connect(ALL).access_token
+        s.worker.fail["reminder_create"] = ["pending"] * 6
+        out = s.tool(t, "create_chatloom_reminder", chat_id=WA, remind_at="2030-01-01T10:00:00Z")
+        self.assertIn("check before repeating", out)
+        bodies = [b for op, b in s.worker.calls if op == "reminder_create"]
+        self.assertEqual((len(bodies), len({(b["opId"], b["id"]) for b in bodies})), (4, 1))
+        out = s.tool(t, "move_down", chat_id="!nobody:beeper.local")
+        self.assertIn("]", out)
+        self.assertNotIn("move_down", [op for op, _ in s.worker.calls])
 
     def test_unknown_revision_in_a_notification(self):
         s = self.s.ready()

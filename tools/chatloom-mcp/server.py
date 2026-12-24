@@ -547,7 +547,8 @@ def t_get_chat(args):
     out = {"chat": slim_chat(chat, participants=True)}
     try:
         state = gateway("chatloom_conversation", {"chat_id": chat_id}) or {}
-        out["chatloom"] = {**slim_org(state, activity_ms(chat)), "merged_person": slim_person(state.get("person"))}
+        default = "inbox" if state.get("placement") or state.get("person") else default_placement(chat, group_defaults())
+        out["chatloom"] = {**slim_org(state, activity_ms(chat), default), "merged_person": slim_person(state.get("person"))}
         out["chatloom"] = {k: v for k, v in out["chatloom"].items() if v is not None}
     except ToolError:
         pass  # the Beeper view is still useful when the worker API is off
@@ -563,13 +564,16 @@ def ms_iso(ms) -> str | None:
     return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def slim_org(o: dict, last_activity: float | None = None) -> dict:
+def slim_org(o: dict, last_activity: float | None = None, default: str = "inbox") -> dict:
     """ChatLoom's own state. Archived and moved-down chats come back with the next message, as in the apps."""
     def still(until) -> bool:
         return not isinstance(until, (int, float)) or last_activity is None or last_activity <= until
 
     down = isinstance(o.get("movedDownUntil"), (int, float)) and o["movedDownUntil"] > 0
-    placement = {"inbox": "main"}.get(o.get("placement"), o.get("placement")) or "main"
+    placement = o.get("placement") or default
+    if placement == "groups" and o.get("pinned"):  # a pinned group stays on the main list
+        placement = "inbox"
+    placement = "main" if placement == "inbox" else placement
     return {k: v for k, v in {
         "placement": placement, "nickname": o.get("nickname"),
         "archived": (o.get("archived") and still(o.get("archivedAt"))) or None, "pinned": o.get("pinned") or None,
@@ -583,6 +587,19 @@ def activity_ms(c: dict) -> float | None:
         return parse_iso(c["lastActivity"]).timestamp() * 1000
     except (KeyError, TypeError, ValueError, AttributeError, ToolError):
         return None
+
+
+def group_defaults() -> dict:
+    """Where the groups of a network go when J did not place one: the app's defaults, then J's choices."""
+    stored = (gateway("chatloom_networks") or {}).get("networks") or []
+    return {"telegram": "groups", **{n.get("network"): n.get("groupPlacement") for n in stored}}
+
+
+def default_placement(c: dict, defaults: dict) -> str:
+    if c.get("type") != "group":
+        return "inbox"
+    network = str(c.get("network") or "").casefold()
+    return defaults.get({"meta": "facebook", "messenger": "facebook"}.get(network, network)) or "inbox"
 
 
 def slim_person(p) -> dict | None:
@@ -604,13 +621,16 @@ def worker_pages(op: str, key: str) -> list[dict]:
     return items
 
 
+INBOX_VIEWS = ("main", "groups", "aside", "archived", "low_priority", "moved_down", "pinned")
+
+
 def t_chatloom_inbox(args):
     view = a_str(args, "view") or "main"
-    if view not in ("main", "aside", "archived", "moved_down", "pinned"):
-        raise ToolError("view must be main, aside, archived, moved_down or pinned", "bad_args")
+    if view not in INBOX_VIEWS:
+        raise ToolError(f"view must be one of {', '.join(INBOX_VIEWS)}", "bad_args")
     limit = a_int(args, "limit", 30, 1, 100)
     state = {o.get("entity"): o for o in worker_pages("chatloom_organization", "items")}
-    people = worker_pages("chatloom_people", "people")
+    people, defaults = worker_pages("chatloom_people", "people"), group_defaults()
     person_of = {room: p for p in people for room in p.get("roomIds") or []}
     unread_only = a_bool(args, "unread_only")
     found = {}
@@ -624,7 +644,8 @@ def t_chatloom_inbox(args):
         entity = f"person:{person['id']}" if person else c["id"]
         row = rows.get(entity)
         if row is None:  # the newest chat comes first, so this is the person's latest activity
-            org = slim_org(state.get(entity) or {}, activity_ms(c))
+            org = slim_org(state.get(entity) or {}, activity_ms(c),
+                           "inbox" if person else default_placement(c, defaults))
             row = rows[entity] = {"name": org.pop("nickname", None) or (person or {}).get("name") or c.get("title"),
                                   "unread": 0, "last_activity_local": local_time(c.get("lastActivity")),
                                   **org, "chats": []}
@@ -634,10 +655,11 @@ def t_chatloom_inbox(args):
     def shown(row):
         if unread_only and not row["unread"]:  # counted over all chats of a merged person
             return False
-        if view == "archived":
-            return row.get("archived")
-        if row.get("archived"):
+        if row["placement"] == "ignored":
             return False
+        for hidden in ("archived", "low_priority"):  # each has its own view and is left out of the others
+            if view == hidden or row.get(hidden):
+                return view == hidden and row.get(hidden)
         if view == "moved_down":
             return row.get("moved_down")
         if view == "pinned":
@@ -700,14 +722,21 @@ def t_list_reminders(args):
 
 
 def worker_write(op: str, args: dict) -> dict:
-    """Worker writes are idempotent by op_id, so an unanswered one is repeated once, unchanged."""
+    """Worker writes are idempotent by op_id: one still waiting for the worker's loop is asked about again."""
+    if args.get("chat_id"):
+        gateway("chat_get", {"chat_id": args["chat_id"], "max_participants": 1})  # the worker cannot tell if it exists
     args = {"op_id": str(uuid.uuid4()), **args}
-    try:
-        result = gateway(op, args, write=True)
-    except ToolError as e:
-        if e.code != "chatloom_pending":
-            raise
-        result = gateway(op, args, write=True)
+    for attempt in range(4):
+        try:
+            result = gateway(op, args, write=True)
+            break
+        except ToolError as e:
+            if e.code != "chatloom_pending":
+                raise
+            if attempt == 3:
+                ledger(op, args.get("chat_id") or "-", "pending")
+                raise ToolError("the worker is busy and may still do this later; check before repeating it",
+                                "chatloom_pending")
     ledger(op, args.get("chat_id") or "-", "accepted")
     return result or {}
 
@@ -1554,9 +1583,9 @@ READ_TOOLS = [
            "include_muted": {"type": "boolean", "default": False}}),
      t_unread_digest),
     (tool("chatloom_inbox", "ChatLoom inbox",
-          "Conversations as J sees them in ChatLoom: Main, Aside, archived, moved down or pinned, with merged "
+          "Conversations as J sees them in ChatLoom: Main, Groups, Aside and other views, with merged "
           "people as one entry. Prefer this over search_chats for 'what is in my inbox'.",
-          {"view": {"type": "string", "enum": ["main", "aside", "archived", "moved_down", "pinned"], "default": "main"},
+          {"view": {"type": "string", "enum": list(INBOX_VIEWS), "default": "main"},
            "unread_only": {"type": "boolean", "default": False},
            "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 30}}),
      t_chatloom_inbox),
