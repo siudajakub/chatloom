@@ -72,12 +72,16 @@ if [ -z "$pid" ] || [ -z "$before" ] || [ -z "$after" ] || [ "$(running)" != "$p
 elif [ $((after - before)) -gt 20 ]; then
   fail 'The watch app is busy in the background'
 fi
-# The shrunk release, signed with this runner's debug key: does it start, and
+# The shrunk release, signed with a key made for this run: does it start, and
 # does it get as far as looking for the phone?
-release="$out/../release-check.apk"
+work=$(mktemp -d)
+release="$work/release.apk"
+adb uninstall "$app" > /dev/null
 tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-"$tools/zipalign" -f 4 wear/app/build/outputs/apk/release/app-release-unsigned.apk "$release" &&
-  "$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android "$release" &&
+keytool -genkeypair -keystore "$work/key.p12" -storetype PKCS12 -storepass throwaway \
+  -alias check -dname CN=check -keyalg RSA -keysize 2048 -validity 2 2> /dev/null &&
+  "$tools/zipalign" -f 4 wear/app/build/outputs/apk/release/app-release-unsigned.apk "$release" &&
+  "$tools/apksigner" sign --ks "$work/key.p12" --ks-pass pass:throwaway "$release" &&
   adb install -r -g "$release" || fail 'The release could not be installed'
 adb shell dumpsys package "$app" | grep -q 'flags=.*DEBUGGABLE' && fail 'This is not the release'
 for _ in 1 2 3; do
