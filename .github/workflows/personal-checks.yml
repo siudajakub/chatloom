@@ -65,7 +65,12 @@ jobs:
       - run: dart analyze lib bin test
         working-directory: worker
       # No network, account or provider: every test brings its own fakes.
-      - run: dart test --concurrency=2
+      # Left out: round_playback_session needs Flutter, round_crypto_transport
+      # the built native library.
+      - run: >-
+          dart test --concurrency=2
+          $(ls test/*_test.dart
+          | grep -vE 'round_(playback_session|crypto_transport)_test')
         working-directory: worker
         if: always()
 

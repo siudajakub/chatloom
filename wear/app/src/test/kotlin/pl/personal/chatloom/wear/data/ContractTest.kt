@@ -36,6 +36,17 @@ class ContractTest {
     }
 
     @Test
+    fun suggestionsNeedAPhoneThatSaysSoAndAChatThatDoesNotForbidThem() {
+        fun hello(json: String) = WireJson.decodeFromString(Hello.serializer(), json).suggestions
+        assertFalse(hello("{}"))
+        assertFalse(hello("""{"suggestions":null}"""))
+        assertTrue(hello("""{"suggestions":true}"""))
+        fun chat(extra: String) = WireJson.decodeFromString(Chat.serializer(), """{"id":"x"$extra}""").suggest
+        assertTrue(chat(""))
+        assertFalse(chat(""","suggest":false"""))
+    }
+
+    @Test
     fun aRecordingFollowsTheMessageItAnswers() {
         val chat = WireJson.decodeFromString(Chat.serializer(), """{"id":"x","voice":"aac","route":"w1"}""")
         assertEquals("w1", chat.route)

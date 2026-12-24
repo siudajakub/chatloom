@@ -19,7 +19,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.navigation.NavHostController
@@ -152,6 +157,11 @@ class UiHarness {
         rule.waitForIdle()
         rule.runOnIdle { screen.open(app, navigation) }
         rule.waitForIdle()
+        screen.taps.forEach { words ->
+            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(words))
+            rule.onNodeWithText(words).performClick()
+            rule.waitForIdle()
+        }
     }
 
     /**

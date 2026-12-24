@@ -2,6 +2,7 @@
 package pl.personal.chatloom.wear.demo
 
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CompletableDeferred
 import pl.personal.chatloom.wear.Routes
 import pl.personal.chatloom.wear.data.Failure
 import pl.personal.chatloom.wear.data.Inbox
@@ -18,6 +19,8 @@ enum class DemoScreen(
     private val routes: () -> List<String> = { emptyList() },
     /** A voice note of Anna's that plays. */
     private val playing: String? = null,
+    /** What a finger has to touch before the picture; the demo app leaves that to the user. */
+    val taps: List<String> = emptyList(),
 ) {
     Chats,
     ChatsOffline({ it.link.value = Link.PhoneUnreachable }),
@@ -39,6 +42,12 @@ enum class DemoScreen(
     Reply(routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }),
     ReplyQuote(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a3"), Routes.reply("p:anna", "a3")) }),
     ReplyDraft(draft = "I'm running ten minutes late, sorry!", routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }),
+    ReplyOffline({ it.link.value = Link.PhoneUnreachable }, routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }),
+    ReplySuggestBusy({ it.holdSuggest = CompletableDeferred() }, routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }, taps = listOf("Suggest replies")),
+    ReplySuggestions(routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }, taps = listOf("Suggest replies")),
+    ReplySuggestionsLong({ it.suggestions = it.data.longSuggestions }, routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }, taps = listOf("Suggest replies")),
+    ReplySuggestFailed({ it.failWith = Failure.Timeout }, routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }, taps = listOf("Suggest replies")),
+    ReplySuggestionReview(routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna")) }, taps = listOf("Suggest replies", "I might be five minutes late")),
     Emoji(routes = { listOf(Routes.chat("p:anna"), Routes.reply("p:anna"), Routes.emoji("p:anna")) }),
     Voice(routes = { listOf(Routes.chat("p:anna"), Routes.voice("p:anna")) }),
     VoiceReply(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a3"), Routes.reply("p:anna", "a3"), Routes.voice("p:anna", "a3")) }),

@@ -69,7 +69,7 @@ import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 
-/** A full-width action: icon, words, optional second line. Grows with the font. */
+/** A full-width action: icon, words, optional second line. Grows with the font. [tinted]: set apart from its plain neighbours. */
 @Composable
 fun ActionButton(
     label: String,
@@ -81,6 +81,7 @@ fun ActionButton(
     danger: Boolean = false,
     enabled: Boolean = true,
     centered: Boolean = false,
+    tinted: Boolean = false,
     transformation: SurfaceTransformation? = null,
 ) {
     val foreground = when {
@@ -96,7 +97,7 @@ fun ActionButton(
             ButtonDefaults.buttonColors()
         } else {
             ButtonDefaults.buttonColors(
-                containerColor = Ink.Surface, contentColor = foreground, iconColor = if (danger) Ink.Danger else Ink.TextSecondary,
+                containerColor = if (tinted) LocalPalette.current.accentTint else Ink.Surface, contentColor = foreground, iconColor = if (danger) Ink.Danger else Ink.TextSecondary,
                 secondaryContentColor = Ink.TextSecondary,
                 disabledContainerColor = Ink.Surface, disabledContentColor = Ink.TextTertiary,
                 disabledIconColor = Ink.TextTertiary, disabledSecondaryContentColor = Ink.TextTertiary,

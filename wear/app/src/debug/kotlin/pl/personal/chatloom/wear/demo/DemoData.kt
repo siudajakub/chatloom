@@ -20,6 +20,14 @@ class DemoData(private val now: Long) {
         quickReplies = listOf("On my way", "OK, thanks!", "Can't talk now, later?", "Yes", "No"),
         reactions = listOf("❤️", "😂", "😮", "😢", "😡", "👍"),
         unread = 6,
+        suggestions = true,
+    )
+
+    val suggestions = listOf("Great, see you there", "I might be five minutes late", "Should I get us a table?")
+    val moreSuggestions = listOf("Can't wait!", "Leaving in ten minutes", "Which entrance is the main one?")
+    val longSuggestions = listOf(
+        "Perfect, I'll finish up here, take the tram at half past five and be at the main entrance just before six. ".repeat(4).take(397) + "...",
+        "OK", "Rindfleischetikettierungsueberwachungsaufgabenuebertragungsgesetz",
     )
 
     val anna = Chat(

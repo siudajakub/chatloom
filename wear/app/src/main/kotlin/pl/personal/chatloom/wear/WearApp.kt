@@ -66,6 +66,7 @@ import pl.personal.chatloom.wear.ui.components.rememberAmbient
 import pl.personal.chatloom.wear.ui.components.step
 import pl.personal.chatloom.wear.ui.reply.EmojiScreen
 import pl.personal.chatloom.wear.ui.reply.ReplyScreen
+import pl.personal.chatloom.wear.ui.reply.SuggestionScreen
 import pl.personal.chatloom.wear.ui.reply.emojiChoices
 import pl.personal.chatloom.wear.ui.rememberMinute
 import pl.personal.chatloom.wear.ui.rememberScreenLifecycle
@@ -87,6 +88,9 @@ object Routes {
     fun search(query: String? = null) = "search" + query("q" to query)
     fun chat(id: String) = "chat/${Uri.encode(id)}"
     fun reply(id: String, replyTo: String? = null) = "reply/${Uri.encode(id)}" + query("to" to replyTo)
+
+    /** Names no text: that stays in the memory of the open chat. */
+    fun suggestion(id: String, replyTo: String? = null) = "suggestion/${Uri.encode(id)}" + query("to" to replyTo)
 
     /** [route] of the network that the reply screen has just named; this screen names none. */
     fun emoji(id: String, replyTo: String? = null, route: String? = null) = "emoji/${Uri.encode(id)}" + query("to" to replyTo, "via" to route)
@@ -264,6 +268,18 @@ private fun Screens(app: AppViewModel, navigation: NavHostController, leaving: L
                     onVoice = { navigation.navigate(Routes.voice(chat, replyTo)) { launchSingleTop = true } },
                     onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo, it)) { launchSingleTop = true } },
                     onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
+                    onSuggestion = { navigation.navigate(Routes.suggestion(chat, replyTo)) { launchSingleTop = true } },
+                )
+            }
+        }
+        composable("suggestion/{id}?to={to}", id + to) { entry ->
+            val chat = entry.text("id")
+            val model = sharedChatModel(app, navigation, entry, chat)
+            Page(app, model) {
+                SuggestionScreen(
+                    model, entry.arguments?.getString("to"),
+                    onSent = remember(chat) { { toChat() } },
+                    onClose = { close("suggestion/{id}?to={to}") },
                 )
             }
         }

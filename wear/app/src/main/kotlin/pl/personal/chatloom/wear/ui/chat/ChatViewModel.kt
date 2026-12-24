@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear.ui.chat
 
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,6 +20,24 @@ import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.data.WatchRepository
 import pl.personal.chatloom.wear.ui.chats.Paging
 
+/**
+ * Replies the user has asked for. Only ever in memory: a generated text is
+ * neither stored nor sent before the user takes it.
+ */
+@Immutable
+data class Suggestions(
+    val replyTo: String?,
+    /** The newest message at that time; once there is another, these are out of date. */
+    val newest: String,
+    val texts: List<String> = emptyList(),
+    /** All that were shown, for "More" to bring other ones. */
+    val seen: List<String> = emptyList(),
+    val busy: Boolean = false,
+    val failure: Failure? = null,
+) {
+    fun fits(replyTo: String?, newest: String?) = this.replyTo == replyTo && this.newest == newest
+}
+
 /** One open conversation; the reply, message and voice screens above it share this instance. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(
@@ -36,6 +55,12 @@ class ChatViewModel(
 
     private val _older = MutableStateFlow(Paging.Idle)
     val older: StateFlow<Paging> = _older
+
+    private val _suggestions = MutableStateFlow<Suggestions?>(null)
+    val suggestions: StateFlow<Suggestions?> = _suggestions
+
+    /** The suggestion under review; its screen gets it from here, because an address is saved with the app's state. */
+    var picked: String? = null
 
     private var markedUpTo: String? = null
 
@@ -76,7 +101,32 @@ class ChatViewModel(
         }
     }
 
+    /** Asks once, and again only when the user says so. [onArrived] is told whether they replace earlier ones. */
+    fun suggest(replyTo: String?, onArrived: (more: Boolean) -> Unit) {
+        val newest = thread.value.newest ?: return
+        val before = _suggestions.value?.takeIf { it.fits(replyTo, newest) } ?: Suggestions(replyTo, newest)
+        if (before.busy) return
+        val asked = before.copy(busy = true, failure = null)
+        _suggestions.value = asked
+        viewModelScope.launch {
+            val result = repository.suggest(chatId, replyTo, asked.seen)
+            (result as? Outcome.Failed)?.let { report(it.reason) }
+            // The user has asked anew since, for another message.
+            if (_suggestions.value !== asked) return@launch
+            when (result) {
+                is Outcome.Failed -> _suggestions.value = asked.copy(busy = false, failure = result.reason)
+                is Outcome.Ok -> {
+                    _suggestions.value = asked.copy(texts = result.value, seen = (asked.seen + result.value).takeLast(MostAvoided), busy = false)
+                    if (thread.value.newest == newest) onArrived(asked.texts.isNotEmpty())
+                }
+            }
+        }
+    }
+
     private companion object {
+        /** The most a request may name: four rounds. */
+        const val MostAvoided = 12
+
         /** As long as the watch waits for a sleeping phone. */
         const val RetryMs = 55_000L
     }

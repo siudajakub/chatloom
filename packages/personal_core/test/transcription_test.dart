@@ -323,7 +323,7 @@ void main() {
         block(candidate(outgoing: true), always.withOutgoing(false)),
         'outgoing',
       );
-      expect(block(candidate(durationMs: 301000), always), 'duration_limit');
+      expect(block(candidate(durationMs: 481000), always), 'duration_limit');
       final never = policy.withChatOverride('!room:beeper.local', false);
       expect(block(candidate(), never), 'chat_disabled');
     });
@@ -381,7 +381,7 @@ void main() {
         'kind_disabled',
       );
       expect(
-        block(candidate(outgoing: true, durationMs: 300001)),
+        block(candidate(outgoing: true, durationMs: 480001)),
         'duration_limit',
       );
       expect(block(own, policy.copyWith(dailyBudgetUsd: 0)), 'budget');
@@ -397,8 +397,8 @@ void main() {
     });
 
     test('duration cap and zero budget are reported as limits', () {
-      expect(block(candidate(durationMs: 300000)), isNull);
-      expect(block(candidate(durationMs: 300001)), 'duration_limit');
+      expect(block(candidate(durationMs: 480000)), isNull);
+      expect(block(candidate(durationMs: 480001)), 'duration_limit');
       expect(block(candidate(durationMs: null)), isNull);
       expect(block(candidate(), policy.copyWith(dailyBudgetUsd: 0)), 'budget');
     });

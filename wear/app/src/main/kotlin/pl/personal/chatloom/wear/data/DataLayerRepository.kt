@@ -1004,6 +1004,28 @@ internal class DataLayerRepository(
     @kotlinx.serialization.Serializable
     private data class TranscriptAnswer(val transcript: Transcript = Transcript())
 
+    override suspend fun suggest(chatId: String, replyTo: String?, avoid: List<String>): Outcome<List<String>> {
+        restored.join()
+        val fetched = query("suggest", SuggestAnswer.serializer(), retryNotReady = false) {
+            put("chatId", chatId)
+            replyTo?.takeUnless { it.isLocal() }?.let { put("replyTo", it) }
+            if (avoid.isNotEmpty()) putJsonArray("avoid") { avoid.forEach { add(it) } }
+        }
+        val texts = when (val outcome = fetched.outcome) {
+            is Outcome.Ok -> outcome.value.suggestions.map { it.trim() }
+                .filter { it.isNotEmpty() && it.length <= SUGGESTION_CHARS }.distinct().take(SUGGESTIONS)
+            is Outcome.Failed -> return outcome
+        }
+        return when {
+            !commit(fetched.epoch) { } -> Outcome.Failed(Failure.ContentHidden)
+            texts.isEmpty() -> Outcome.Failed(Failure.Internal)
+            else -> Outcome.Ok(texts)
+        }
+    }
+
+    @kotlinx.serialization.Serializable
+    private data class SuggestAnswer(val suggestions: List<String> = emptyList())
+
     // Images and files
 
     override suspend fun image(ref: String, px: Int): ByteArray? = withContext(work) { findImage(ref, px) }
@@ -1605,6 +1627,8 @@ internal class DataLayerRepository(
         const val MAX_REFRESH_PAGES = 4
         const val THREADS_IN_MEMORY = 6
         const val QUOTE_CHARS = 200
+        const val SUGGESTIONS = 3
+        const val SUGGESTION_CHARS = 400
         const val SEND_PREFIX = "send-"
         const val APP_LINK = "pl.personal.chat://chat"
 
