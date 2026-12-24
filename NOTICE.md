@@ -8,7 +8,7 @@ licensed under the GNU Affero General Public License v3.0 or later
 ChatLoom's modifications started in October 2026 (first ChatLoom commit:
 2026-10-14) and are licensed under the same terms. They include, among others:
 
-- a new user interface and design system (`lib/ui/notion/`, `DESIGN.md`) and
+- a new user interface and design system (`lib/ui/notion/`, `docs/DESIGN.md`) and
   rebranding to ChatLoom;
 - Beeper-oriented features in `lib/personal/` and `packages/personal_core/`
   (merged conversations, private organization, drafts, bookmarks, reminders,

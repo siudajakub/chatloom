@@ -19,7 +19,7 @@ cd "$(dirname "$0")/../.."
 platform=${1:?usage: run-benchmarks.sh android [serial] | macos}
 flutter=${FLUTTER:-flutter}
 target=integration_test/perf/smoothness_test.dart
-driver=test_driver/perf_driver.dart
+driver=integration_test/driver/perf_driver.dart
 
 case "$platform" in
   android)

@@ -6,7 +6,7 @@ import 'notion_appearance.dart';
 /// Spacing scale. The only padding/gap values UI code should use.
 ///
 /// Theme independent, so every value is `const` and usable in `const
-/// EdgeInsets`. See `client/DESIGN.md`.
+/// EdgeInsets`. See `docs/DESIGN.md`.
 abstract final class NotionSpace {
   static const double xxs = 4;
   static const double xs = 8;

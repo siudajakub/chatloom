@@ -143,10 +143,10 @@ ChatLoom is built from source for now; there are no store releases.
 | Run the bridges on your own server | [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) |
 | Run the companion worker (sync, transcription, reminders, send later) | [worker/README.md](worker/README.md) |
 | Get Android notifications through your own push gateway | [push-gateway/README.md](push-gateway/README.md) |
-| Read the maintainer notes (Polish) | [README.personal.md](README.personal.md) |
+| Read the maintainer notes (Polish) | [README.personal.md](docs/README.personal.md) |
 
-Security and privacy: [SECURITY.md](SECURITY.md) · [PRIVACY.md](PRIVACY.md) ·
-[CONTRIBUTING.md](CONTRIBUTING.md). The logo, app icons and brand rules are in
+Security and privacy: [SECURITY.md](.github/SECURITY.md) · [PRIVACY.md](docs/PRIVACY.md) ·
+[CONTRIBUTING.md](.github/CONTRIBUTING.md). The logo, app icons and brand rules are in
 [docs/brand/BRAND.md](docs/brand/BRAND.md).
 
 ## Credits and license

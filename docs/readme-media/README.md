@@ -2,7 +2,7 @@
 
 The animated WebP files in this folder are the demos shown in the main
 [README](../../README.md). They are **mockups**: HTML pages in `scenes/` that
-copy the Notion dark v2 look (tokens from [DESIGN.md](../../DESIGN.md), the
+copy the Notion dark v2 look (tokens from [DESIGN.md](../DESIGN.md), the
 app's Roboto fonts and pinned-chat artwork). They are not recordings of the
 app. Every name, avatar, message and sticker is made up. No account, contact
 or real chat data is involved.

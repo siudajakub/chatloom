@@ -16,7 +16,7 @@ import 'notion_tokens.dart';
 /// Every Material component the app uses gets a Notion component theme here,
 /// so plain Material widgets already look right and follow the accent
 /// (toggles, checkboxes, sliders, badges, primary buttons, selection, links).
-/// See `client/DESIGN.md` "Colour system".
+/// See `docs/DESIGN.md` "Colour system".
 abstract final class NotionTheme {
   /// One page motion for every route: Notion slide+fade with predictive
   /// back on Android and desktop, native Cupertino on iOS.
