@@ -17,7 +17,7 @@ ChatLoom's modifications started in October 2026 (first ChatLoom commit:
   original copyright headers are kept and the Git history records every change;
 - a vendored and patched Famedly Matrix Dart SDK (`packages/matrix/`, see its
   `UPSTREAM-PIN.md`);
-- the self-hosted worker (`worker/`) and push gateway (`push-gateway/`).
+- the self-hosted worker (`server/worker/`) and push gateway (`server/push-gateway/`).
 
 Third-party material keeps its own licence: the Roboto font (Apache-2.0,
 `assets/notion/fonts/Roboto_LICENSE.txt`), notification sounds (CC-BY-4.0,

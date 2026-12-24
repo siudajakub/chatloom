@@ -38,9 +38,9 @@ class ReleaseSafetyTest(unittest.TestCase):
         self.write("lib/production.dart", "void main() {}\n")
         for name in ("android/key.properties", "android/app/src/google-services.json",
                      "assets/credentials.json", "assets/private.pem", "assets/.env.local",
-                     "assets/fcm-service-account.json", "push-gateway/credentials.json",
-                     "push-gateway/operator-chosen-config.json",
-                     "lib/.runtime/state.db", "worker/credentials.json", "build/candidate.apk"):
+                     "assets/fcm-service-account.json", "server/push-gateway/credentials.json",
+                     "server/push-gateway/operator-chosen-config.json",
+                     "lib/.runtime/state.db", "server/worker/credentials.json", "build/candidate.apk"):
             self.write(name, "synthetic marker")
         snapshot = release.snapshot_sources(self.root)
         self.assertEqual(set(snapshot), {"pubspec.yaml", "pubspec.lock", "lib/production.dart"})

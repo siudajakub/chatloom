@@ -59,7 +59,7 @@ Filtry w dolnym pasku rozdzielają kategorię rozmów od komunikatora. Telegram 
 
 Aside to osobna zakładka na odkładane rozmowy: przytrzymaj czat → Move to Aside; powrót przez Move to Inbox. Nowe wiadomości i przypięcia nie przywracają go do głównej listy. Powiadamiają tylko bezpośrednie wzmianki; pełne wyciszenie czatu i ograniczenia konta nadal obowiązują. Ignored zachowuje dotychczasowe pełne wyciszenie. [Zasady kategorii](aside-chats.md).
 
-Przed używaniem sync/zadań: połącz prywatny E2EEjournal, zweryfikuj własne sesje, skonfiguruj worker według [worker/README.md](../worker/README.md). WorkerOnline oznacza aktualny heartbeat; czekanie na sync nie oznacza trwałego ACK. Dane i konflikty zachowują się lokalnie przy awarii; wyświetlane błędy nie kasują bazy/kluczy.
+Przed używaniem sync/zadań: połącz prywatny E2EEjournal, zweryfikuj własne sesje, skonfiguruj worker według [server/worker/README.md](../server/worker/README.md). WorkerOnline oznacza aktualny heartbeat; czekanie na sync nie oznacza trwałego ACK. Dane i konflikty zachowują się lokalnie przy awarii; wyświetlane błędy nie kasują bazy/kluczy.
 
 ## Konfiguracja push
 
@@ -67,7 +67,7 @@ Adres bramy podaje się przy buildzie: `--dart-define=CHATLOOM_PUSH_GATEWAY=http
 
 Zmiana tokena FCM automatycznie zastępuje rejestrację poprzedniego tokena i aktualizuje pusher. Po błędzie przejściowym klient podejmuje do pięciu ponowień (30/60/120/240/300 sekund) tylko na pierwszym planie; przejście w tło zatrzymuje timer, a powrót zachowuje licznik prób. Po wyczerpaniu prób potrzebna jest widoczna ponowna konfiguracja; restart aplikacji lub rotacja tokena rozpoczyna nową serię. Brak autoryzacji konta wymaga poprawienia konfiguracji usługi albo ponownej próby. Settings → Notifications → Push setup & registration pozwala ponowić automatyczny setup; ręczne pola i kopiowanie sekretów są w Advanced notification settings. Rejestracja i zgoda systemowa mają osobny stan; żaden z nich nie dowodzi dostawy na ekran.
 
-**Wymagane jednorazowe wdrożenie operatora:** nowy gateway i ścieżka rejestracji HTTPS, przypięty serwer/origin OpenID oraz skrót SHA-256 własnego dozwolonego konta w prywatnej konfiguracji. Pusta allowlista wyłącza rejestrację. Kod lokalny nie oznacza aktualizacji VPS ani telefonu. Pełna instrukcja i dotychczasowa ręczna konfiguracja: [push-gateway/README.md](../push-gateway/README.md). Nadal potrzebne są własny Firebase, build FCM i istniejący podpis aplikacji. Automatyczna rejestracja obsługuje obecnie jedno zalogowane konto Matrix na telefonie.
+**Wymagane jednorazowe wdrożenie operatora:** nowy gateway i ścieżka rejestracji HTTPS, przypięty serwer/origin OpenID oraz skrót SHA-256 własnego dozwolonego konta w prywatnej konfiguracji. Pusta allowlista wyłącza rejestrację. Kod lokalny nie oznacza aktualizacji VPS ani telefonu. Pełna instrukcja i dotychczasowa ręczna konfiguracja: [server/push-gateway/README.md](../server/push-gateway/README.md). Nadal potrzebne są własny Firebase, build FCM i istniejący podpis aplikacji. Automatyczna rejestracja obsługuje obecnie jedno zalogowane konto Matrix na telefonie.
 
 Sync & transcriptions pokazuje osobno aktualność uwierzytelnionego heartbeat, stan połączenia, transkrypcję, reminder relay i liczby oczekujących zadań. Worker wysyła heartbeat co pięć minut, a po zmianie stanu najwyżej raz na minutę. Nieznane pola, starszy payload i heartbeat starszy niż 11 minut nie potwierdzają gotowości usług. `blocked_codec_sandbox` pozostaje jawną blokadą transkrypcji.
 
@@ -77,11 +77,11 @@ macOS po Quit nie ma aktywnego Matrixsync; APNsbackground po Quit nie jest zaimp
 
 ## Testy
 
-`rtk python3 scripts/verify-personal.py --dart /pełna/ścieżka/dart` uruchamia 98 testów core i izolowane SQLCipher/storage/media/outbox/capabilities. Worker: `rtk dart test` w worker (nativeSQLCipher/vodozemac według README); source-only disposableSynapse na loopback do integracji. Gateway: `rtk python3 -W error::ResourceWarning -m unittest discover -s push-gateway/tests -v`. Nie wymaga rzeczywistegoOpenAI/Google/Beeper.
+`rtk python3 scripts/verify-personal.py --dart /pełna/ścieżka/dart` uruchamia 98 testów core i izolowane SQLCipher/storage/media/outbox/capabilities. Worker: `rtk dart test` w worker (nativeSQLCipher/vodozemac według README); source-only disposableSynapse na loopback do integracji. Gateway: `rtk python3 -W error::ResourceWarning -m unittest discover -s server/push-gateway/tests -v`. Nie wymaga rzeczywistegoOpenAI/Google/Beeper.
 
 Notion: `rtk python3 scripts/verify-notion-ui.py --flutter /pełna/ścieżka/flutter`; kółeczka: `rtk python3 scripts/verify-round-widgets.py --flutter /pełna/ścieżka/flutter` i `rtk python3 scripts/verify-round-player.py --flutter /pełna/ścieżka/flutter`. Harnessy kopiują i sprawdzają hashe produkcyjnych źródeł, używając fikcyjnych danych. Są dowodem testów komponentów, nie odbioru telefonu ani konta.
 
-Regresje kwalifikacji powiadomień oraz kontekstu harmonogramu korzystają z konfiguracji pakietów pure Dart workera: `rtk /pełna/ścieżka/dart --packages=worker/.dart_tool/package_config.json test/personal/integration/notification_eligibility_test.dart` oraz analogicznie `scheduled_composer_test.dart`. Najpierw rozwiąż zależności workera z jego lockfile. Testy nie pobierają historii ani nie wysyłają wiadomości.
+Regresje kwalifikacji powiadomień oraz kontekstu harmonogramu korzystają z konfiguracji pakietów pure Dart workera: `rtk /pełna/ścieżka/dart --packages=server/worker/.dart_tool/package_config.json test/personal/integration/notification_eligibility_test.dart` oraz analogicznie `scheduled_composer_test.dart`. Najpierw rozwiąż zależności workera z jego lockfile. Testy nie pobierają historii ani nie wysyłają wiadomości.
 
 Każda sieć/platforma osobno; czytelna historia nie dowodzi push/send/media/receipts.
 

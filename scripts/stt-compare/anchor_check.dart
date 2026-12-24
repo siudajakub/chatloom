@@ -3,7 +3,7 @@
 // Runs the worker's timestamp anchoring on saved speech-to-text answers of
 // compare.py: would the worker keep each provider's segment and word times?
 //
-//   dart --packages=worker/.dart_tool/package_config.json \
+//   dart --packages=server/worker/.dart_tool/package_config.json \
 //     scripts/stt-compare/anchor_check.dart RESULT.json...
 //
 // Prints one JSON line of counts per answer; never the transcript text.

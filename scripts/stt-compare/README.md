@@ -2,7 +2,7 @@
 
 `compare.py` sends the same recordings to several OpenRouter speech-to-text
 models and writes a Markdown report. Use it to choose a model for the
-transcription worker (`worker/lib/src/transcriber.dart`). It needs Python 3.10+
+transcription worker (`server/worker/lib/src/transcriber.dart`). It needs Python 3.10+
 (standard library only), `ffmpeg` and `ffprobe`. Dart is optional and is used
 for the worker anchoring check.
 
@@ -96,11 +96,11 @@ Between two models the WER measures disagreement, not accuracy.
 `transcriptTimingRecord` on every saved answer. The result shows whether the
 worker would keep each provider's segment and word times as they arrive. For
 example, words nested in `segments[].words`, or words without punctuation,
-are dropped. The check needs `dart pub get` in `worker/` to have been run
+are dropped. The check needs `dart pub get` in `server/worker/` to have been run
 once:
 
 ```sh
-dart --packages=worker/.dart_tool/package_config.json \
+dart --packages=server/worker/.dart_tool/package_config.json \
   scripts/stt-compare/anchor_check.dart RUN_DIR/*/*.json
 ```
 

@@ -276,7 +276,7 @@ packages:
   matrix:
     dependency: "direct main"
     description:
-      path: "../packages/matrix"
+      path: "../../packages/matrix"
       relative: true
     source: path
     version: "13.0.0"
@@ -331,7 +331,7 @@ packages:
   personal_core:
     dependency: "direct main"
     description:
-      path: "../packages/personal_core"
+      path: "../../packages/personal_core"
       relative: true
     source: path
     version: "0.1.0"

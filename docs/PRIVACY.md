@@ -27,4 +27,4 @@ device unless you share them.
 
 The maintainer's deployment of the push gateway and worker serves only the
 maintainer's account. If you build ChatLoom yourself, configure your own
-gateway (see [push-gateway/README.md](../push-gateway/README.md)).
+gateway (see [server/push-gateway/README.md](../server/push-gateway/README.md)).

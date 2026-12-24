@@ -13,9 +13,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:test/test.dart';
 import 'package:vodozemac/vodozemac.dart' as vod;
 
-import '../../lib/personal/media/immediate_media_outbox.dart';
-import '../../lib/personal/media/pending_media_store.dart';
-import '../../lib/personal/privacy_transport.dart';
+import '../../../lib/personal/media/immediate_media_outbox.dart';
+import '../../../lib/personal/media/pending_media_store.dart';
+import '../../../lib/personal/privacy_transport.dart';
 
 class _RecordedFakeApi extends FakeMatrixApi {
   final uploaded = <String, Uint8List>{};

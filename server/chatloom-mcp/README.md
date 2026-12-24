@@ -35,7 +35,7 @@ Read (never mark anything as read, never change state):
 | `get_attachment` | saves a message's file to a private folder; images are also returned inline |
 | `transcribe_voice` | speech to text for voice notes, round videos, audio and video (paid, daily budget, cached) |
 
-ChatLoom's own data, from the personal worker's local API (see `worker/README.md`;
+ChatLoom's own data, from the personal worker's local API (see `server/worker/README.md`;
 without it these tools answer `chatloom_unavailable`):
 
 | Tool | What it does |
@@ -128,7 +128,7 @@ On the agent's machine, create the two keys and SSH aliases
 the server:
 
 ```sh
-claude mcp add --scope user chatloom -- python3 -I /path/to/tools/chatloom-mcp/server.py
+claude mcp add --scope user chatloom -- python3 -I /path/to/server/chatloom-mcp/server.py
 ```
 
 Codex (`~/.codex/config.toml`):
@@ -136,7 +136,7 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.chatloom]
 command = "python3"
-args = ["-I", "/path/to/tools/chatloom-mcp/server.py"]
+args = ["-I", "/path/to/server/chatloom-mcp/server.py"]
 ```
 
 From another computer, run the server on the agent host over SSH:
@@ -162,7 +162,7 @@ the real `gateway.py` as transport, against an in-process fake of the Beeper
 Server API and the speech provider (`tests/mock_beeper.py`).
 
 ```sh
-python3 -W error::ResourceWarning -m unittest discover -s tools/chatloom-mcp/tests -v
+python3 -W error::ResourceWarning -m unittest discover -s server/chatloom-mcp/tests -v
 ```
 
 They cover the protocol and malformed envelopes, the read-only catalogue,

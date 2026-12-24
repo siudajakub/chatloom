@@ -16,19 +16,19 @@ def main():
     parser.parse_args()
     if os.geteuid() != 0 or not Path('/run/systemd/system').is_dir():
         raise SystemExit('Requires root in an isolated Linux/systemd fixture')
-    root = Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[3]
     for name in ('personal-worker', 'personal-push-gateway'):
         if Path('/run', name).exists():
             raise SystemExit('Fixture runtime path already exists; refusing')
     with tempfile.TemporaryDirectory(prefix='personal-credential-fixture-') as directory:
         fixture = Path(directory)
         fixture.chmod(0o755)
-        shutil.copyfile(root / 'push-gateway/gateway.py', fixture / 'gateway.py')
+        shutil.copyfile(root / 'server/push-gateway/gateway.py', fixture / 'gateway.py')
         (fixture / 'gateway.py').chmod(0o444)
         for service, relay in (('worker', False), ('gateway', False), ('gateway', True)):
             runtime = Path('/run/personal-worker' if service == 'worker' else '/run/personal-push-gateway')
-            preparer = (root / 'worker/deploy/prepare_credentials.py' if service == 'worker'
-                        else root / 'push-gateway/prepare_credentials.py')
+            preparer = (root / 'server/worker/deploy/prepare_credentials.py' if service == 'worker'
+                        else root / 'server/push-gateway/prepare_credentials.py')
             shutil.copyfile(preparer, fixture / 'prepare.py')
             (fixture / 'prepare.py').chmod(0o444)
             content = {'credentials.json': {'databaseCipher': 'a' * 64}}

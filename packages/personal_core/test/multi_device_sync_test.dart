@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Multi-device scenarios of synced metadata ("Move down" in particular):
 // two or three replicas share one journal and a worker with the revision
-// semantics of `worker/lib/src/engine.dart` (`_metadata`). Fictional ids.
+// semantics of `server/worker/lib/src/engine.dart` (`_metadata`). Fictional ids.
 import 'dart:convert';
 
 import 'package:personal_core/personal_core.dart';
@@ -30,7 +30,7 @@ class _Entry {
 
 /// The private journal room plus the worker. Commands are processed in
 /// journal order while the worker runs; untrusted devices are ignored
-/// without an answer (as `worker/lib/src/journal.dart` does).
+/// without an answer (as `server/worker/lib/src/journal.dart` does).
 class _Journal {
   final entries = <_Entry>[];
   final _txids = <String>{};

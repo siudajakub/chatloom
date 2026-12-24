@@ -13,8 +13,8 @@ on:
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - 'packages/**'
-      - 'worker/**'
-      - 'push-gateway/**'
+      - 'server/worker/**'
+      - 'server/push-gateway/**'
       - 'test/**'
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
           TZ: Europe/Warsaw
         run: dart test test/message_dates_test.dart
       - name: Actual SDK startup and credential policy regressions
-        working-directory: worker
+        working-directory: server/worker
         run: |
           dart pub get --enforce-lockfile
           dart test test/config_test.dart test/sdk_startup_preservation_test.dart
@@ -57,8 +57,8 @@ jobs:
         run: node --test scripts/browser_acceptance/test_transport_guard.mjs
       - name: UI driver guard freshness and process generation regressions
         run: python3 -W error -m unittest discover -s scripts/browser_acceptance -p test_ui_driver.py -v
-      - run: python3 -m pip install -r push-gateway/requirements.txt
-      - run: python3 -W error::ResourceWarning -m unittest discover -s push-gateway/tests -v
+      - run: python3 -m pip install -r server/push-gateway/requirements.txt
+      - run: python3 -W error::ResourceWarning -m unittest discover -s server/push-gateway/tests -v
 
   worker:
     runs-on: ubuntu-24.04
@@ -70,9 +70,9 @@ jobs:
           sdk: 3.13.3
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg libsqlite3-dev
       - run: dart pub get --enforce-lockfile
-        working-directory: worker
+        working-directory: server/worker
       - run: dart analyze lib bin test
-        working-directory: worker
+        working-directory: server/worker
       # No network, account or provider: every test brings its own fakes.
       # Left out: round_playback_session needs Flutter, round_crypto_transport
       # the built native library.
@@ -80,7 +80,7 @@ jobs:
           dart test --concurrency=2
           $(ls test/*_test.dart
           | grep -vE 'round_(playback_session|crypto_transport)_test')
-        working-directory: worker
+        working-directory: server/worker
         if: always()
 
   matrix_sdk:

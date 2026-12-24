@@ -7,7 +7,7 @@
 /// Pure Dart, no Matrix SDK dependency. Adapters convert loaded room state
 /// into [BridgeRoomSnapshot]s; the app adapter is
 /// `lib/personal/own_sender.dart` (`OwnSenderResolver.of(client)`), the
-/// worker builds snapshots in `worker/lib/src/matrix_transport.dart`.
+/// worker builds snapshots in `server/worker/lib/src/matrix_transport.dart`.
 ///
 /// Stable API:
 /// * [BridgeInfoSnapshot.fromContent] parses one `m.bridge` /

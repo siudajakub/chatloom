@@ -17,8 +17,8 @@ first; this guide only adds the ChatLoom parts.
 | Beeper account | Beeper | Yes. Your Matrix account stays on beeper.com. |
 | Bridges | Your server, through `bbctl` | Yes, one process per network. |
 | ChatLoom app | Android or macOS | Yes. |
-| Companion worker (`worker/`) | Your server | Optional: sync, transcription, reminders, scheduled messages. |
-| Push gateway (`push-gateway/`) | Your server, behind HTTPS | Optional: Android notifications. |
+| Companion worker (`server/worker/`) | Your server | Optional: sync, transcription, reminders, scheduled messages. |
+| Push gateway (`server/push-gateway/`) | Your server, behind HTTPS | Optional: Android notifications. |
 
 This is not a fully self-hosted Matrix stack. `bbctl` only connects bridges to
 the beeper.com server. Messages are re-encrypted on your server, but your
@@ -210,10 +210,10 @@ they're part of your account.
 
 - **Companion worker** — a separate, silent Matrix device for sync, voice
   transcription, reminders and scheduled messages. It never replies to anyone on
-  its own. Setup: [worker/README.md](../worker/README.md).
+  its own. Setup: [server/worker/README.md](../server/worker/README.md).
 - **Push gateway** — delivers Android notifications through your own Firebase
   project. It needs a public HTTPS address (only the push and registration
-  paths). Setup: [push-gateway/README.md](../push-gateway/README.md); build the
+  paths). Setup: [server/push-gateway/README.md](../server/push-gateway/README.md); build the
   app with `--dart-define=CHATLOOM_PUSH_GATEWAY=https://your-gateway`.
 
 Without them, ChatLoom still works as a chat client; the features above show

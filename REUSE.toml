@@ -68,8 +68,8 @@ SPDX-License-Identifier = "Apache-2.0"
 path = [
     "assets/notion/pinned/**",
     "docs/**",
-    "worker/**",
-    "push-gateway/**",
+    "server/worker/**",
+    "server/push-gateway/**",
     "packages/personal_core/**",
     "test/**/goldens/**",
     "NOTICE.md"

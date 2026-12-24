@@ -4,7 +4,7 @@ Runs the real server.py over stdio and the real gateway.py as its transport,
 against an in-process fake Beeper Server (tests/mock_beeper.py). No account,
 network access, SSH or provider key is needed.
 
-    python3 -m unittest discover -s tools/chatloom-mcp/tests -v
+    python3 -m unittest discover -s server/chatloom-mcp/tests -v
 """
 from __future__ import annotations
 

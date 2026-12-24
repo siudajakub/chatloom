@@ -141,8 +141,8 @@ ChatLoom is built from source for now; there are no store releases.
 | Build and sign the Android app | [android/README.personal.md](android/README.personal.md) |
 | Build the macOS app (Apple silicon) | [macos/README.personal.md](macos/README.personal.md) · [docs/macos-client.md](docs/macos-client.md) |
 | Run the bridges on your own server | [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) |
-| Run the companion worker (sync, transcription, reminders, send later) | [worker/README.md](worker/README.md) |
-| Get Android notifications through your own push gateway | [push-gateway/README.md](push-gateway/README.md) |
+| Run the companion worker (sync, transcription, reminders, send later) | [server/worker/README.md](server/worker/README.md) |
+| Get Android notifications through your own push gateway | [server/push-gateway/README.md](server/push-gateway/README.md) |
 | Read the maintainer notes (Polish) | [README.personal.md](docs/README.personal.md) |
 
 Security and privacy: [SECURITY.md](.github/SECURITY.md) · [PRIVACY.md](docs/PRIVACY.md) ·

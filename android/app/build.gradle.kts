@@ -38,7 +38,7 @@ if (perfBenchmark) {
                 throw GradleException(
                     "$reason: a release APK without Firebase cannot receive push " +
                         "notifications. Restore the private Firebase config (see " +
-                        "push-gateway/README.md) or pass -Pchatloom.allowNoFirebase=true.",
+                        "server/push-gateway/README.md) or pass -Pchatloom.allowNoFirebase=true.",
                 )
             }
         }

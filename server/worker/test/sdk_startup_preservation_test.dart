@@ -2,7 +2,7 @@
 // ignore_for_file: avoid_relative_lib_imports
 import 'dart:async';
 
-import '../../lib/personal/storage/storage_failure.dart';
+import '../../../lib/personal/storage/storage_failure.dart';
 import 'package:test/test.dart';
 import 'package:matrix/matrix.dart';
 

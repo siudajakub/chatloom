@@ -45,15 +45,15 @@ SOURCE_FILES = (
     "android/gradle/wrapper/gradle-wrapper.jar", "android/app/build.gradle.kts",
     "android/app/proguard-rules.pro", "packages/matrix/pubspec.yaml",
     "packages/matrix/pubspec.lock", "packages/personal_core/pubspec.yaml",
-    "packages/personal_core/pubspec.lock", "worker/pubspec.yaml", "worker/pubspec.lock",
-    "push-gateway/gateway.py", "push-gateway/setup.py",
-    "push-gateway/prepare_credentials.py", "push-gateway/requirements.txt",
+    "packages/personal_core/pubspec.lock", "server/worker/pubspec.yaml", "server/worker/pubspec.lock",
+    "server/push-gateway/gateway.py", "server/push-gateway/setup.py",
+    "server/push-gateway/prepare_credentials.py", "server/push-gateway/requirements.txt",
 )
 SOURCE_TREES = (
     "lib", "assets", "android/app/src", "packages/matrix/lib",
     "packages/matrix/hook", "packages/personal_core/lib", "scripts", "test",
-    "worker/lib", "worker/bin", "worker/test", "worker/scripts", "worker/deploy",
-    "push-gateway/tests", ".github/workflows",
+    "server/worker/lib", "server/worker/bin", "server/worker/test", "server/worker/scripts", "server/worker/deploy",
+    "server/push-gateway/tests", ".github/workflows",
 )
 EXCLUDED_NAMES = {
     "google-services.json", "key.properties", "local.properties", "keys.json",

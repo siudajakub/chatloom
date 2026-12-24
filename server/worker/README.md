@@ -4,7 +4,7 @@ This is a separate, silent Matrix device. Android/macOS keep their own Matrix tr
 
 ## Build and synthetic verification
 
-Use Dart 3.13.3 and Rust 1.99.0 (isolated toolchains work), a C compiler, and ffmpeg (optional ffprobe). From `worker/`, run `bash scripts/build-native.sh`, `dart test`, then `bash scripts/native-spike.sh`. The build uses `dart build cli`, since `dart compile exe` does not bundle SQLCipher native assets.
+Use Dart 3.13.3 and Rust 1.99.0 (isolated toolchains work), a C compiler, and ffmpeg (optional ffprobe). From `server/worker/`, run `bash scripts/build-native.sh`, `dart test`, then `bash scripts/native-spike.sh`. The build uses `dart build cli`, since `dart compile exe` does not bundle SQLCipher native assets.
 
 Matrix SDK is the adjacent `packages/matrix` vendor, upstream commit `355bf1d2d471ef2ab578d83a14a684cea7c07a1c` with the parent application's central diagnostic sanitizer. Vodozemac Dart 0.8.0 uses Rust bindings tag 0.8.0, peeled commit `1902d5ded6a3d8c2fc120168f0e08d60d71f58b5`, locked Cargo dependencies. The bundle contains SQLCipher and the Vodozemac native library. No account is needed for the native spike.
 
@@ -51,7 +51,7 @@ The OpenRouter key is a second systemd credential, `LoadCredential=openrouter_ap
 
 The preparer accepts regular single-link source files owned by root or the service UID, mode 0400/0440/0600 (0440 requires a service group); it refuses writable/shared directories, symlinks, unexpected owners/modes and inputs over 65536 bytes. Directory descriptors pin input/output directories; bounded reads and atomic exclusive 0600 replacements prevent partial outputs and following destination links. Every input is validated before writing any output. Failure stops `ExecStartPre` with a fixed message containing no paths or secret values. The worker's strict application validator stays unchanged.
 
-Run both preparers' synthetic regressions from the client checkout: `rtk python3 -W error::ResourceWarning -m unittest discover -s push-gateway/tests -p test_prepare_credentials.py -v`. This covers 0440→0600, owner/group/mode, links/FIFO/oversize, missing inputs, repeated start, plus gateway initialization with/without the reminder relay. Linux/systemd acceptance and its exact command are not part of this repository. No preparer test proves enrollment or pairing.
+Run both preparers' synthetic regressions from the client checkout: `rtk python3 -W error::ResourceWarning -m unittest discover -s server/push-gateway/tests -p test_prepare_credentials.py -v`. This covers 0440→0600, owner/group/mode, links/FIFO/oversize, missing inputs, repeated start, plus gateway initialization with/without the reminder relay. Linux/systemd acceptance and its exact command are not part of this repository. No preparer test proves enrollment or pairing.
 
 ## Wire contract
 
@@ -341,7 +341,7 @@ fails after 15 minutes. These operations do not erase encrypted Matrix journal
 history or recall data already downloaded by another authorised device.
 
 Synthetic coverage is in `packages/personal_core/test/conversation_summary_test.dart`
-and `worker/test/conversation_summary_test.dart`. Provider calls use mock HTTP
+and `server/worker/test/conversation_summary_test.dart`. Provider calls use mock HTTP
 responses only. Model availability, ZDR routing, real-account history decryption
 and paid output quality still need a separately authorised live check; a local
 test or build does not establish those gates.
@@ -549,7 +549,7 @@ conversation; the worker has no dictation conversation-send path.
   private worker results. No plaintext file or transcript enters logs.
 
 Offline checks: `dart test test/dictation_test.dart test/dictation_source_test.dart`
-from `worker/`, plus core `test/dictation_replica_test.dart` and the app’s
+from `server/worker/`, plus core `test/dictation_replica_test.dart` and the app’s
 readiness/automatic-transcription/composer dialog suites. They do not prove
 live Scribe billing, homeserver E2EE, real microphone behavior or phone delivery.
 Deploy the worker and release the app separately after authorization; a source

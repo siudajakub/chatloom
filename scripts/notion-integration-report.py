@@ -60,7 +60,7 @@ def read(root, name):
  assert not path.is_symlink()
  return path.read_bytes() if path.is_file() else None
 
-protected_prefixes = ('packages/matrix/', 'packages/personal_core/', 'lib/personal/storage/', 'lib/personal/media/', 'lib/personal/round_video/', 'android/', 'worker/', 'push-gateway/')
+protected_prefixes = ('packages/matrix/', 'packages/personal_core/', 'lib/personal/storage/', 'lib/personal/media/', 'lib/personal/round_video/', 'android/', 'server/worker/', 'server/push-gateway/')
 protected_files = {
  'lib/main.dart', 'lib/personal/personal_client.dart', 'lib/personal/privacy.dart',
  'lib/personal/privacy_transport.dart', 'lib/personal/capabilities.dart', 'lib/personal/immediate_outbox.dart',

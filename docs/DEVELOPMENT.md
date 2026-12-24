@@ -30,7 +30,7 @@ heavy jobs in a lock, for example `flock -w 5400 /tmp/chatloom-heavy.lock nice -
 
 | Setting | How to provide it |
 |---|---|
-| Push gateway | `--dart-define=CHATLOOM_PUSH_GATEWAY=https://push.example.org` (origin of your `push-gateway/` deployment). No default: without it the build has no automatic push setup. |
+| Push gateway | `--dart-define=CHATLOOM_PUSH_GATEWAY=https://push.example.org` (origin of your `server/push-gateway/` deployment). No default: without it the build has no automatic push setup. |
 | Firebase (Android FCM) | Your own ignored `android/app/google-services.json`. A release build without it stops unless `-Pchatloom.allowNoFirebase=true` is given. |
 | Release signing | Your own ignored `android/key.properties` pointing at a keystore outside the repository (for example under `~/.local/share/personal-chat/signing/`). Back the key up privately; a lost key blocks upgrades. |
 | Web crypto | `scripts/prepare-web.sh` builds the vodozemac web assets. |
@@ -47,8 +47,8 @@ flutter build apk --release --target-platform android-arm64 \
 
 ## Services
 
-- `push-gateway/` — FCM push gateway with OpenID-verified registration; see its README.
-- `worker/` — optional sync, reminders and transcription worker; see its README.
+- `server/push-gateway/` — FCM push gateway with OpenID-verified registration; see its README.
+- `server/worker/` — optional sync, reminders and transcription worker; see its README.
   Deploy both only to infrastructure you control, with credentials kept in
   systemd credentials or private files, never in Git.
 

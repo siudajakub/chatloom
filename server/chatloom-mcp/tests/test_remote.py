@@ -1,7 +1,7 @@
 """Remote MCP: OAuth, passkeys, approvals, grant limits and the HTTP transport, end to end.
 
 Synthetic data only; Beeper and the worker are fakes. Run:
-``python3 -m unittest discover -s tools/chatloom-mcp/tests -p 'test_remote.py'``
+``python3 -m unittest discover -s server/chatloom-mcp/tests -p 'test_remote.py'``
 """
 import base64
 import getpass

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def load(name, path):
@@ -22,9 +22,9 @@ def load(name, path):
     return module
 
 
-worker = load('worker_credential_preparer', ROOT / 'worker/deploy/prepare_credentials.py')
-gateway = load('gateway_credential_preparer', ROOT / 'push-gateway/prepare_credentials.py')
-app = load('gateway_credential_app', ROOT / 'push-gateway/gateway.py')
+worker = load('worker_credential_preparer', ROOT / 'server/worker/deploy/prepare_credentials.py')
+gateway = load('gateway_credential_preparer', ROOT / 'server/push-gateway/prepare_credentials.py')
+app = load('gateway_credential_app', ROOT / 'server/push-gateway/gateway.py')
 
 
 class WorkerCredentialsTests(unittest.TestCase):
@@ -278,10 +278,10 @@ class GatewayCredentialsTests(WorkerCredentialsTests):
             app.Gateway(app.Config.load(self.runtime / 'gateway-config.json'), object())
 
     def test_templates_use_runtime_copy_paths(self):
-        config = json.loads((ROOT / 'push-gateway/config.example.json').read_text())
+        config = json.loads((ROOT / 'server/push-gateway/config.example.json').read_text())
         self.assertEqual(config['service_account_file'], '/run/personal-push-gateway/fcm-service-account.json')
-        config = json.loads((ROOT / 'worker/config.example.json').read_text())
+        config = json.loads((ROOT / 'server/worker/config.example.json').read_text())
         self.assertEqual(config['credentialsPath'], '/run/personal-worker/credentials.json')
-        unit = (ROOT / 'worker/deploy/personal-worker.service').read_text()
+        unit = (ROOT / 'server/worker/deploy/personal-worker.service').read_text()
         self.assertIn('ExecStartPre=/usr/bin/python3 /opt/personal-worker/prepare_credentials.py', unit)
         self.assertIn('RuntimeDirectoryMode=0700', unit)

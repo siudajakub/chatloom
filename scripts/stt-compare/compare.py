@@ -81,7 +81,7 @@ CLIENT_ROOT = SCRIPT.parents[2]
 PROJECT_ROOT = Path(os.environ.get('PERSONAL_CHAT_ROOT') or SCRIPT.parents[3])
 DEFAULT_SAMPLES = PROJECT_ROOT / 'artifacts' / 'stt-samples'
 DEFAULT_OUT = PROJECT_ROOT / 'artifacts' / 'stt-results'
-WORKER_ROOT = CLIENT_ROOT / 'worker'
+WORKER_ROOT = CLIENT_ROOT / 'server/worker'
 ANCHOR_CHECK = SCRIPT.parent / 'anchor_check.dart'
 
 
@@ -930,12 +930,12 @@ def render_report(meta: dict, analysis: dict, anchors: dict | None) -> str:
                 f'{fmt(last, "{:.1f}")} / {s["duration"]:.1f} | {md_cell("; ".join(s["notes"])) if s["notes"] else ""} |')
     lines += ['', '## Worker timestamp anchoring', '']
     if anchors is None:
-        lines.append('NOT RUN (Dart or `worker/.dart_tool/package_config.json` missing, or no answers). '
+        lines.append('NOT RUN (Dart or `server/worker/.dart_tool/package_config.json` missing, or no answers). '
                      'Re-run with `--report DIR --dart <dart>` after `dart pub get` in the worker.')
     elif 'error' in anchors:
         lines.append('anchor_check.dart failed: `' + md_cell(anchors['error'][-300:]) + '`')
     else:
-        lines += ['`chunkTimestamps` + `transcriptTimingRecord` from `worker/lib/src/transcript_timestamps.dart` '
+        lines += ['`chunkTimestamps` + `transcriptTimingRecord` from `server/worker/lib/src/transcript_timestamps.dart` '
                   'on each saved answer: would the worker keep these timestamps?', '',
                   '| Model | Sample | Raw segs | Raw words | Anchored segs | Anchored words | Timing record | Note |',
                   '|---|---|---|---|---|---|---|---|']

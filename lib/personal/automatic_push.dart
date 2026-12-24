@@ -10,7 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:matrix/matrix.dart';
 
-/// Origin of the ChatLoom push gateway (`push-gateway/`), fixed at build
+/// Origin of the ChatLoom push gateway (`server/push-gateway/`), fixed at build
 /// time with `--dart-define=CHATLOOM_PUSH_GATEWAY=https://push.example.org`.
 /// There is no default: a build without it has no automatic push setup, and
 /// a gateway can still be entered by hand under Settings › Developer.

@@ -10,7 +10,7 @@ import 'package:matrix/matrix.dart';
 // stops transcription and reminders until it is enrolled again on the
 // server, so the devices page names it and never removes it in bulk.
 
-/// The worker's default session name (`worker/bin/worker.dart`), or a name
+/// The worker's default session name (`server/worker/bin/worker.dart`), or a name
 /// with "worker" in it after a rename. A false match only keeps a device out
 /// of the bulk sign-out; it can still be signed out on its own.
 bool isWorkerDeviceName(String? name) =>

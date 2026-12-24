@@ -2,7 +2,7 @@
 // Multi-device scenarios (wave 17): two app installs of one account share a
 // fake homeserver (rooms, unread counts, read markers) and a fake private
 // journal with a worker that has the revision semantics of
-// `worker/lib/src/engine.dart`. Each install runs the real replica, inbox
+// `server/worker/lib/src/engine.dart`. Each install runs the real replica, inbox
 // projection and read-marker code. Offline fixtures, fictional ids only.
 import 'dart:convert';
 
@@ -174,7 +174,7 @@ class _Entry {
 }
 
 /// Commands run in journal order while the worker runs; a device it does
-/// not trust is ignored without an answer (`worker/lib/src/journal.dart`).
+/// not trust is ignored without an answer (`server/worker/lib/src/journal.dart`).
 class _Journal {
   final entries = <_Entry>[];
   final trusted = <String>{};

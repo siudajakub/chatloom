@@ -134,7 +134,7 @@ never automatically billed again.
 The client requires a fresh authenticated worker heartbeat advertising
 `summary: ready` and `summaryVersion: 1`. Questions also require
 `summaryQuestions: 1`. The app checks these capabilities before collecting
-or uploading history. See [worker configuration](../worker/README.md).
+or uploading history. See [worker configuration](../server/worker/README.md).
 
 Offline unit and widget tests cover history ranges, cancellation, journal
 transport, prompt/request construction, privacy gates, provider failures and

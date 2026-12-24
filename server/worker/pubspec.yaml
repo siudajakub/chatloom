@@ -6,9 +6,9 @@ environment:
   sdk: '>=3.11.1 <4.0.0'
 dependencies:
   personal_core:
-    path: ../packages/personal_core
+    path: ../../packages/personal_core
   matrix:
-    path: ../packages/matrix
+    path: ../../packages/matrix
   vodozemac: 0.8.0
   sqlite3: ^3.0.0
   sqflite_common_ffi: ^2.4.2

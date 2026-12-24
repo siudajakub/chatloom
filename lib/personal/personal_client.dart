@@ -2688,7 +2688,7 @@ class PersonalClient extends ChangeNotifier {
   bool _startingResync = false;
 
   /// Most rows the worker republishes for one request (`maxResyncRows` in
-  /// `worker/lib/src/engine.dart`). A worker before wave 17 does not say
+  /// `server/worker/lib/src/engine.dart`). A worker before wave 17 does not say
   /// that it cut an answer: one this long counts as cut.
   static const maxResyncRows = 2000;
 

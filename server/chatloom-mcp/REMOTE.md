@@ -49,7 +49,7 @@ them once. Clients that support URL elicitation open the page by themselves.
 On the Beeper host, with Python 3.10+, `python3-cryptography` and nginx:
 
 ```sh
-sudo tools/chatloom-mcp/deploy/install.sh install OWNER https://mcp.example.com
+sudo server/chatloom-mcp/deploy/install.sh install OWNER https://mcp.example.com
 ```
 
 `OWNER` is the account that runs Beeper Server. This creates the user
@@ -71,7 +71,7 @@ worker or nginx, so nothing is public yet.
    you add or remove a passkey:
 
    ```sh
-   sudo tools/chatloom-mcp/deploy/install.sh trust
+   sudo server/chatloom-mcp/deploy/install.sh trust
    ```
 
 5. Open `https://mcp.example.com/` and press **Connect an agent**. Connecting is
@@ -80,7 +80,7 @@ worker or nginx, so nothing is public yet.
 
 The ChatLoom tools (`chatloom_inbox`, `list_people`, transcripts, summaries,
 reminders) also need the worker's local API (`localApiSocket`, see "Local API" in
-`worker/README.md`), which is released with the worker and not by this script. Without
+`server/worker/README.md`), which is released with the worker and not by this script. Without
 it they answer `chatloom_unavailable` and everything else works.
 
 ## Operate
@@ -135,8 +135,8 @@ window makes that hard, not impossible.
 ## Tests
 
 ```sh
-python3 tools/chatloom-mcp/tests/run.py            # everything, in parallel
-CHROMIUM=/path/to/chrome python3 tools/chatloom-mcp/tests/e2e_browser.py   # needs mcp, playwright
+python3 server/chatloom-mcp/tests/run.py            # everything, in parallel
+CHROMIUM=/path/to/chrome python3 server/chatloom-mcp/tests/e2e_browser.py   # needs mcp, playwright
 ```
 
 All data is synthetic; nothing contacts Beeper or a real account.

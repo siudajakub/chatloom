@@ -123,7 +123,7 @@ New kinds need a line in this table.
   30 days, 500 MB total at most (oldest days first).
 - `<state_directory>/diagnostics/devices.json`: install → platform, app
   version, first and last seen.
-- `push-gateway/diagnostics_report.py --since 24h [--install …] [--kind …]`
+- `server/push-gateway/diagnostics_report.py --since 24h [--install …] [--kind …]`
   prints a merged timeline per device plus summaries: push→sync p50/p90/max,
   sync phases p50/p90/max, stalls and failures, and op lifecycle per namespace
   (staged → acked, unconfirmed, rejected).

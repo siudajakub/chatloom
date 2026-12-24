@@ -80,8 +80,8 @@ need services you host yourself:
 |---|---|
 | Round videos, GIF search | [ChatLoom Telegram bridge](https://github.com/siudajakub/chatloom-telegram-bridge) |
 | Instagram media in chat | [ChatLoom Instagram bridge](https://github.com/siudajakub/chatloom-instagram-bridge) |
-| Sync of drafts, bookmarks and labels; transcription; reminders; send later | Companion worker ([`worker/`](../worker/)) |
-| Android notifications | Push gateway ([`push-gateway/`](../push-gateway/)) |
+| Sync of drafts, bookmarks and labels; transcription; reminders; send later | Companion worker ([`server/worker/`](../server/worker/)) |
+| Android notifications | Push gateway ([`server/push-gateway/`](../server/push-gateway/)) |
 
 Without them ChatLoom still works as a full chat client. The features that are
 missing show as unavailable.
@@ -137,8 +137,8 @@ flowchart LR
 | Part | How it runs | Guide |
 |---|---|---|
 | Bridges | Beeper's [Bridge Manager (`bbctl`)](https://github.com/beeper/bridge-manager) runs one process per network, kept alive by a systemd template | [Self-hosting ChatLoom](SELF-HOSTING.md) |
-| Companion worker (optional) | A native Dart bundle: `enroll` → `check` → `run`, with a systemd unit | [worker/README.md](../worker/README.md) |
-| Push gateway (optional, Android) | A small Python service on loopback, behind your HTTPS reverse proxy, with your own Firebase project | [push-gateway/README.md](../push-gateway/README.md) |
+| Companion worker (optional) | A native Dart bundle: `enroll` → `check` → `run`, with a systemd unit | [server/worker/README.md](../server/worker/README.md) |
+| Push gateway (optional, Android) | A small Python service on loopback, behind your HTTPS reverse proxy, with your own Firebase project | [server/push-gateway/README.md](../server/push-gateway/README.md) |
 
 There are no Docker images or compose files yet. Every part runs as a native
 process under systemd. **[SELF-HOSTING.md](SELF-HOSTING.md)** covers the whole

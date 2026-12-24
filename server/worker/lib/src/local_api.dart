@@ -43,7 +43,7 @@ class LocalApi {
   ];
   // There is deliberately no `set_archived`: the apps store the newest event
   // id of every source chat with an archive, as their own SDK sees it, and
-  // the worker has no such data (see worker/README.md).
+  // the worker has no such data (see server/worker/README.md).
   static const _writes = [
     'set_placement',
     'move_down',
