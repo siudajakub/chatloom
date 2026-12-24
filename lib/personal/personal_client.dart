@@ -2075,8 +2075,9 @@ class PersonalClient extends ChangeNotifier {
     return true;
   }
 
-  /// Panels re-read [autoTranscriptPending] only on notification: one timer
-  /// for the earliest window end keeps an expired spinner from sticking.
+  /// Panels re-read [autoTranscriptPending] and [transcriptBriefPending] only
+  /// on notification: one timer for the earliest window end keeps an expired
+  /// spinner from sticking.
   void _armAutoPendingExpiry(DateTime at) {
     final armed = _autoPendingExpiresAt;
     if (_disposed || (armed != null && !at.isBefore(armed))) return;
@@ -2173,6 +2174,43 @@ class PersonalClient extends ChangeNotifier {
     await _validate();
     _checkActive();
     return journal!;
+  }
+
+  /// True when the worker writes briefs of longer transcripts on request.
+  bool get transcriptBriefsAvailable =>
+      (workerReadiness?.transcriptBriefs ?? 0) >= 1;
+
+  /// How long a requested brief counts as on its way; the worker normally
+  /// answers within seconds.
+  static const transcriptBriefPendingWindow = Duration(minutes: 2);
+
+  /// Whether this device waits for the brief of transcript [id]. Listeners
+  /// are told when the window ends without an answer.
+  bool transcriptBriefPending(String id) {
+    for (final op in pending.values) {
+      if (op.kind != 'transcript.brief' || op.entityId != id) continue;
+      final ends = op.createdAt.add(transcriptBriefPendingWindow);
+      if (!DateTime.now().isBefore(ends)) continue;
+      _armAutoPendingExpiry(ends);
+      return true;
+    }
+    return false;
+  }
+
+  /// Asks the worker for the brief of the finished transcript of [e] (one
+  /// paid request). The worker uses the text it already has.
+  Future<void> summarizeTranscript(Event e) async {
+    final id = transcriptId(e);
+    if (e.redacted ||
+        roomMayDisappear(e.room) ||
+        !transcriptBriefsAvailable ||
+        transcripts[id]?.state != JobState.done) {
+      throw StateError('Transcript is unavailable');
+    }
+    await _ensureLocal();
+    _installSync();
+    await _replica!.stageCommand('transcript.brief', id, {'id': id});
+    _dispatch();
   }
 
   Future<void> transcribe(Event e, {String? language}) =>

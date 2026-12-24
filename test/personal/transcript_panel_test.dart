@@ -33,6 +33,9 @@ class _FakePersonal extends PersonalClient {
   bool fakeReady = true;
   Object? transcribeError;
   Completer<void>? transcribeGate;
+  bool briefsAvailable = true;
+  final briefRequests = <String>[];
+  final pendingBriefs = <String>{};
   int loads = 0;
   int localLoads = 0;
 
@@ -69,6 +72,17 @@ class _FakePersonal extends PersonalClient {
     return TranscriptCancellation.waitingAcknowledgement;
   }
 
+  @override
+  bool get transcriptBriefsAvailable => briefsAvailable;
+  @override
+  bool transcriptBriefPending(String id) => pendingBriefs.contains(id);
+  @override
+  Future<void> summarizeTranscript(Event e) async {
+    briefRequests.add(e.eventId);
+    pendingBriefs.add(transcriptId(e));
+    notifyListeners();
+  }
+
   void poke() => notifyListeners();
 
   void setJob(
@@ -79,6 +93,9 @@ class _FakePersonal extends PersonalClient {
     String? errorCode,
     double? cost,
     TranscriptionOrigin origin = TranscriptionOrigin.manual,
+    String? gist,
+    Object? brief,
+    double? durationSeconds,
   }) {
     final id = transcriptId(e);
     jobs[id] = TranscriptionJob(
@@ -96,6 +113,9 @@ class _FakePersonal extends PersonalClient {
       errorCode: errorCode,
       estimatedCostUsd: cost,
       origin: origin,
+      gist: gist,
+      brief: brief,
+      durationSeconds: durationSeconds,
     );
     notifyListeners();
   }
@@ -152,6 +172,7 @@ void main() {
     List<Event>? events,
     double? width,
     double textScale = 1,
+    ValueChanged<Duration>? onPlayFrom,
   }) => tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -167,6 +188,7 @@ void main() {
                     TranscriptPanel(
                       event: event,
                       foregroundColor: foreground,
+                      onPlayFrom: onPlayFrom,
                       personalClient: personal,
                     ),
                 ],
@@ -902,6 +924,245 @@ void main() {
       }
     }
     expect(tester.takeException(), isNull);
+  });
+
+  group('brief', () {
+    const text =
+        'Hi, it is about the garage. The delivery moved, so nobody needs to '
+        'wait there today. They will come on Tuesday around ten, the driver '
+        'was quite sure about it. We are staying with the grey tiles, that is '
+        'settled. Please send the gate code to the driver.';
+    const lead = 'Garage delivery moved.';
+    BriefPoint point(BriefPointKind kind, String label, String quote) {
+      final start = text.indexOf(quote);
+      return BriefPoint(
+        kind: kind,
+        text: label,
+        start: start,
+        end: start + quote.length,
+        when: kind == BriefPointKind.date ? 'Tuesday around ten' : null,
+      );
+    }
+
+    final record = TranscriptBrief.of(text, [
+      point(BriefPointKind.ask, 'Send the gate code', 'send the gate code'),
+      point(BriefPointKind.date, 'Delivery on Tuesday', 'come on Tuesday'),
+      point(BriefPointKind.decision, 'Grey tiles', 'the grey tiles'),
+      point(BriefPointKind.info, 'No need to wait', 'nobody needs to wait'),
+    ])!.encode();
+    final toggle = find.byKey(const ValueKey('transcript-expand'));
+
+    void done(Event event, {Object? brief, String body = text}) =>
+        personal.setJob(
+          event,
+          JobState.done,
+          language: 'en',
+          text: body,
+          gist: lead,
+          brief: brief,
+          durationSeconds: 40,
+        );
+
+    testWidgets('shows the points; one tap opens the whole text', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      done(voice, brief: record);
+      await pump(tester, width: 320);
+      expect(find.text(lead), findsOneWidget);
+      expect(find.text('Send the gate code'), findsOneWidget);
+      expect(find.text('No need to wait'), findsOneWidget);
+      expect(find.byIcon(Icons.help_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.schedule_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      expect(find.bySemanticsLabel('Asks: Send the gate code'), findsOneWidget);
+      expect(find.text('Summary · EN'), findsOneWidget);
+      expect(find.text(text), findsNothing);
+      expect(find.text('Full transcript'), findsOneWidget);
+      expect(tester.getSize(toggle).height, greaterThanOrEqualTo(48));
+      await tester.tap(toggle);
+      await settle(tester);
+      expect(find.text(text), findsOneWidget);
+      expect(find.text(lead), findsOneWidget);
+      expect(find.text('Transcript · EN'), findsOneWidget);
+      await tester.tap(toggle);
+      await settle(tester);
+      expect(find.text(text), findsNothing);
+      semantics.dispose();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('without a fitting brief the transcript shows as before', (
+      tester,
+    ) async {
+      for (final brief in [
+        null,
+        'broken',
+        {...record, 'length': text.length + 9},
+      ]) {
+        done(voice, brief: brief);
+        await pump(tester, width: 320);
+        await settle(tester);
+        expect(find.byKey(const ValueKey('transcript-brief')), findsNothing);
+        expect(find.byKey(const ValueKey('transcript-text')), findsOneWidget);
+        expect(find.text('Transcript · EN'), findsOneWidget);
+        expect(find.text(lead), findsNothing);
+      }
+    });
+
+    testWidgets('a point plays its moment, a little early', (tester) async {
+      final played = <Duration>[];
+      done(voice, brief: record);
+      await pump(tester, width: 320, onPlayFrom: played.add);
+      await tester.tap(find.text('No need to wait'));
+      await settle(tester);
+      await tester.tap(find.text('Send the gate code'));
+      await settle(tester);
+      expect(played, hasLength(2));
+      expect(played.first, lessThan(played.last));
+      expect(played.last, greaterThan(const Duration(seconds: 25)));
+      expect(played.last, lessThan(const Duration(seconds: 40)));
+    });
+
+    testWidgets('a point without a place is shown but does not play', (
+      tester,
+    ) async {
+      final played = <Duration>[];
+      done(
+        voice,
+        brief: TranscriptBrief.of(text, const [
+          BriefPoint(kind: BriefPointKind.ask, text: 'Said twice'),
+        ])!.encode(),
+      );
+      await pump(tester, width: 320, onPlayFrom: played.add);
+      await tester.tap(find.text('Said twice'), warnIfMissed: false);
+      await settle(tester);
+      expect(played, isEmpty);
+    });
+
+    testWidgets('points of a preview are shown but do not play', (
+      tester,
+    ) async {
+      final played = <Duration>[];
+      done(
+        voice,
+        brief: record,
+        body: 'Hi, it is about$transcriptPreviewSuffix',
+      );
+      await pump(tester, width: 320, onPlayFrom: played.add);
+      await tester.tap(find.text('Send the gate code'), warnIfMissed: false);
+      await settle(tester);
+      expect(played, isEmpty);
+      expect(find.text('Send the gate code'), findsOneWidget);
+    });
+
+    testWidgets('an own note keeps its main point and dates', (tester) async {
+      final own = room.message(
+        r'$own',
+        'voice.ogg',
+        outgoing: true,
+        content: {
+          'msgtype': MessageTypes.Audio,
+          'body': 'voice.ogg',
+          'url': 'mxc://example.invalid/own',
+        },
+      );
+      done(own, brief: record);
+      await pump(tester, events: [own], width: 320);
+      expect(find.text(lead), findsOneWidget);
+      expect(find.text('Delivery on Tuesday'), findsOneWidget);
+      expect(find.text('Send the gate code'), findsNothing);
+      expect(find.text('Grey tiles'), findsNothing);
+    });
+
+    testWidgets('fits a narrow bubble at twice the text size', (tester) async {
+      done(voice, brief: record);
+      await pump(tester, width: 240, textScale: 2);
+      await tester.ensureVisible(toggle);
+      await settle(tester);
+      await tester.tap(toggle);
+      await settle(tester);
+      expect(find.text(text), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('an older transcript is summarized on request', (tester) async {
+      final menu = find.byKey(const ValueKey('transcript-menu'));
+      done(voice);
+      await pump(tester, width: 320);
+      await tester.tap(menu);
+      await settle(tester);
+      await tester.tap(find.text('Summarize'));
+      await settle(tester);
+      expect(personal.briefRequests, [voice.eventId]);
+      expect(find.text('Summarizing…'), findsOneWidget);
+      expect(find.byKey(const ValueKey('transcript-text')), findsOneWidget);
+      personal.pendingBriefs.clear();
+      done(voice, brief: record);
+      await settle(tester);
+      expect(find.text('Send the gate code'), findsOneWidget);
+      expect(find.text('Summary · EN'), findsOneWidget);
+      expect(find.textContaining('Couldn’t summarize'), findsNothing);
+      await tester.tap(menu);
+      await settle(tester);
+      expect(find.text('Summarize'), findsNothing);
+      expect(find.text('Copy summary'), findsOneWidget);
+      expect(find.text('Copy transcript'), findsOneWidget);
+    });
+
+    testWidgets('a refused summary says so and keeps the text', (tester) async {
+      done(voice);
+      await pump(tester, width: 320);
+      await tester.tap(find.byKey(const ValueKey('transcript-menu')));
+      await settle(tester);
+      await tester.tap(find.text('Summarize'));
+      await settle(tester);
+      personal.pendingBriefs.clear();
+      personal.poke();
+      await settle(tester);
+      expect(find.text('Couldn’t summarize this message.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('transcript-text')), findsOneWidget);
+    });
+
+    testWidgets('a summary another device asked for is no failure', (
+      tester,
+    ) async {
+      done(voice);
+      await pump(tester, width: 320);
+      await tester.tap(find.byKey(const ValueKey('transcript-menu')));
+      await settle(tester);
+      await tester.tap(find.text('Summarize'));
+      await settle(tester);
+      personal.pendingBriefs.clear();
+      personal.setJob(
+        voice,
+        JobState.done,
+        language: 'en',
+        text: text,
+        errorCode: 'already_exists',
+      );
+      await settle(tester);
+      expect(find.text('Transcript · EN'), findsOneWidget);
+      expect(find.textContaining('Couldn’t summarize'), findsNothing);
+    });
+
+    testWidgets('short notes and older workers offer no summary', (
+      tester,
+    ) async {
+      final menu = find.byKey(const ValueKey('transcript-menu'));
+      for (final (body, available) in [('See you soon', true), (text, false)]) {
+        personal.briefsAvailable = available;
+        done(voice, body: body);
+        await pump(tester, width: 320);
+        await settle(tester);
+        await tester.tap(menu);
+        await settle(tester);
+        expect(find.text('Copy'), findsOneWidget);
+        expect(find.text('Summarize'), findsNothing);
+        await tester.tap(find.text('Copy'));
+        await settle(tester);
+      }
+    });
   });
 
   testWidgets('a replacement transcript starts collapsed again', (

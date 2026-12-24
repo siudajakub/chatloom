@@ -430,6 +430,25 @@ void main() {
     expect(player.speed, 1);
   });
 
+  testWidgets('a point of the brief plays its moment, playing or paused', (
+    tester,
+  ) async {
+    final (player, matrix) = await mount(tester);
+    final panel = tester.widget<TranscriptPanel>(find.byType(TranscriptPanel));
+    panel.onPlayFrom!(const Duration(seconds: 40));
+    await tester.pump();
+    expect(player.seeks, [const Duration(seconds: 40)]);
+    expect(player.playing, isTrue);
+    expect(matrix.resumes, 1);
+    // Already playing: it goes on from there, it does not pause.
+    panel.onPlayFrom!(const Duration(seconds: 12));
+    await tester.pump();
+    expect(player.seeks.last, const Duration(seconds: 12));
+    expect(player.playing, isTrue);
+    expect(player.pauses, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('rapid repeated play taps perform one pending transport action', (
     tester,
   ) async {

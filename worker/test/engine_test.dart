@@ -1333,6 +1333,7 @@ void main() {
       ('summary.request', 'summary.result'),
       ('dictation.request', 'dictation.result'),
       ('transcript.request', 'transcript.result'),
+      ('transcript.brief', 'transcript.result'),
       ('reminder.create', 'reminder.result'),
       ('schedule.create', 'schedule.result'),
       ('worker.pairing', 'worker.pairing.result'),

@@ -127,12 +127,20 @@ class TranscriptionResult {
   /// The reply-quote gist of [text], when one is already known (an earlier
   /// transcript of the same media); providers leave it null.
   final String? gist;
+
+  /// Its brief (`TranscriptBrief.encode` record), likewise.
+  final Map<String, Object?>? brief;
+
+  /// Copied from an earlier transcript of identical media.
+  final bool reused;
   const TranscriptionResult(
     this.text,
     this.durationSeconds,
     this.estimatedCostUsd, {
     this.timing,
     this.gist,
+    this.brief,
+    this.reused = false,
   });
 }
 
@@ -151,6 +159,12 @@ abstract class FeatureTransport {
   );
   Future<void> readAfterAcceptedReply(SendTarget target);
   Future<bool> hasRepliedSince(ConversationRef conversation, DateTime since);
+}
+
+/// A transport that can tell from the room state it already holds (no
+/// request) that a chat's messages disappear. False also means unknown.
+abstract interface class KnownDisappearingChats {
+  Future<bool> knownToDisappear(ConversationRef conversation);
 }
 
 abstract class Transcriber {

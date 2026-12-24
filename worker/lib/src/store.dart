@@ -504,6 +504,7 @@ class WorkerStore {
           ..remove('textParts')
           ..remove('timing')
           ..remove('gist')
+          ..remove('brief')
           ..addAll({
             'text': null,
             'state': 'cancelled',

@@ -52,6 +52,10 @@ class WorkerReadiness {
   final int? summaryVersion;
   final int? summaryQuestions;
 
+  /// 1 = the worker writes a brief for longer transcripts and answers
+  /// `transcript.brief` for older ones; null for older workers.
+  final int? transcriptBriefs;
+
   /// Own device ids whose journal commands the worker ignores as untrusted
   /// (not pinned, not verified or blocked); empty for older workers.
   final List<String> untrustedDevices;
@@ -75,6 +79,7 @@ class WorkerReadiness {
     this.summary,
     this.summaryVersion,
     this.summaryQuestions,
+    this.transcriptBriefs,
     this.untrustedDevices = const [],
   });
 
@@ -126,6 +131,7 @@ class WorkerReadiness {
       summary: allowed(payload['summary'], {'ready', 'not_configured'}),
       summaryVersion: count(payload['summaryVersion']),
       summaryQuestions: count(payload['summaryQuestions']),
+      transcriptBriefs: count(payload['transcriptBriefs']),
       untrustedDevices: switch (payload['untrustedDevices']) {
         final List<Object?> ids => List.unmodifiable(
           ids.whereType<String>().where((id) => id.length <= 255).take(64),
@@ -161,6 +167,7 @@ class WorkerReadiness {
       other.summary == summary &&
       other.summaryVersion == summaryVersion &&
       other.summaryQuestions == summaryQuestions &&
+      other.transcriptBriefs == transcriptBriefs &&
       _sameList(other.untrustedDevices, untrustedDevices);
 
   static bool _sameList(List<String> a, List<String> b) {
@@ -188,6 +195,7 @@ class WorkerReadiness {
     Object.hash(dictation, dictationVersion, summary, deviceApproval),
     summaryVersion,
     summaryQuestions,
+    transcriptBriefs,
     Object.hashAll(untrustedDevices),
   );
 

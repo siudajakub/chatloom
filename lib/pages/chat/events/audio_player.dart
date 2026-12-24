@@ -233,7 +233,9 @@ class AudioPlayerState extends State<AudioPlayerWidget>
     });
   }
 
-  Future<void> _onButtonTap() async {
+  /// Play/pause; with [from] (a point of the transcript's brief) playback
+  /// starts, or goes on, at that moment.
+  Future<void> _onButtonTap({Duration? from}) async {
     if (_starting) return;
     setState(() {
       _starting = true;
@@ -244,8 +246,8 @@ class AudioPlayerState extends State<AudioPlayerWidget>
       _clearBannersAfterFrame();
       final currentPlayer = _player;
       if (currentPlayer != null) {
-        if (currentPlayer.isAtEndPosition) {
-          await currentPlayer.seek(Duration.zero);
+        if (from != null || currentPlayer.isAtEndPosition) {
+          await currentPlayer.seek(from ?? Duration.zero);
           if (!mounted || _player != currentPlayer) return;
           await matrix.playAudio();
           return;
@@ -257,7 +259,7 @@ class AudioPlayerState extends State<AudioPlayerWidget>
         }
         return;
       }
-      await _load();
+      await _load(from: from);
     } catch (_) {
       if (mounted) _showPlaybackError();
     } finally {
@@ -335,6 +337,7 @@ class AudioPlayerState extends State<AudioPlayerWidget>
   Future<RoundStartResult> _load({
     RoundContinuationToken? continuation,
     List<Event>? queue,
+    Duration? from,
   }) async {
     final autoplay = continuation != null;
     final request = ++matrix.audioRequestGeneration;
@@ -473,6 +476,7 @@ class AudioPlayerState extends State<AudioPlayerWidget>
       // The remembered speed (Telegram keeps 1.5×/2× for every note).
       final speed = matrix.voiceSpeed;
       if (speed != 1) await audioPlayer.setSpeed(speed);
+      if (from != null) await audioPlayer.seek(from);
       if (!mounted ||
           !playback.isCurrent ||
           request != matrix.audioRequestGeneration ||
@@ -749,7 +753,11 @@ class AudioPlayerState extends State<AudioPlayerWidget>
           ],
         ),
         if (!widget.kept)
-          TranscriptPanel(event: widget.event, foregroundColor: widget.color),
+          TranscriptPanel(
+            event: widget.event,
+            foregroundColor: widget.color,
+            onPlayFrom: (position) => _onButtonTap(from: position),
+          ),
         if (fileDescription != null)
           Padding(
             padding: const EdgeInsets.only(top: 8),
