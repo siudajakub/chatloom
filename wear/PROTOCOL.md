@@ -142,9 +142,15 @@ after `sent` or `queued`; the native side sweeps leftovers after an hour.
 
 Dart → native:
 - `ready`: requests before it are buffered, 25 s limit.
-- `publishInbox {json}`: replaces the DataItem even when no watch is connected
-  (also with a hidden, empty inbox when the feature is off, the content must be
-  hidden or the account signs out).
+- `publishInbox {json, urgent}`: replaces the DataItem even when no watch is
+  connected (also with a hidden, empty inbox when the feature is off, the content
+  must be hidden or the account signs out). `urgent` (a missing value means true)
+  wakes the watch at once. Otherwise Play services may hold the item back for up to
+  30 minutes, for the watch's battery. Dart sends true for every inbox with
+  `hidden:true`, for switching off, a sign-out or a changed account, and for a
+  change that a glance at the tile or the complication shows soon; false for the
+  rest. An item replaces the one before it that has not left yet, so a hidden inbox
+  is urgent every time, also when only its `unread` differs.
 - `event {json, nodeIds}`: only to those nodes.
 - `sendFile {nodeId, requestId, path}`: completes when the file was read
   completely (Dart then deletes its copy), throws on failure.

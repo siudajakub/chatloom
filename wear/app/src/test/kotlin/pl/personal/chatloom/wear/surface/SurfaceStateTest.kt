@@ -2,6 +2,8 @@
 package pl.personal.chatloom.wear.surface
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Inbox
@@ -36,6 +38,21 @@ class SurfaceStateTest {
         assertEquals(SurfaceState.CountOnly(5), surfaceState(inbox.copy(glance = false), true, true))
         assertEquals(SurfaceState.CountOnly(0), surfaceState(Inbox(glance = false), null, false))
         assertEquals(SurfaceState.Hidden(5), surfaceState(inbox.copy(glance = false, hidden = true), true, true))
+    }
+
+    @Test
+    fun onlyWhatIsDrawnCounts() {
+        val before = drawn(inbox)
+        // Muted, another order field, something only the app shows.
+        val quiet = inbox.copy(updatedAt = 9, chats = inbox.chats.map { if (it.muted) it.copy(unread = 4, ts = 99) else it.copy(ts = it.ts + 10, canSend = true) })
+        assertEquals(before, drawn(quiet))
+        assertEquals(before.tile, drawn(inbox.copy(unread = 6)).tile)
+        assertEquals("6", drawn(inbox.copy(unread = 6)).complication)
+        assertNotEquals(before.tile, drawn(inbox.copy(chats = inbox.chats.map { it.copy(preview = "new") })).tile)
+        assertNotEquals(before.tile, drawn(inbox.copy(hidden = true)).tile)
+        assertNotEquals(before.tile, drawn(inbox.copy(glance = false)).tile)
+        assertNotEquals(drawn(null).tile, drawn(Inbox(hidden = true)).tile)
+        assertFalse("Pinned" in before.tile)
     }
 
     @Test

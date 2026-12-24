@@ -448,8 +448,8 @@ class WatchMessages {
   }) async {
     final result = <Map<String, Object?>>[];
     var bytes = 0;
-    for (final event in newestFirst) {
-      final json = await message(event);
+    // Together: a quote or a finished action may have to be read from disk.
+    for (final json in await Future.wait(newestFirst.map(message))) {
       bytes += utf8.encode(jsonEncode(json)).length + 1;
       if (bytes > maxBytes && result.isNotEmpty) break;
       result.add(json);

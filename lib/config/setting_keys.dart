@@ -158,6 +158,10 @@ enum AppSettings<T> {
   /// That name of the account a watch was last greeted with.
   personalWatchAccount<String>('pl.personal.watch.account', ''),
 
+  /// Digests of the inbox last published for the watch (`WatchPublished`):
+  /// no names, no text.
+  personalWatchPublished<String>('pl.personal.watch.published', ''),
+
   /// Inbox encryption notice dismissed until its issues change: an account
   /// hash and issue signatures (see `E2eeNoticeDismissal`), no ids.
   personalE2eeNoticeDismissed<String>('pl.personal.e2ee_notice.dismissed', ''),

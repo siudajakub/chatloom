@@ -210,13 +210,15 @@ internal class WearBridge private constructor(private val context: Context) {
         done(null)
     }
 
-    fun publishInbox(json: String, done: (String?) -> Unit) {
+    fun publishInbox(json: String, urgent: Boolean, done: (String?) -> Unit) {
         // Switching off publishes an empty list: also the moment to stop what is still leaving.
         if (!isEnabled()) media.refuseAll()
         val body = WearFrame.wrap(json) ?: return done("too_large")
         val item = PutDataMapRequest.create(WearPaths.INBOX).apply { dataMap.putByteArray(WearPaths.INBOX_KEY, body) }
-        // Not urgent would mean up to half an hour, also for hiding the content.
-        dataItems.putDataItem(item.asPutDataRequest().setUrgent())
+        // Urgent wakes the watch at once; otherwise Play services may collect
+        // changes for up to half an hour. Hiding content must never wait.
+        val request = item.asPutDataRequest().apply { if (urgent) setUrgent() }
+        dataItems.putDataItem(request)
             .addOnCompleteListener { done(if (it.isSuccessful) null else "unavailable") }
     }
 

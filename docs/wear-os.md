@@ -25,6 +25,7 @@ the running Matrix client, encrypted store, outbox
 | `watch_bridge.dart` | One instance per isolate: answers requests, decides what may be shown, publishes the inbox, reports live changes |
 | `watch_requests.dart` | The content and action methods |
 | `watch_chats.dart`, `watch_messages.dart`, `watch_history.dart` | Chats, messages and pages by the phone's own rules |
+| `watch_published.dart` | What the watches were given last, as digests |
 | `watch_actions.dart` | One tap is one action, also when repeated |
 | `watch_account.dart` | Whose chats the watch gets, and the name it knows that account by |
 | `watch_protocol.dart`, `watch_transport.dart`, `watch_settings.dart` | Message format, platform channel, settings |
@@ -32,8 +33,37 @@ the running Matrix client, encrypted store, outbox
 The bridge is installed next to `BackgroundPush`, in a push wake as well as in
 the open app, and follows the switch between them. It opens no second engine or
 client and starts no sync loop: a request that needs fresh data runs one
-catch-up when the app is idle. Until a watch has talked to the phone there are
-no listeners and no platform calls besides `ready`.
+catch-up when the app is idle, and nothing keeps the process alive after the
+answer. Until a watch has talked to the phone there are no listeners, timers or
+reads and no platform calls besides `ready`; on other platforms the bridge does
+not exist.
+
+### Publishing and battery
+
+Publishing the inbox can wake the radio and the watch, so a change is only
+remembered at first. The phone then looks at its list in memory, at most every
+15 seconds, and publishes what the last publication did not have:
+
+| Change | When | Wakes the watch |
+|---|---|---|
+| What may be seen: hiding, showing again, switching off, sign-out, another account, names on the tile | at once | yes |
+| The number of unread chats, or one of the three chats on the tile | at most once a minute | yes |
+| Anything else: muted, ephemeral or older chats, times, pins | at most once a minute | no, Play services may take up to 30 minutes |
+| Nothing visible | never | no |
+
+- The last state is never dropped. When the process may stop before the minute
+  is over (after a push, or when the app leaves the screen) it takes the next
+  minute's turn early, once; after that the state goes out without waking the
+  watch, and wakes it when its turn comes.
+- An inbox without content always wakes the watch, and so does any change within
+  a minute after what may be seen has changed: a slow item could take the place
+  of one that has not left the phone yet. What was computed before a hide is
+  thrown away. A failed publication is tried again, up to five times.
+- Digests of the last publication, without names or text, survive the process, so
+  a new one does not publish the same again.
+- A watch with the app open does not depend on this: it hears about changes and
+  asks. Changes of an open chat are reported after half a second, changes of the
+  list too, and then at most every two seconds, always with the last one.
 
 ### Accounts
 

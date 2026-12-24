@@ -7,6 +7,7 @@ import java.security.MessageDigest
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import pl.personal.chatloom.wear.surface.Drawn
 
 /** Every waiting or unsettled send. Kept apart from the cache: it is the user's own unsent text. */
 @Serializable
@@ -43,6 +44,12 @@ internal data class PendingSend(
     }
 }
 
+/** The part of a list that may be on the disk; the tile and the complication draw only this. */
+internal fun Inbox.stored(): Inbox = copy(
+    hasMore = hasMore || chats.size > WatchStore.PAGE,
+    chats = chats.take(WatchStore.PAGE).filterNot { it.ephemeral },
+)
+
 /**
  * App-private files. Calls are blocking and must come from one thread at a
  * time (the repository's single IO lane), so that a wipe cannot be overtaken
@@ -62,17 +69,27 @@ internal class WatchStore(
     private val secureMark = File(root, "secure")
     private val reportedMark = File(root, "secure-reported")
     private val accountMark = File(root, "account")
+    private val drawnMark = File(content, "drawn")
+    private val contentMark = File(content, "allowed")
 
-    fun inbox(filter: InboxFilter): Inbox? = read(inboxFile(filter), Inbox.serializer())
+    /** What the inbox files hold, as far as known. */
+    private val inboxes = HashMap<InboxFilter, Inbox>()
 
-    fun saveInbox(filter: InboxFilter, inbox: Inbox) = write(
-        inboxFile(filter),
-        Inbox.serializer(),
-        inbox.copy(
-            hasMore = inbox.hasMore || inbox.chats.size > PAGE,
-            chats = inbox.chats.take(PAGE).filterNot { it.ephemeral },
-        ),
-    )
+    /** The size of all stored images; negative until it is counted. */
+    private var imageTotal = -1L
+
+    fun inbox(filter: InboxFilter): Inbox? = read(inboxFile(filter), Inbox.serializer()).also {
+        if (it != null) inboxes[filter] = it else inboxes -= filter
+    }
+
+    /** Returns the list as stored. One that differs only in its time is not written again. */
+    fun saveInbox(filter: InboxFilter, inbox: Inbox): Inbox {
+        val stored = inbox.stored()
+        if (inboxes[filter]?.copy(updatedAt = stored.updatedAt) != stored) {
+            if (write(inboxFile(filter), Inbox.serializer(), stored)) inboxes[filter] = stored else inboxes -= filter
+        }
+        return stored
+    }
 
     private fun inboxFile(filter: InboxFilter) = File(content, "inbox-${filter.wire}.json")
 
@@ -86,14 +103,17 @@ internal class WatchStore(
         if (thread.chat.ephemeral) return dropThread(chatId)
         val last = thread.messages.takeLast(PAGE)
         val cut = last.size < thread.messages.size
+        val file = File(threads, key(chatId))
+        val new = !file.exists()
         write(
-            File(threads, key(chatId)),
+            file,
             Thread.serializer(),
             // The cursor belongs to the oldest loaded message; after a cut it
             // would skip the messages in between.
             thread.copy(messages = last, cursor = thread.cursor.takeUnless { cut }, hasMore = thread.hasMore || cut),
         )
-        trim(threads, threadCount.toLong()) { 1 }
+        // An unchanged thread is not written, but it was used.
+        if (new) trim(threads, threadCount.toLong()) { 1 } else file.setLastModified(System.currentTimeMillis())
     }
 
     fun dropThread(chatId: String) {
@@ -113,7 +133,7 @@ internal class WatchStore(
 
     /** Any stored size of [ref]; for the tile, which must not ask the phone. */
     fun anyImage(ref: String): ByteArray? {
-        val prefix = key(ref) + "-"
+        val prefix = imagePrefix(ref)
         val file = images.listFiles { f -> f.name.startsWith(prefix) }?.minByOrNull { it.length() } ?: return null
         return try {
             file.readBytes()
@@ -122,16 +142,30 @@ internal class WatchStore(
         }
     }
 
-    fun saveImage(ref: String, px: Int, bytes: ByteArray) {
-        writeBytes(File(images, imageName(ref, px)), bytes)
-        trim(images, imageBytes) { it.length() }
+    /** Whether [anyImage] would find one. */
+    fun hasImage(ref: String): Boolean {
+        val prefix = imagePrefix(ref)
+        return images.list()?.any { it.startsWith(prefix) } == true
     }
 
-    private fun imageName(ref: String, px: Int) = "${key(ref)}-$px"
+    fun saveImage(ref: String, px: Int, bytes: ByteArray) {
+        val file = File(images, imageName(ref, px))
+        val before = file.length()
+        if (!writeBytes(file, bytes)) return
+        if (imageTotal < 0) imageTotal = images.listFiles().orEmpty().sumOf { it.length() }
+        else imageTotal += bytes.size - before
+        // Some room at once, so that a full cache is not sorted again for every new picture.
+        if (imageTotal > imageBytes) imageTotal = trim(images, imageBytes / 10 * 9) { it.length() }
+    }
+
+    private fun imagePrefix(ref: String) = key(ref) + "-"
+    private fun imageName(ref: String, px: Int) = "${imagePrefix(ref)}$px"
 
     fun mediaFile(chatId: String, messageId: String) = File(media, key("$chatId\n$messageId"))
 
-    fun trimMedia() = trim(media, MEDIA_BYTES) { it.length() }
+    fun trimMedia() {
+        trim(media, MEDIA_BYTES) { it.length() }
+    }
 
     fun outbox(): List<PendingSend> = read(outbox, ListSerializer(PendingSend.serializer())).orEmpty()
 
@@ -177,6 +211,16 @@ internal class WatchStore(
         get() = mark(accountMark)?.takeIf { it.isNotEmpty() }
         set(value) = setMark(accountMark, value)
 
+    /** What the surfaces were last asked to draw. Goes with the content, so that a wipe is always drawn. */
+    var drawn: Drawn?
+        get() = mark(drawnMark)?.split('\n')?.takeIf { it.size == 2 }?.let { (tile, complication) -> Drawn(tile, complication) }
+        set(value) = setMark(drawnMark, value?.let { "${it.tile}\n${it.complication}" })
+
+    /** The phone has shown content to this watch in its present lock state. Goes with the content, too. */
+    var contentAllowed: Boolean
+        get() = mark(contentMark).toFlag() == true
+        set(value) = setMark(contentMark, if (value) "1" else null)
+
     private fun mark(file: File): String? = try {
         file.readText()
     } catch (_: IOException) {
@@ -190,6 +234,8 @@ internal class WatchStore(
     private fun String?.toFlag(): Boolean? = when (this) { "1" -> true; "0" -> false; else -> null }
 
     fun wipeContent() {
+        inboxes.clear()
+        imageTotal = -1
         content.deleteRecursively()
     }
 
@@ -216,8 +262,12 @@ internal class WatchStore(
     private fun <T> write(file: File, serializer: KSerializer<T>, value: T, durable: Boolean = false): Boolean =
         writeBytes(file, WireJson.encodeToString(serializer, value).toByteArray(), durable)
 
-    /** Written beside and renamed, so a killed process leaves the old or the new file. */
+    /**
+     * Written beside and renamed, so a killed process leaves the old or the new
+     * file. What is there already is only read: cheaper than wearing the flash.
+     */
     private fun writeBytes(file: File, bytes: ByteArray, durable: Boolean = false): Boolean {
+        if (holds(file, bytes)) return true
         val part = File(file.parentFile, file.name + ".tmp")
         return try {
             file.parentFile?.mkdirs()
@@ -229,13 +279,23 @@ internal class WatchStore(
         }
     }
 
-    private fun trim(directory: File, budget: Long, cost: (File) -> Long) {
-        var left = budget
+    private fun holds(file: File, bytes: ByteArray): Boolean = try {
+        file.length() == bytes.size.toLong() && file.readBytes().contentEquals(bytes)
+    } catch (_: IOException) {
+        false
+    }
+
+    /** Deletes what was unused the longest until the rest fits [budget]; returns the cost of that rest. */
+    private fun trim(directory: File, budget: Long, cost: (File) -> Long): Long {
+        var kept = 0L
+        var full = false
         directory.listFiles().orEmpty().map { it to it.lastModified() }.sortedByDescending { it.second }
             .forEach { (file, _) ->
-                left -= cost(file)
-                if (left < 0) file.delete()
+                val size = cost(file)
+                full = full || kept + size > budget
+                if (full) file.delete() else kept += size
             }
+        return kept
     }
 
     private fun key(value: String) = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())

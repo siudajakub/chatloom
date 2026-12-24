@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear.data
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -32,5 +33,36 @@ internal class Refresher(private val scope: CoroutineScope, private val block: s
     private fun more(): Boolean {
         if (!again) running = null
         return again.also { again = false }
+    }
+}
+
+/**
+ * One caller per key does the work, the others wait for its result. The work
+ * belongs to that caller: when it is cancelled, the next one takes over, and
+ * without callers nothing goes on.
+ */
+internal class Shared<T> {
+    private class Result<T>(val value: T)
+
+    private val running = HashMap<String, CompletableDeferred<Result<T>?>>()
+
+    suspend fun run(key: String, work: suspend () -> T): T {
+        while (true) {
+            val mine = CompletableDeferred<Result<T>?>()
+            val other = synchronized(running) { running.putIfAbsent(key, mine) }
+            if (other != null) {
+                other.await()?.let { return it.value }
+                continue
+            }
+            var result: Result<T>? = null
+            try {
+                val value = work()
+                result = Result(value)
+                return value
+            } finally {
+                synchronized(running) { running.remove(key) }
+                mine.complete(result)
+            }
+        }
     }
 }

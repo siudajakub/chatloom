@@ -31,6 +31,10 @@ object WatchGraph {
     internal fun forPhoneEvents(context: Context): DataLayerRepository? =
         if (substitute == null) dataLayer(context) else null
 
+    /** For what only matters to a request or a screen: without a repository there is neither. */
+    @Synchronized
+    internal fun running(): DataLayerRepository? = real.takeIf { substitute == null }
+
     @Synchronized
     private fun dataLayer(context: Context): DataLayerRepository = real ?: run {
         val app = context.applicationContext
@@ -42,7 +46,7 @@ object WatchGraph {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + onError),
             io = Dispatchers.IO.limitedParallelism(1),
             appVersion = BuildConfig.VERSION_NAME,
-            onSnapshot = { Surfaces.requestUpdate(app) },
+            onSnapshot = { tile, complication -> Surfaces.requestUpdate(app, tile, complication) },
         ).also { real = it }
     }
 

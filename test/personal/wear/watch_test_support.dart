@@ -76,6 +76,9 @@ class WatchDatabase extends ConversationDatabase {
   /// Runs while a download is on its way.
   void Function()? onDownload;
 
+  /// Runs while a stored conversation is read.
+  Future<void> Function()? onRead;
+
   /// An unsent bubble was removed from the chat.
   void Function(String eventId)? onRemove;
   @override
@@ -98,10 +101,14 @@ class WatchDatabase extends ConversationDatabase {
     int start = 0,
     bool onlySending = false,
     int? limit,
-  }) async => [
-    for (final event in events)
-      if (event.room.id == room.id) event,
-  ];
+  }) async {
+    await onRead?.call();
+    return [
+      for (final event in events)
+        if (event.room.id == room.id) event,
+    ];
+  }
+
   @override
   Future<Event?> getEventById(String eventId, Room room) async => events
       .where((event) => event.eventId == eventId && event.room.id == room.id)
@@ -262,6 +269,10 @@ class FakeTransport implements WatchTransport {
   ];
   Object? nodeFailure;
   final published = <Map<String, dynamic>>[];
+
+  /// Whether each of [published] was to wake the watch.
+  final urgent = <bool>[];
+  Object? publishFailure;
   final events = <({Map<String, dynamic> event, List<String> nodes})>[];
   final files = <({String request, String path, bool existed})>[];
   final shrunk = <int>[];
@@ -281,8 +292,12 @@ class FakeTransport implements WatchTransport {
   }
 
   @override
-  Future<void> publishInbox(String json) async =>
-      published.add(jsonDecode(json) as Map<String, dynamic>);
+  Future<void> publishInbox(String json, {required bool urgent}) async {
+    if (publishFailure != null) throw publishFailure!;
+    published.add(jsonDecode(json) as Map<String, dynamic>);
+    this.urgent.add(urgent);
+  }
+
   @override
   Future<void> event(String json, Iterable<String> nodeIds) async => events.add(
     (event: jsonDecode(json) as Map<String, dynamic>, nodes: nodeIds.toList()),
@@ -349,11 +364,17 @@ class FakePhone extends WatchPhone {
 
 /// A phone with one signed-in account and one watch.
 class WatchFixture {
-  WatchFixture._(this.client, this.store, this.temporary) {
+  WatchFixture._(this.client, this.store, this.temporary, this.publishEvery) {
     personal = _open();
     phone = FakePhone(personal, temporary);
-    bridge = WatchBridge(transport, phone: phone);
+    bridge = _bridge();
   }
+
+  WatchBridge _bridge() =>
+      WatchBridge(transport, phone: phone, publishEvery: publishEvery);
+
+  /// None by default: most tests are about what is published, not when.
+  final Duration publishEvery;
 
   final WatchClient client;
   final MemoryStore store;
@@ -374,12 +395,14 @@ class WatchFixture {
   bool sendsAccount = true;
   int _requests = 0;
   int? _lockAt;
+  int lockReadings = 0;
 
   /// The user sets the app lock right before its [count]th reading from now
   /// on: somewhere inside a running request.
   void lockBeforeReading(int count) => _lockAt = count;
 
   Future<bool> _readLock() async {
+    lockReadings++;
     final left = _lockAt;
     if (left != null) {
       _lockAt = left > 1 ? left - 1 : null;
@@ -413,7 +436,9 @@ class WatchFixture {
     return other;
   }
 
-  static Future<WatchFixture> create() async {
+  static Future<WatchFixture> create({
+    Duration publishEvery = Duration.zero,
+  }) async {
     SharedPreferences.setMockInitialValues({});
     await AppSettings.init(loadWebConfigFile: false);
     // The settings object outlives a test.
@@ -422,6 +447,7 @@ class WatchFixture {
       WatchClient(),
       MemoryStore(),
       Directory.systemTemp.createTempSync('watch-bridge-test'),
+      publishEvery,
     );
     await fixture._register();
     debugAppLockConfigured = fixture._readLock;
@@ -432,6 +458,8 @@ class WatchFixture {
       fixture.personal.dispose();
       fixture.temporary.deleteSync(recursive: true);
     });
+    // The app has its private data open; a test may add to it right away.
+    await fixture.personal.loadLocal();
     await fixture.attach();
     return fixture;
   }
@@ -450,7 +478,7 @@ class WatchFixture {
       ..review = phone.review
       ..loadFailure = phone.loadFailure
       ..others.addAll(phone.others);
-    bridge = WatchBridge(transport, phone: phone);
+    bridge = _bridge();
     return attach();
   }
 

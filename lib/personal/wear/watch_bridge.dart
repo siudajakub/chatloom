@@ -11,6 +11,7 @@ import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
+import 'package:chatloom/personal/wear/watch_published.dart';
 import 'package:chatloom/personal/wear/watch_requests.dart';
 import 'package:chatloom/personal/wear/watch_settings.dart';
 import 'package:chatloom/personal/wear/watch_transport.dart';
@@ -27,11 +28,15 @@ import 'package:matrix/matrix.dart';
 /// One instance per isolate, installed next to `BackgroundPush` and like it
 /// alive across the switch from a push wake to the app and back. It owns no
 /// client and starts no sync loop. Until a watch has talked to this phone it
-/// keeps no listeners and makes no platform calls beyond `ready`.
+/// keeps no listeners or timers, reads nothing and makes no platform calls
+/// beyond `ready`.
 class WatchBridge {
-  WatchBridge(this._transport, {WatchPhone phone = const WatchPhone()})
-    : _phone = phone,
-      _requests = WatchRequests(transport: _transport, phone: phone) {
+  WatchBridge(
+    this._transport, {
+    WatchPhone phone = const WatchPhone(),
+    this.publishEvery = const Duration(minutes: 1),
+  }) : _phone = phone,
+       _requests = WatchRequests(transport: _transport, phone: phone) {
     _transport.listen(handle);
   }
 
@@ -76,15 +81,22 @@ class WatchBridge {
   /// may stop again. Bounded and never throws.
   static Future<void> pushHandled() async {
     final bridge = _instance;
-    if (bridge == null) return;
+    if (bridge == null || !KnownWatches.any) return;
     try {
       // A push may bring its message without a sync the bridge would see.
-      if (bridge._subscribed.isNotEmpty) {
-        bridge._changedInbox = true;
-        bridge._markChats(null);
-      }
-      await bridge.refresh().timeout(const Duration(seconds: 6));
+      bridge
+        .._markInboxEvent()
+        .._markChats(null);
+      await bridge.refresh(leaving: true).timeout(const Duration(seconds: 6));
     } catch (_) {}
+  }
+
+  /// The app left the screen. Android may stop this process or its timers
+  /// soon, so a change still waiting for its turn goes now.
+  static void appLeft() {
+    final bridge = _instance;
+    if (bridge == null || bridge._timer == null) return;
+    unawaited(bridge.refresh(leaving: true));
   }
 
   /// The app lock was set, changed or removed.
@@ -93,7 +105,7 @@ class WatchBridge {
   /// A setting that decides what a watch may show or offers it changed.
   static void settingsChanged() => _instance?.rulesChanged();
 
-  /// Another account was opened in the app, or one signed in.
+  /// Another account was opened in the app, one signed in or one left.
   static void accountChanged() => _instance?.rulesChanged();
 
   @visibleForTesting
@@ -116,14 +128,16 @@ class WatchBridge {
       return;
     }
     _announced = true;
-    try {
-      // Requests wait on the native side until the chats can be read.
-      final client = _session.client;
-      if (client != null) {
-        await _loaded(client).timeout(const Duration(seconds: 20));
+    if (KnownWatches.any) {
+      try {
+        // Requests wait on the native side until the chats can be read.
+        final client = _session.client;
+        if (client != null) {
+          await _loaded(client).timeout(const Duration(seconds: 20));
+        }
+      } catch (_) {
+        // Answered with `not_ready`, which tells the watch more than silence.
       }
-    } catch (_) {
-      // Answered with `not_ready`, which tells the watch more than silence.
     }
     try {
       await _transport.ready();
@@ -132,7 +146,8 @@ class WatchBridge {
       return;
     }
     _listen();
-    if (KnownWatches.any) _markInbox();
+    // What changed while no process ran. The app has enough to do first.
+    if (KnownWatches.any) _lookIn(const Duration(seconds: 10));
   }
 
   WatchSession get _session {
@@ -376,7 +391,17 @@ class WatchBridge {
 
   /// Node and chat (null: the inbox) → until when changes are reported.
   final _subscribed = <(String, String?), DateTime>{};
-  Stopwatch? _sinceCatchUp;
+  DateTime? _caughtUpAt;
+
+  /// How long until [at], which is at most [limit] away unless the clock was
+  /// set back. Not by a [Stopwatch], which stands still while the phone
+  /// sleeps; a timer may be a little ahead of the clock.
+  static Duration _until(DateTime? at, Duration limit) {
+    final left = at?.difference(DateTime.now()) ?? Duration.zero;
+    return left < const Duration(milliseconds: 50) || left > limit
+        ? Duration.zero
+        : left;
+  }
 
   Map<String, Object?> _subscribe(
     String nodeId,
@@ -394,9 +419,9 @@ class WatchBridge {
       _subscribed.remove(_subscribed.keys.first);
     }
     _subscribed[(nodeId, chatId)] = now.add(_subscriptionTime);
-    final since = _sinceCatchUp;
-    if (since == null || since.elapsed > _catchUpEvery) {
-      _sinceCatchUp = Stopwatch()..start();
+    if (_until(_caughtUpAt?.add(_catchUpEvery), _catchUpEvery) ==
+        Duration.zero) {
+      _caughtUpAt = now;
       // Its news arrives as events; the answer does not wait for it.
       unawaited(
         Future.sync(
@@ -413,9 +438,15 @@ class WatchBridge {
   @visibleForTesting
   bool get listening => _listeningTo != null;
 
+  /// Nothing is followed and nothing is planned.
+  @visibleForTesting
+  bool get idle =>
+      !listening && _timer == null && _chatTimer == null && _inboxTimer == null;
+
   /// Follows the account's changes, from the first request of a watch on.
   void _listen() {
     final wanted = WatchSettings.enabled && KnownWatches.any;
+    if (!wanted && _listeningTo == null) return;
     final session = _session;
     final client = wanted ? session.client : null;
     if (identical(client, _listeningTo)) return;
@@ -453,10 +484,10 @@ class WatchBridge {
     _listeningTo = null;
     _timer?.cancel();
     _timer = null;
-    _firstPending = null;
-    _eventTimer?.cancel();
-    _eventTimer = null;
-    _changedInbox = false;
+    _chatTimer?.cancel();
+    _chatTimer = null;
+    _inboxTimer?.cancel();
+    _inboxTimer = null;
     _changedChats.clear();
   }
 
@@ -489,42 +520,56 @@ class WatchBridge {
     if (chats.isNotEmpty) _markChats(chats);
   }
 
-  Timer? _eventTimer;
-  bool _changedInbox = false;
+  static const _eventDelay = Duration(milliseconds: 500);
+
+  /// Every inbox event makes the watch load its open list again.
+  static const _inboxEventEvery = Duration(seconds: 2);
+
+  Timer? _chatTimer;
+  Timer? _inboxTimer;
+  DateTime? _inboxEventAt;
   final _changedChats = <String>{};
 
   /// Rooms with news for a watch showing them; null when anything may have
   /// changed.
   void _markChats(Set<String>? rooms) {
-    if (_subscribed.isEmpty) return;
+    if (!_subscribed.keys.any((key) => key.$2 != null)) return;
     _changedChats.addAll(rooms ?? const {'*'});
-    _scheduleEvents();
+    _chatTimer ??= Timer(_eventDelay, () {
+      _chatTimer = null;
+      final changed = {..._changedChats};
+      _changedChats.clear();
+      unawaited(_sendEvents(changed));
+    });
   }
 
-  void _scheduleEvents() =>
-      _eventTimer ??= Timer(const Duration(milliseconds: 500), () {
-        _eventTimer = null;
-        unawaited(_sendEvents());
-      });
+  /// The first change is reported quickly, further ones together, and the
+  /// last one always.
+  void _markInboxEvent() {
+    if (!_subscribed.keys.any((key) => key.$2 == null)) return;
+    final wait = _until(_inboxEventAt?.add(_inboxEventEvery), _inboxEventEvery);
+    _inboxTimer ??= Timer(wait < _eventDelay ? _eventDelay : wait, () {
+      _inboxTimer = null;
+      _inboxEventAt = DateTime.now();
+      unawaited(_sendEvents(null));
+    });
+  }
 
-  Future<void> _sendEvents() async {
-    final inbox = _changedInbox;
-    final rooms = {..._changedChats};
-    _changedInbox = false;
-    _changedChats.clear();
+  /// Tells the watches that show one of [rooms]; null: the inbox.
+  Future<void> _sendEvents(Set<String>? rooms) async {
     final now = DateTime.now();
     _subscribed.removeWhere((_, until) => until.isBefore(now));
     final client = _session.client;
     if (_subscribed.isEmpty || client == null || !WatchSettings.enabled) return;
     try {
-      final chats = WatchChats(_phone.personalOf(client));
+      late final chats = WatchChats(_phone.personalOf(client));
       final receivers = <String?, Set<String>>{};
       for (final (nodeId, chatId) in _subscribed.keys) {
-        if (chatId == null
-            ? inbox
-            : rooms.contains('*') || _concerns(chats, chatId, rooms)) {
-          (receivers[chatId] ??= {}).add(nodeId);
-        }
+        final concerned = chatId == null
+            ? rooms == null
+            : rooms != null &&
+                  (rooms.contains('*') || _concerns(chats, chatId, rooms));
+        if (concerned) (receivers[chatId] ??= {}).add(nodeId);
       }
       for (final MapEntry(key: chatId, value: nodeIds) in receivers.entries) {
         final allowed = await _allowed(nodeIds);
@@ -569,24 +614,40 @@ class WatchBridge {
 
   // ---- The published inbox ----
 
+  /// Between two publications that wake the watch, unless what may be seen
+  /// changes. In between nothing is computed or sent, only remembered.
+  final Duration publishEvery;
+
+  /// Between two looks for a change worth publishing.
+  Duration get _lookEvery => publishEvery ~/ 4;
   static const _debounce = Duration(milliseconds: 1500);
-  static const _maxWait = Duration(seconds: 10);
 
   Timer? _timer;
-  Stopwatch? _firstPending;
+  DateTime? _timerAt;
+  DateTime? _lookedAt;
 
+  /// The inbox may have changed.
   void _markInbox() {
-    if (_subscribed.isNotEmpty) {
-      _changedInbox = true;
-      _scheduleEvents();
+    _markInboxEvent();
+    final looked = _until(_lookedAt?.add(_lookEvery), _lookEvery);
+    final turn = _until(_nextWake, publishEvery * 2);
+    final wait = looked > turn ? looked : turn;
+    _lookIn(wait < _debounce ? _debounce : wait);
+  }
+
+  /// Looks for a change after [wait], or when it is planned already if that
+  /// is sooner.
+  void _lookIn(Duration wait) {
+    final now = DateTime.now();
+    final at = now.add(wait);
+    final planned = _timer == null ? null : _timerAt;
+    // One that should be over by now slept with the phone.
+    if (planned != null && !planned.isBefore(now) && !planned.isAfter(at)) {
+      return;
     }
-    final pending = _firstPending ??= Stopwatch()..start();
-    final left = _maxWait - pending.elapsed;
     _timer?.cancel();
-    _timer = Timer(
-      left < _debounce ? (left.isNegative ? Duration.zero : left) : _debounce,
-      () => unawaited(refresh()),
-    );
+    _timerAt = at;
+    _timer = Timer(wait, () => unawaited(refresh()));
   }
 
   /// Increments when an earlier decision about what may be published no
@@ -594,20 +655,30 @@ class WatchBridge {
   int _generation = 0;
   Future<void>? _publishing;
   bool _again = false;
+  bool _leaving = false;
+  int _failures = 0;
 
-  /// The content last published, without its time, and whose it is. The
-  /// content names the account too: a sign-out or another account is always
-  /// a change, also when nothing else could be seen before.
-  ({String? account, String content})? _published;
-  ({List<WatchNode> nodes, Stopwatch age})? _nodes;
+  /// What the watches have; null when that is not certain.
+  WatchPublished? _published;
+  bool _publishedRead = false;
 
-  /// Brings the published inbox up to date now.
-  Future<void> refresh() {
+  /// When something was published last, and when the last change of what may
+  /// be seen was.
+  DateTime? _publishedAt, _ruledAt;
+
+  /// From when on a change may wake the watch again.
+  DateTime? _nextWake;
+  ({List<WatchNode> nodes, DateTime until})? _nodes;
+
+  /// Looks at the inbox now and publishes what may go out now; the rest is
+  /// planned. Before the process may stop ([leaving]) nothing is left to a
+  /// plan.
+  Future<void> refresh({bool leaving = false}) {
     _timer?.cancel();
     _timer = null;
-    _firstPending = null;
     // Nothing was ever published: no watch has asked for anything.
     if (AppSettings.personalWatchNodes.value.isEmpty) return Future.value();
+    _leaving |= leaving;
     if (_publishing case final running?) {
       _again = true;
       return running;
@@ -618,61 +689,142 @@ class WatchBridge {
   Future<void> _publishAll() async {
     do {
       _again = false;
+      final leaving = _leaving;
+      _leaving = false;
+      _lookedAt = DateTime.now();
       try {
-        await _publish();
+        if (await _publish(leaving: leaving)) {
+          _failures = 0;
+        } else {
+          _again = true;
+          _leaving |= leaving;
+        }
       } catch (_) {
-        // Unknown what the watch has now: the next change publishes again.
-        _published = null;
+        // Above all a list that had to be hidden must still go; not for ever
+        // on a phone where it never works.
+        if (_failures < 5) _lookIn(_lookEvery * ++_failures);
       }
     } while (_again);
   }
 
-  Future<void> _publish() async {
+  /// Returns false when the rules changed meanwhile: what was computed is
+  /// thrown away, never published late.
+  Future<bool> _publish({required bool leaving}) async {
+    if (!_publishedRead) {
+      _publishedRead = true;
+      _published = WatchPublished.stored();
+    }
     final generation = _generation;
     final enabled = WatchSettings.enabled;
     final session = _session;
     final client = session.client;
     final account = session.account;
-    final Map<String, Object?> inbox;
+    final last = _published;
+    Map<String, Object?>? hiddenInbox;
+    WatchInbox? page;
+    List<String>? nodes;
     if (!enabled || session.signedOut) {
-      inbox = _hiddenInbox(account, 0);
+      hiddenInbox = _hiddenInbox(account, 0);
     } else {
-      final nodes = await _connected();
+      nodes = await _connected();
       var hidden = await _hides(nodes);
       if (client == null) {
         // Still opening: what is published stays, unless it must go.
-        if (!hidden) return;
-        inbox = _hiddenInbox(account, 0);
+        if (!hidden) return true;
+        hiddenInbox = _hiddenInbox(account, 0);
       } else {
         if (!hidden && nodes != null && nodes.isEmpty) {
           // The app was removed from the watch, nobody reads it. Only the
           // chats of an account that was left may not stay there.
-          final last = _published?.account ?? WatchAccount.greeted;
-          if (last.isEmpty || last == account) return;
+          final owner = last?.account ?? WatchAccount.greeted;
+          if (owner.isEmpty || owner == account) return true;
           hidden = true;
         }
-        inbox = await _snapshot(client, hidden: hidden);
-        if (!hidden && await _hides(nodes)) {
-          _again = true;
-          return;
+        if (hidden) {
+          hiddenInbox = await _countOnly(
+            client,
+            must: last == null || !last.hidden || last.account != account,
+          );
+        } else {
+          page = await _firstPage(client);
         }
       }
     }
+    final next = page == null
+        ? WatchPublished.of(hiddenInbox!)
+        : WatchPublished.of(page.head, rows: page.rows, hasMore: page.hasMore);
+    final wake = _wakes(last, next, leaving: leaving);
+    if (wake == null) return true;
+    final inbox = hiddenInbox ?? await page!.complete();
+    // Should the process end before this is noted, the next one must not
+    // believe that the watch has what it had before.
+    if (last == null || !last.sameRules(next)) await WatchPublished.forget();
+    if (!next.hidden && await _hides(nodes)) return false;
     // The lock was set, the feature switched off or the account changed
     // meanwhile: decide again.
     if (generation != _generation ||
         enabled != WatchSettings.enabled ||
         !identical(client, _session.client)) {
-      _again = true;
-      return;
+      return false;
     }
-    final publish = (
-      account: account,
-      content: jsonEncode({...inbox}..remove('updatedAt')),
-    );
-    if (publish == _published) return;
-    await _transport.publishInbox(jsonEncode(inbox));
-    _published = publish;
+    try {
+      await _transport
+          .publishInbox(jsonEncode(inbox), urgent: wake)
+          .timeout(const Duration(seconds: 10));
+    } catch (_) {
+      // Unknown what the watch has now: any state is a change.
+      _published = null;
+      await WatchPublished.forget();
+      rethrow;
+    }
+    final now = DateTime.now();
+    _publishedAt = now;
+    if (last == null || !last.sameRules(next)) {
+      _ruledAt = now;
+      _nextWake = now.add(publishEvery);
+    } else if (wake) {
+      // A turn taken early is missing later: one a minute on average.
+      final early = _until(_nextWake, publishEvery * 2);
+      _nextWake = now.add(
+        publishEvery + (early < publishEvery ? early : publishEvery),
+      );
+    }
+    final published = _published = wake || last == null
+        ? next
+        : next.withSurfaceOf(last);
+    await published.store();
+    return true;
+  }
+
+  /// Whether [next] goes out now and wakes the watch for it, or null when it
+  /// does not go out now. Later turns are planned here.
+  bool? _wakes(
+    WatchPublished? last,
+    WatchPublished next, {
+    required bool leaving,
+  }) {
+    // Whose chats these are, and whether names may be seen, never waits.
+    if (last == null || !last.sameRules(next)) return true;
+    if (last.surface != next.surface) {
+      final wait = _until(_nextWake, publishEvery * 2);
+      if (wait == Duration.zero) return true;
+      // The minute may never end for this process: it takes the next turn
+      // now, once. A list without content is never sent the slow way: it
+      // would take the place of one that has not left the phone yet.
+      if (leaving && (next.hidden || wait <= publishEvery)) return true;
+      _lookIn(wait);
+      if (!leaving || last.content == next.content) return null;
+    } else {
+      if (last.content == next.content) return null;
+      final wait = _until(_publishedAt?.add(publishEvery), publishEvery);
+      if (!leaving && wait > Duration.zero) {
+        _lookIn(wait);
+        return null;
+      }
+    }
+    return next.hidden ||
+        // As above: another account's chats may still wait to be replaced.
+        _until(_ruledAt?.add(publishEvery), publishEvery) > Duration.zero;
   }
 
   /// Whether the published inbox, which every watch of this phone gets, must
@@ -680,23 +832,26 @@ class WatchBridge {
   Future<bool> _hides(List<String>? nodes) async =>
       await _locked() && (nodes == null || !KnownWatches.allSecure(nodes));
 
-  Future<Map<String, Object?>> _snapshot(
+  /// The number of unread chats alone. Hiding what the watch shows ([must])
+  /// does not wait for a store that is slow or cannot be read.
+  Future<Map<String, Object?>> _countOnly(
     Client client, {
-    required bool hidden,
+    required bool must,
   }) async {
+    var unread = 0;
     try {
-      await _loaded(client).timeout(const Duration(seconds: 15));
+      await _loaded(client).timeout(Duration(seconds: must ? 3 : 15));
+      unread = WatchChats(_phone.personalOf(client)).unread;
     } catch (_) {
-      // Hiding must not wait for a store that cannot be read.
-      if (hidden) return _hiddenInbox(WatchAccount.of(client), 0);
-      rethrow;
+      if (!must) rethrow;
     }
-    final personal = _phone.personalOf(client);
-    if (hidden) {
-      return _hiddenInbox(WatchAccount.of(client), WatchChats(personal).unread);
-    }
+    return _hiddenInbox(WatchAccount.of(client), unread);
+  }
+
+  Future<WatchInbox> _firstPage(Client client) async {
+    await _loaded(client).timeout(const Duration(seconds: 15));
     return _requests.inbox(
-      personal,
+      _phone.personalOf(client),
       filter: 'main',
       budget: WatchBudget(const Duration(seconds: 10)),
       onDisk: true,
@@ -705,12 +860,13 @@ class WatchBridge {
 
   /// The ids of all watches with the app, asked at most once a minute.
   Future<List<String>?> _connected() async {
+    const keep = Duration(minutes: 1);
     var known = _nodes;
-    if (known == null || known.age.elapsed > const Duration(minutes: 1)) {
+    if (known == null || _until(known.until, keep) == Duration.zero) {
       try {
         known = _nodes = (
           nodes: await _transport.nodes().timeout(const Duration(seconds: 4)),
-          age: Stopwatch()..start(),
+          until: DateTime.now().add(keep),
         );
       } catch (_) {
         return null;
@@ -724,6 +880,8 @@ class WatchBridge {
   Future<void> rulesChanged() async {
     _generation++;
     _nodes = null;
+    // No watch has ever asked for anything: nothing is open or published.
+    if (AppSettings.personalWatchNodes.value.isEmpty) return;
     if (_session.signedOut || !WatchSettings.enabled) {
       _subscribed.clear();
       _requests.closeHistories();

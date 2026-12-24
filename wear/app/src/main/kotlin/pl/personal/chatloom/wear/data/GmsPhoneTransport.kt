@@ -15,7 +15,10 @@ import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -90,6 +93,12 @@ internal class GmsPhoneTransport(private val context: Context) : PhoneTransport 
 
     private fun close(channel: ChannelClient.Channel) {
         channels.close(channel).addOnFailureListener { }
+    }
+
+    override fun phoneChanges(): Flow<Unit> = callbackFlow {
+        val listener = CapabilityClient.OnCapabilityChangedListener { trySend(Unit) }
+        capabilities.addListener(listener, Paths.PHONE_CAPABILITY)
+        awaitClose { capabilities.removeListener(listener, Paths.PHONE_CAPABILITY) }
     }
 
     override suspend fun openLink(nodeId: String, link: String): Boolean = quietly {

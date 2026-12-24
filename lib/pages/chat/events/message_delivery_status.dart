@@ -287,8 +287,8 @@ abstract final class MessageDeliveryActions {
     }
   }
 
-  /// Removes one unsent local echo and retires its outbox attempt (text,
-  /// round). Throws when it could not be removed.
+  /// Retires the outbox attempt of one unsent message, then removes its
+  /// bubble. Throws when either failed; the bubble then stays.
   static Future<void> discard(Event e) async {
     final immediate = PersonalClient.immediateActionOf(e);
     final round = TelegramRoundService.actionOf(e);
@@ -301,10 +301,17 @@ abstract final class MessageDeliveryActions {
       await WatchActions.deleting(e);
       await OutgoingMedia.discard(e);
     }
-    await e.cancelSend();
-    if (immediate != null) {
-      await PersonalClient.of(e.room.client).discardImmediate(immediate);
+    // The same for a text: with the bubble gone and the attempt still open,
+    // a retry (also one from the watch) would send what was deleted.
+    if (immediate != null && !e.status.isSent) {
+      try {
+        await PersonalClient.of(e.room.client).discardImmediate(immediate);
+      } on ImmediateOutboxFailure catch (failure) {
+        // Only the device that wrote the attempt can send it.
+        if (failure.code != 'differentDeviceNeedsReconciliation') rethrow;
+      }
     }
+    await e.cancelSend();
   }
 
   static bool _isRound(Event event) =>

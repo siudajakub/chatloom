@@ -46,9 +46,16 @@ class DataLayerRepositoryTest {
         val phone = FakePhone(scope)
         val store = WatchStore(root)
         var redraws = 0
+        var tiles = 0
+        var complications = 0
         val repo = DataLayerRepository(
             phone, store, scope, StandardTestDispatcher(test.testScheduler),
-            now = { start + test.testScheduler.currentTime }, onSnapshot = { redraws++ },
+            now = { start + test.testScheduler.currentTime },
+            onSnapshot = { tile, complication ->
+                redraws++
+                if (tile) tiles++
+                if (complication) complications++
+            },
         )
 
         init {
@@ -272,10 +279,27 @@ class DataLayerRepositoryTest {
         runCurrent()
         assertEquals(Failure.PhoneUnreachable, seen.last().error)
         app.phone.phone = Phone.Found("phone")
-        app.repo.onPhoneChanged()
+        app.phone.changes.emit(Unit)
         runCurrent()
         assertEquals(listOf("1"), seen.last().value!!.messages.map { it.id })
         assertNull(seen.last().error)
+    }
+
+    @Test
+    fun withoutAScreenNothingRuns() = runTest {
+        val app = App(this)
+        runCurrent()
+        assertEquals(0, app.phone.changes.subscriptionCount.value)
+        app.phone.phone = Phone.Unreachable
+        val (_, viewer) = app.watch(app.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        assertEquals(1, app.phone.changes.subscriptionCount.value)
+        viewer.cancel()
+        advanceTimeBy(LiveUpdates.LINGER_MS + 1)
+        assertEquals(0, app.phone.changes.subscriptionCount.value)
+        app.phone.phone = Phone.Found("phone")
+        advanceTimeBy(600_000)
+        assertTrue(app.phone.requests.map { it.method }.toString(), app.phone.requests.isEmpty())
     }
 
     // Privacy
@@ -539,8 +563,16 @@ class DataLayerRepositoryTest {
         app.phone.answers["inbox"] = { inbox(chat("a")) }
         app.repo.refreshInbox(InboxFilter.Main)
         runCurrent()
+        val nameless = Frame.wrap(inbox(chat("x"), at = start + 1, account = null))!!
+        val before = app.phone.requests.size
+        app.repo.onPublishedInbox(nameless)
+        runCurrent()
+        assertEquals(before, app.phone.requests.size)
+
+        app.watch(app.repo.inbox(InboxFilter.Main))
+        runCurrent()
         val hellos = app.phone.sent("hello").size
-        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("x"), at = start + 1, account = null))!!)
+        app.repo.onPublishedInbox(nameless)
         runCurrent()
         assertEquals(listOf("a"), app.store.inbox(InboxFilter.Main)!!.chats.map { it.id })
         assertEquals(hellos + 1, app.phone.sent("hello").size)
@@ -632,6 +664,118 @@ class DataLayerRepositoryTest {
         assertEquals(1, app.store.inbox(InboxFilter.Main)!!.unread)
         // Only the first one, because the phone had never heard about the lock.
         assertEquals(listOf("hello"), app.phone.requests.map { it.method })
+    }
+
+    @Test
+    fun aSurfaceIsDrawnAgainOnlyForAVisibleChangeAlsoAfterARestart() = runTest {
+        val first = App(this)
+        first.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 1, at = start + 1))!!)
+        runCurrent()
+        assertEquals(1 to 1, first.tiles to first.complications)
+        first.kill()
+
+        val app = App(this)
+        val muted = chat("m", ""","muted":true""")
+        // A muted chat and a field that only the app shows.
+        app.repo.onPublishedInbox(
+            Frame.wrap(inbox(chat("a", ""","canSend":true"""), muted, unread = 1, at = start + 2))!!,
+        )
+        assertEquals(0, app.redraws)
+        // The tile with rows does not show the total.
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), muted, unread = 2, at = start + 3))!!)
+        assertEquals(0 to 1, app.tiles to app.complications)
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("b"), chat("a"), muted, unread = 2, at = start + 4))!!)
+        assertEquals(1 to 1, app.tiles to app.complications)
+        assertTrue(app.phone.requests.isEmpty())
+        assertFalse("secret" in File(root, "content/drawn").readText())
+    }
+
+    @Test
+    fun hidingAndWipingAlwaysDrawBothSurfaces() = runTest {
+        val app = App(this)
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 1, at = start + 1))!!)
+        runCurrent()
+        val hidden = Frame.wrap("""{"account":"acc","hidden":true,"unread":1,"updatedAt":${start + 60_000}}""")!!
+        app.repo.onPublishedInbox(hidden)
+        runCurrent()
+        // Once, although the number has stayed the same.
+        assertEquals(2 to 2, app.tiles to app.complications)
+        app.repo.onPublishedInbox(hidden)
+        runCurrent()
+        assertEquals(2, app.redraws)
+
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 1, at = start + 70_000))!!)
+        app.phone.answers["pin"] = { "!signed_out" }
+        app.repo.pin("a", true)
+        runCurrent()
+        assertEquals(4 to 3, app.tiles to app.complications)
+        assertFalse("secret" in disk())
+    }
+
+    @Test
+    fun aLockRemovedWhileTheAppWasNotRunningIsDrawn() = runTest {
+        val first = App(this)
+        first.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), unread = 1, at = start + 1))!!)
+        runCurrent()
+        first.kill()
+        val app = App(this)
+        app.phone.secure = false
+        runCurrent()
+        assertEquals(1 to 1, app.tiles to app.complications)
+        assertFalse("secret" in disk())
+    }
+
+    @Test
+    fun unchangedFilesAreNotWrittenAgain() = runTest {
+        val app = App(this)
+        app.phone.answers["inbox"] = { inbox(chat("a"), unread = 1) }
+        app.repo.refreshInbox(InboxFilter.Main)
+        runCurrent()
+        val files = listOf("content/inbox-main.json", "content/hello.json", "content/drawn", "secure", "account").map { File(root, it) }
+        files.forEach { assertTrue(it.name, it.setLastModified(1_000)) }
+        app.kill()
+
+        val restarted = App(this)
+        restarted.phone.answers["inbox"] = { inbox(chat("a"), unread = 1, at = start + 5) }
+        restarted.watch(restarted.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        assertEquals(1, restarted.phone.sent("inbox").size)
+        files.forEach { assertEquals(it.name, 1_000L, it.lastModified()) }
+    }
+
+    @Test
+    fun aPublishedListThatIsAlreadyShownIsNotAskedForAgain() = runTest {
+        val app = App(this)
+        val private = chat("p", ""","ephemeral":true""")
+        app.phone.answers["inbox"] = { inbox(chat("a"), private, unread = 1) }
+        app.watch(app.repo.inbox(InboxFilter.Main))
+        runCurrent()
+        val asked = app.phone.sent("inbox").size
+        val withoutPreview = private.replace("secret p", "")
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), withoutPreview, unread = 1, at = start + 1))!!)
+        runCurrent()
+        assertEquals(asked, app.phone.sent("inbox").size)
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("b"), chat("a"), withoutPreview, unread = 2, at = start + 2))!!)
+        runCurrent()
+        assertEquals(asked + 1, app.phone.sent("inbox").size)
+    }
+
+    @Test
+    fun aWatchWithoutALockAsksOnlyOnceWhetherContentIsAllowed() = runTest {
+        val first = App(this)
+        first.phone.secure = false
+        first.phone.answers["inbox"] = { inbox(chat("a")) }
+        first.repo.onPublishedInbox(Frame.wrap(inbox(chat("a"), at = start + 1))!!)
+        runCurrent()
+        assertEquals(1, first.phone.sent("inbox").size)
+        first.kill()
+
+        val app = App(this)
+        app.phone.secure = false
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("b"), at = start + 2))!!)
+        runCurrent()
+        assertTrue(app.phone.requests.isEmpty())
+        assertEquals("b", app.store.inbox(InboxFilter.Main)!!.chats.first().id)
     }
 
     // Sending
@@ -879,6 +1023,53 @@ class DataLayerRepositoryTest {
         val restarted = App(this)
         assertEquals(1_000, restarted.repo.image("r0", 480)!!.size)
         assertTrue(restarted.phone.requests.isEmpty())
+    }
+
+    @Test
+    fun theSameImageIsNotFetchedTwiceAtOnce() = runTest {
+        val app = App(this)
+        val data = Base64.getEncoder().encodeToString(ByteArray(10) { 5 })
+        app.phone.answers["image"] = FakePhone.after(1_000, """{"data":"$data"}""")
+        val first = async { app.repo.image("r", 80) }
+        val second = async { app.repo.image("r", 80) }
+        runCurrent()
+        assertEquals(1, app.phone.sent("image").size)
+        // The row that asked first is scrolled away: the other one still gets its picture.
+        first.cancel()
+        assertEquals(10, second.await()!!.size)
+        assertEquals(10, app.repo.image("r", 80)!!.size)
+        assertEquals(2, app.phone.sent("image").size)
+    }
+
+    @Test
+    fun theFirstPictureOfAChatOnTheTileIsDrawn() = runTest {
+        val app = App(this)
+        val data = Base64.getEncoder().encodeToString(ByteArray(10) { 5 })
+        app.phone.answers["image"] = { """{"data":"$data"}""" }
+        app.repo.onPublishedInbox(Frame.wrap(inbox(chat("a", ""","avatar":"face""""), at = start + 1))!!)
+        runCurrent()
+        app.repo.image("other", 76)
+        runCurrent()
+        assertEquals(1 to 1, app.tiles to app.complications)
+        app.repo.image("face", 76)
+        app.repo.image("face", 480)
+        runCurrent()
+        assertEquals(2 to 1, app.tiles to app.complications)
+    }
+
+    @Test
+    fun aFullImageCacheDropsTheOldest() {
+        val store = WatchStore(root, imageBytes = 1_000)
+        val folder = File(root, "content/images")
+        repeat(12) { index ->
+            store.saveImage("r$index", 80, ByteArray(100) { index.toByte() })
+            folder.listFiles()!!.filter { it.lastModified() > 1_000_000 }.forEach { it.setLastModified(1_000L * (index + 1)) }
+        }
+        assertTrue(folder.listFiles()!!.sumOf { it.length() } <= 1_000)
+        assertNull(store.image("r0", 80))
+        assertEquals(100, store.image("r11", 80)!!.size)
+        assertTrue(store.hasImage("r11"))
+        assertFalse(store.hasImage("r0"))
     }
 
     @Test

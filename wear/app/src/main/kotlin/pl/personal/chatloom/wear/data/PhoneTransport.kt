@@ -2,6 +2,7 @@
 package pl.personal.chatloom.wear.data
 
 import java.io.File
+import kotlinx.coroutines.flow.Flow
 
 internal object Paths {
     const val REQUEST = "/chatloom/v1/req"
@@ -27,6 +28,9 @@ internal interface PhoneTransport {
 
     /** False when the file did not leave the watch completely. */
     suspend fun sendFile(nodeId: String, path: String, file: File): Boolean
+
+    /** Emits when the phone comes within reach or goes; only while collected. */
+    fun phoneChanges(): Flow<Unit>
 
     suspend fun openLink(nodeId: String, link: String): Boolean
 }

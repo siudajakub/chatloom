@@ -30,13 +30,17 @@ class WatchHistory {
     WatchChat chat,
     PersonalClient personal,
   ) async {
-    final timelines = <String, Timeline>{};
-    for (final source in chat.sources) {
-      // An invitation has no history to show yet.
-      if (source.membership != Membership.join) continue;
-      timelines[source.id] = await source.getTimeline(limit: _pageSize);
-    }
-    return WatchHistory._(chat, personal, timelines);
+    final sources = [
+      for (final source in chat.sources)
+        // An invitation has no history to show yet.
+        if (source.membership == Membership.join) source,
+    ];
+    final opened = await Future.wait([
+      for (final source in sources) source.getTimeline(limit: _pageSize),
+    ], cleanUp: (timeline) => timeline.cancelSubscriptions());
+    return WatchHistory._(chat, personal, {
+      for (final (index, source) in sources.indexed) source.id: opened[index],
+    });
   }
 
   void close() {

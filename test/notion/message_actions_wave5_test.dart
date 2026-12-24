@@ -7,12 +7,15 @@ import 'dart:async';
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/pages/chat/conversation_message_actions.dart';
 import 'package:chatloom/pages/chat/conversation_message_gestures.dart';
+import 'package:chatloom/pages/chat/events/message_delivery_status.dart';
 import 'package:chatloom/pages/chat/message_deletion.dart';
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/copy_notice.dart';
 import 'package:chatloom/personal/deleted_messages.dart';
+import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/message_delivery.dart';
 import 'package:chatloom/personal/network_rejections.dart';
+import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/ui/forward_sheet.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -84,6 +87,17 @@ class _Own extends Event {
 
   @override
   Future<void> cancelSend() async => cancels++;
+}
+
+/// An outbox that cannot write, or whose attempt another device wrote.
+class _Outbox extends ConversationPersonal {
+  _Outbox(super.client);
+  String? failure;
+  @override
+  Future<void> discardImmediate(String actionId) async {
+    if (failure case final code?) throw ImmediateOutboxFailure(code);
+    await super.discardImmediate(actionId);
+  }
 }
 
 Widget _host(Client client, Widget child) => Provider<MatrixState>.value(
@@ -292,6 +306,57 @@ void main() {
       await tester.pump();
       expect(MessageDeletions.debugLandingWatches, open);
       MessageDeletions.debugReset(client);
+    });
+
+    testWidgets('an unsent message keeps its bubble until the outbox has '
+        'noted the deletion', (tester) async {
+      final client = ConversationClient();
+      final personal = _Outbox(client)..failure = 'storageUnavailable';
+      PersonalClient.debugUse(client, personal);
+      addTearDown(personal.dispose);
+      final room = _Room(client, '!unsent:example.invalid');
+      _Own unsent(String action) => _Own(
+        room: room,
+        id: 'immediate-$action',
+        status: EventStatus.error,
+        unsigned: {'transaction_id': 'immediate-$action'},
+      );
+      final first = unsent('first'), other = unsent('other');
+      final timeline = Timeline(
+        room: room,
+        chunk: TimelineChunk(events: [first, other]),
+      );
+      addTearDown(timeline.cancelSubscriptions);
+      late BuildContext context;
+      await tester.pumpWidget(
+        _host(
+          client,
+          Builder(
+            builder: (c) {
+              context = c;
+              return const SizedBox.shrink();
+            },
+          ),
+        ),
+      );
+      await MessageDeliveryActions.delete(context, first, timeline);
+      await tester.pump();
+      expect(first.cancels, 0);
+      expect(
+        find.text('The unsent message could not be removed.'),
+        findsOneWidget,
+      );
+
+      personal.failure = null;
+      await MessageDeliveryActions.delete(context, first, timeline);
+      expect(personal.discarded, ['first']);
+      expect(first.cancels, 1);
+
+      // Never sent from here, so nothing keeps its bubble.
+      personal.failure = 'differentDeviceNeedsReconciliation';
+      await MessageDeliveryActions.discard(other);
+      expect(other.cancels, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
   });
 

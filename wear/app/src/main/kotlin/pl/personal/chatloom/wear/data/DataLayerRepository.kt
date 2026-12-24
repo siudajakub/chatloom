@@ -6,6 +6,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 import java.util.UUID
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -17,10 +20,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -38,6 +43,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import pl.personal.chatloom.wear.surface.drawn
 
 /**
  * The phone's session as seen from the watch. Memory first, then app-private
@@ -55,8 +61,8 @@ internal class DataLayerRepository(
     private val io: CoroutineDispatcher,
     private val appVersion: String = "",
     private val now: () -> Long = System::currentTimeMillis,
-    /** The stored inbox that the tile and the complication show has changed. */
-    private val onSnapshot: () -> Unit = {},
+    /** The tile, the complication or both would now draw something else. */
+    private val onSnapshot: (tile: Boolean, complication: Boolean) -> Unit = { _, _ -> },
 ) : WatchRepository {
     private class InboxState {
         val flow = MutableStateFlow(Loaded<Inbox>(null))
@@ -80,6 +86,9 @@ internal class DataLayerRepository(
     /** A media file on its way; without a [target] it stays in memory. */
     private class Incoming(val target: File?, val epoch: Int, val arrived: CompletableDeferred<Outcome<VoiceAudio>>)
 
+    /** Callers come from the main thread; binder calls and JSON must not run there. */
+    private val work: CoroutineContext = scope.coroutineContext[ContinuationInterceptor] ?: EmptyCoroutineContext
+
     private val lock = Any()
     private var epoch = 0
     private var lastSecure: Boolean? = null
@@ -97,7 +106,6 @@ internal class DataLayerRepository(
     /** `signed_out` answers in a row, although `hello` had just named an account. */
     private var refusals = 0
     private var helloFailure: Failure? = null
-    private var surface: Any? = null
 
     private val linkState = MutableStateFlow(Link.Connecting)
     private val helloState = MutableStateFlow(Hello())
@@ -110,6 +118,7 @@ internal class DataLayerRepository(
     private val client = PhoneClient(transport, onLink = { linkState.value = it }, onReported = ::onReported)
     private val images = ImageMemory(4 * 1024 * 1024)
     private val imageSlots = Semaphore(2)
+    private val imagesOnTheWay = Shared<ByteArray?>()
     private val privateRefs = HashSet<String>()
     private val mediaWaiting = HashMap<String, Incoming>()
     private var helloDone = false
@@ -129,7 +138,10 @@ internal class DataLayerRepository(
     /** The first job on [io]: nothing is written before the old state is read. */
     private val restored = scope.launch(io) {
         val secure = transport.secure
-        if (store.filledSecure == true && !secure) store.wipeContent()
+        if (store.filledSecure == true && !secure) {
+            store.wipeContent()
+            updateSurfaces(null)
+        }
         store.filledSecure = secure
         val oldest = now() - KEEP_UNSENT_MS
         val old = store.outbox().filter { send ->
@@ -140,20 +152,29 @@ internal class DataLayerRepository(
         val main = store.inbox(InboxFilter.Main)
         val reported = store.reportedSecure
         val owner = store.account
+        val allowed = store.contentAllowed
         synchronized(lock) {
             lastSecure = secure
             reportedSecure = reported
             account = owner
             outbox.update { old + it }
-            surface = main?.surfaceKey()
             if (epoch == 0) {
+                contentAllowed = allowed
                 hello?.let { helloState.value = it }
                 if (main != null) inboxes.getValue(InboxFilter.Main).flow.update {
                     if (it.value == null) Loaded(main, stale = true) else it
                 }
             }
         }
-        store.deleteVoiceExcept(outbox.value.mapTo(HashSet()) { it.actionId })
+        // A job of its own: the first screen waits for this one.
+        scope.launch(io) { store.deleteVoiceExcept(outbox.value.mapTo(HashSet()) { it.actionId }) }
+    }
+
+    init {
+        // A phone that comes back only matters to an open screen.
+        scope.launch {
+            live.active.collectLatest { if (it) transport.phoneChanges().collect { onPhoneChanged() } }
+        }
     }
 
     // Inbox
@@ -182,7 +203,7 @@ internal class DataLayerRepository(
             }
             live.leave(LiveUpdates.INBOX)
         }
-    }
+    }.flowOn(work)
 
     override suspend fun refreshInbox(filter: InboxFilter) {
         restored.join()
@@ -215,7 +236,10 @@ internal class DataLayerRepository(
                 // Pages that could not be asked for again keep their last known rows.
                 val tail = if (last.hasMore) old.drop(offset).filter { it.id !in collected } else emptyList()
                 state.offset = offset + tail.size
-                contentAllowed = true
+                if (!contentAllowed) {
+                    contentAllowed = true
+                    scope.launch(io) { store.contentAllowed = true }
+                }
                 if (helloState.value.hidden) greeting.kick()
                 setInbox(filter, state, last.copy(chats = collected.values + tail))
             }
@@ -259,13 +283,19 @@ internal class DataLayerRepository(
 
     /** Under [lock]. */
     private fun saveInbox(filter: InboxFilter, inbox: Inbox) {
-        val key = inbox.surfaceKey()
-        val changed = filter == InboxFilter.Main && key != surface
-        if (filter == InboxFilter.Main) surface = key
         scope.launch(io) {
-            store.saveInbox(filter, inbox)
-            if (changed) onSnapshot()
+            val stored = store.saveInbox(filter, inbox)
+            if (filter == InboxFilter.Main) updateSurfaces(stored)
         }
+    }
+
+    /** On [io]. Asks a surface to draw only when it would look different, and after a wipe always. */
+    private fun updateSurfaces(stored: Inbox?) {
+        val before = store.drawn
+        val after = drawn(stored)
+        if (after == before) return
+        onSnapshot(after.tile != before?.tile, after.complication != before?.complication)
+        store.drawn = after
     }
 
     override suspend fun loadMoreInbox(filter: InboxFilter): Outcome<Unit> {
@@ -345,7 +375,7 @@ internal class DataLayerRepository(
         } finally {
             live.leave(chatId)
         }
-    }
+    }.flowOn(work)
 
     private fun threadState(chatId: String): ThreadState = synchronized(lock) {
         threads.getOrPut(chatId) {
@@ -778,18 +808,25 @@ internal class DataLayerRepository(
 
     // Images and files
 
-    override suspend fun image(ref: String, px: Int): ByteArray? {
+    override suspend fun image(ref: String, px: Int): ByteArray? = withContext(work) { findImage(ref, px) }
+
+    private suspend fun findImage(ref: String, px: Int): ByteArray? {
         restored.join()
         guardLock()
         val size = px.coerceIn(1, 480)
         val key = "$size $ref"
         images[key]?.let { return it }
         val before = synchronized(lock) { epoch }
+        // What was asked for before a wipe is no answer to a question after it.
+        return imagesOnTheWay.run("$before $key") { loadImage(ref, size, key, before) }
+    }
+
+    private suspend fun loadImage(ref: String, size: Int, key: String, before: Int): ByteArray? {
+        images[key]?.let { return it }
         withContext(io) { store.image(ref, size) }?.let { stored ->
             return if (commit(before) { images[key] = stored }) stored else null
         }
         return imageSlots.withPermit {
-            images[key]?.let { return it }
             if (images.missing(key, now())) return null
             val fetched = query("image", ImageAnswer.serializer(), retryNotReady = false) {
                 put("ref", ref)
@@ -810,16 +847,32 @@ internal class DataLayerRepository(
             commit(fetched.epoch) {
                 current = true
                 images[key] = bytes
-                if (ref !in privateRefs) scope.launch(io) { store.saveImage(ref, size, bytes) }
+                if (ref !in privateRefs) {
+                    val onTile = tileShows(ref)
+                    scope.launch(io) {
+                        // So far the tile has drawn an initial.
+                        val first = onTile && !store.hasImage(ref)
+                        store.saveImage(ref, size, bytes)
+                        if (first) onSnapshot(true, false)
+                    }
+                }
             }
             bytes.takeIf { current }
         }
     }
 
+    private fun tileShows(avatar: String): Boolean {
+        val inbox = inboxes.getValue(InboxFilter.Main).flow.value.value?.stored() ?: return false
+        return !inbox.hidden && inbox.glance && inbox.recentChats().any { it.avatar == avatar }
+    }
+
     @kotlinx.serialization.Serializable
     private data class ImageAnswer(val data: String = "")
 
-    override suspend fun voiceAudio(chatId: String, messageId: String): Outcome<VoiceAudio> {
+    override suspend fun voiceAudio(chatId: String, messageId: String): Outcome<VoiceAudio> =
+        withContext(work) { findAudio(chatId, messageId) }
+
+    private suspend fun findAudio(chatId: String, messageId: String): Outcome<VoiceAudio> {
         restored.join()
         guardLock()
         val private = isEphemeral(chatId)
@@ -886,15 +939,16 @@ internal class DataLayerRepository(
         synchronized(lock) { mediaWaiting[requestId] }?.arrived?.complete(audio ?: Outcome.Failed(Failure.Timeout))
     }
 
-    override suspend fun openOnPhone(chatId: String?): Outcome<Unit> {
+    override suspend fun openOnPhone(chatId: String?): Outcome<Unit> = withContext(work) {
         restored.join()
-        val node = when (val phone = transport.findPhone()) {
-            is Phone.Found -> phone.nodeId
-            Phone.NoApp -> return Outcome.Failed(Failure.NoPhoneApp)
-            Phone.Unreachable -> return Outcome.Failed(Failure.PhoneUnreachable)
+        when (val phone = transport.findPhone()) {
+            is Phone.Found -> {
+                val link = chatId?.let(::chat)?.link ?: APP_LINK
+                if (transport.openLink(phone.nodeId, link)) Outcome.Ok(Unit) else Outcome.Failed(Failure.PhoneUnreachable)
+            }
+            Phone.NoApp -> Outcome.Failed(Failure.NoPhoneApp)
+            Phone.Unreachable -> Outcome.Failed(Failure.PhoneUnreachable)
         }
-        val link = chatId?.let(::chat)?.link ?: APP_LINK
-        return if (transport.openLink(node, link)) Outcome.Ok(Unit) else Outcome.Failed(Failure.PhoneUnreachable)
     }
 
     // What the phone sends on its own
@@ -942,7 +996,7 @@ internal class DataLayerRepository(
         if (inbox.hidden) {
             // A phone that refuses publishes an empty, hidden list as well.
             if (!refusing) {
-                if (synchronized(lock) { adopt(inbox.account) }) greeting.kick()
+                if (synchronized(lock) { adopt(inbox.account) } && watched()) greeting.kick()
                 hide(inbox.unread)
                 // Hidden here can also mean "not on the watch face": the screens ask for themselves.
                 refreshVisible()
@@ -950,13 +1004,15 @@ internal class DataLayerRepository(
             return settleDisk()
         }
         if (inbox.account == null && synchronized(lock) { account } != null) {
-            // Nobody knows whose rows these are: the phone's answers do.
-            greeting.ensure()
-            state.refresher.kick()
+            // Nobody knows whose rows these are: the phone's answers do. The next screen asks by itself.
+            if (watched()) {
+                greeting.ensure()
+                state.refresher.kick()
+            }
             return settleDisk()
         }
         val changed = synchronized(lock) { adopt(inbox.account) }
-        if (changed) {
+        if (changed && watched()) {
             greeting.kick()
             refreshVisible()
         }
@@ -965,7 +1021,8 @@ internal class DataLayerRepository(
             // waited for: the answer arrives on the thread this may be running on.
             state.refresher.kick()
         } else if (InboxFilter.Main in shownFilters.value && !changed) {
-            state.refresher.kick()
+            // Usually the event about the same change has fetched it already.
+            if (!state.flow.value.covers(inbox)) state.refresher.kick()
         } else {
             synchronized(lock) {
                 // Wiped or signed out since: these rows have no owner here any more.
@@ -985,6 +1042,19 @@ internal class DataLayerRepository(
         live.wake()
         if (synchronized(lock) { refused != null }) refreshVisible()
     }
+
+    /** Whether the list shown is fresh and has everything the [published] one tells. */
+    private fun Loaded<Inbox>.covers(published: Inbox): Boolean {
+        val shown = value ?: return false
+        // Play services store the published list, so it leaves out these previews.
+        fun Chat.asPublished() = if (ephemeral) copy(preview = "", previewSender = null) else this
+        return !stale && error == null && shown.unread == published.unread && shown.glance == published.glance &&
+            shown.chats.size >= published.chats.size &&
+            published.chats.indices.all { shown.chats[it].asPublished() == published.chats[it].asPublished() }
+    }
+
+    /** Whether any screen shows content. Without one, whatever is missing is fetched when one opens. */
+    private fun watched() = shownFilters.value.isNotEmpty() || live.chats().isNotEmpty()
 
     private suspend fun settleDisk() = withContext(io) { }
 
@@ -1072,6 +1142,15 @@ internal class DataLayerRepository(
         timeoutMs: Long = PhoneClient.TIMEOUT_MS,
         id: String = UUID.randomUUID().toString(),
         params: JsonObjectBuilder.() -> Unit,
+    ): Fetched<T> = withContext(work) { ask(method, decoder, retryNotReady, timeoutMs, id, params) }
+
+    private suspend fun <T> ask(
+        method: String,
+        decoder: DeserializationStrategy<T>,
+        retryNotReady: Boolean,
+        timeoutMs: Long,
+        id: String,
+        params: JsonObjectBuilder.() -> Unit,
     ): Fetched<T> {
         guardLock()
         var tries = 0
@@ -1137,7 +1216,7 @@ internal class DataLayerRepository(
             refusals++
             forget(Failure.SignedOut)
         }
-        greeting.kick()
+        if (watched()) greeting.kick()
     }
 
     /** The phone's own word: nothing to ask until something changes. */
@@ -1196,10 +1275,13 @@ internal class DataLayerRepository(
             return@synchronized
         }
         wipe(Loaded(hidden), Loaded(null, error = Failure.ContentHidden))
-        saveInbox(InboxFilter.Main, hidden)
     }
 
-    /** Under [lock]. Unsent messages stay: they are the user's own and are not shown while hidden. */
+    /**
+     * Under [lock]. Unsent messages stay: they are the user's own and are not
+     * shown while hidden. [inbox] is what the lists hold instead: nothing, or
+     * a hidden list without chats.
+     */
     private fun wipe(inbox: Loaded<Inbox>, thread: Loaded<Thread>) {
         epoch++
         contentAllowed = false
@@ -1208,10 +1290,10 @@ internal class DataLayerRepository(
         threads.values.forEach { it.flow.value = thread; it.cacheRead = true }
         images.clear()
         privateRefs.clear()
-        surface = null
         scope.launch(io) {
             store.wipeContent()
-            onSnapshot()
+            inbox.value?.let { store.saveInbox(InboxFilter.Main, it) }
+            updateSurfaces(inbox.value)
         }
     }
 
@@ -1256,10 +1338,7 @@ internal class DataLayerRepository(
     }
 }
 
-/** What the tile and the complication draw; anything else changing is no reason to redraw them. */
-internal fun Inbox.surfaceKey(): Any =
-    if (!glance) listOf(hidden, unread) else listOf(hidden, unread, recentChats().map { it.copy(ts = 0, link = null) })
-
+/** The chats on the tile. */
 internal fun Inbox.recentChats(): List<Chat> =
     chats.filterNot { it.muted }.sortedByDescending { it.ts }.take(3)
 

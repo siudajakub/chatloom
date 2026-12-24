@@ -68,6 +68,29 @@ abstract interface class WatchGuard {
   Future<void> allow();
 }
 
+/// One page of the phone's inbox. What only the phone's store knows is read
+/// in [complete], so that a look for changes costs no disk access.
+class WatchInbox {
+  WatchInbox._(
+    this._chats, {
+    required this.head,
+    required this.rows,
+    required this.hasMore,
+  });
+
+  final WatchChats _chats;
+  final Map<String, Object?> head;
+  final List<WatchRow> rows;
+  final bool hasMore;
+
+  /// The page as a protocol `Inbox`.
+  Future<Map<String, Object?>> complete() async => {
+    ...head,
+    'chats': await Future.wait(rows.map(_chats.complete)),
+    'hasMore': hasMore,
+  };
+}
+
 /// Answers the content and action methods of `wear/PROTOCOL.md` for one
 /// signed-in account. Whether a request may be answered at all, and the last
 /// look at the rules before its answer leaves, is up to the caller.
@@ -114,7 +137,7 @@ class WatchRequests {
 
   Future<Map<String, Object?>> _inbox(_Call call) async {
     final params = call.params;
-    return inbox(
+    final page = await inbox(
       call.personal,
       filter: params.optionalText('filter', max: 16) ?? 'main',
       query: params.optionalText('query', max: 200) ?? '',
@@ -122,6 +145,7 @@ class WatchRequests {
       limit: params.number('limit', min: 1, max: 30, orElse: 20),
       budget: call.budget,
     );
+    return page.complete();
   }
 
   /// What every inbox says about itself, with or without its chats.
@@ -139,8 +163,9 @@ class WatchRequests {
     'updatedAt': DateTime.now().millisecondsSinceEpoch,
   };
 
-  /// One page of the phone's inbox. [onDisk] is the published snapshot.
-  Future<Map<String, Object?>> inbox(
+  /// One page of the phone's inbox, as far as memory tells. [onDisk] is the
+  /// published snapshot.
+  Future<WatchInbox> inbox(
     PersonalClient personal, {
     required String filter,
     String query = '',
@@ -152,32 +177,38 @@ class WatchRequests {
     var chats = WatchChats(personal);
     final rooms = chats.select(filter, query: query);
     final page = rooms.skip(offset).take(limit).toList(growable: false);
-    await _loadStates([
+    final waited = await _loadStates([
       for (final room in page) ...chats.of(room).sources,
     ], budget);
-    // The inbox may have changed while the states were read.
-    chats = WatchChats(personal);
-    return {
-      ...inboxHead(
+    // The inbox may have changed meanwhile.
+    if (waited) chats = WatchChats(personal);
+    return WatchInbox._(
+      chats,
+      head: inboxHead(
         account: WatchAccount.of(personal.client),
         hidden: false,
         unread: chats.unread,
       ),
-      'chats': [for (final room in page) await chats.row(room, onDisk: onDisk)],
-      'hasMore': rooms.length > offset + page.length,
-    };
+      rows: [for (final room in page) chats.quickRow(room, onDisk: onDisk)],
+      hasMore: rooms.length > offset + page.length,
+    );
   }
 
   /// Whether a chat's messages disappear is only known once its stored state
-  /// is read (local database). A chat not read in time counts as ephemeral.
-  Future<void> _loadStates(Iterable<Room> rooms, WatchBudget budget) =>
-      budget.tryWait(
-        () => Future.wait([
-          for (final room in rooms)
-            if (room.partial) loadRoomState(room),
-        ]),
-        atMost: const Duration(seconds: 4),
-      );
+  /// is read (local database, once per process). A chat not read in time
+  /// counts as ephemeral. Returns whether anything had to be read.
+  Future<bool> _loadStates(Iterable<Room> rooms, WatchBudget budget) async {
+    final partial = [
+      for (final room in rooms)
+        if (room.partial) room,
+    ];
+    if (partial.isEmpty) return false;
+    await budget.tryWait(
+      () => Future.wait(partial.map(loadRoomState)),
+      atMost: const Duration(seconds: 4),
+    );
+    return true;
+  }
 
   Future<Map<String, Object?>> _messages(_Call call) async {
     final params = call.params;

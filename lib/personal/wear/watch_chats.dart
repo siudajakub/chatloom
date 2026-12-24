@@ -54,6 +54,20 @@ class WatchChat {
   bool owns(String? roomId) => sources.any((source) => source.id == roomId);
 }
 
+typedef _Preview = ({String text, String? sender, Event? deleted});
+
+/// A row of the watch's list as far as the phone's memory tells.
+class WatchRow {
+  const WatchRow(this.json, {this.deleted});
+
+  /// A protocol `Chat`.
+  final Map<String, Object?> json;
+
+  /// The last message, when it was deleted and the preview is the one before
+  /// it: only the phone's store knows that one (see [WatchChats.complete]).
+  final Event? deleted;
+}
+
 /// The phone's inbox for the watch: the same records, order, names and
 /// previews as the phone's own list.
 class WatchChats {
@@ -155,9 +169,12 @@ class WatchChats {
     ];
   }
 
-  /// [room]'s row as a protocol `Chat`. [onDisk] leaves the preview of an
-  /// ephemeral chat out: the published inbox is stored on the watch.
-  Future<Map<String, Object?>> row(Room room, {bool onDisk = false}) async {
+  /// [room]'s row as a protocol `Chat`.
+  Future<Map<String, Object?>> row(Room room) => complete(quickRow(room));
+
+  /// [room]'s row without waiting for anything. [onDisk] leaves the preview
+  /// of an ephemeral chat out: the published inbox is stored on the watch.
+  WatchRow quickRow(Room room, {bool onDisk = false}) {
     final chat = of(room);
     final record = projection.recordFor(room);
     final metadata = projection.metadataFor(room);
@@ -165,18 +182,18 @@ class WatchChats {
     final target = routed(chat);
     final canSend = target != null;
     final ephemeral = sources.any(roomMayDisappear);
-    final (text, sender) = onDisk && ephemeral
-        ? ('', null)
-        : await preview(chat);
+    final preview = onDisk && ephemeral
+        ? const (text: '', sender: null, deleted: null)
+        : _preview(chat);
     final networks = notionRoomNetworks(projection, room).toList()..sort();
-    return {
+    return WatchRow({
       'id': chat.id,
       'title': watchClip(record.displayName, 200),
       'avatar': ?avatarRef(chat),
       'networks': networks,
       'group': record.isGroup,
-      'preview': text,
-      'previewSender': ?sender,
+      'preview': preview.text,
+      'previewSender': ?preview.sender,
       'ts': record.lastActivity?.millisecondsSinceEpoch ?? 0,
       'unread': record.unreadCount,
       // A manual flag, or messages the server does not count (a muted chat).
@@ -195,25 +212,49 @@ class WatchChats {
       'voice': voiceFormat(target),
       'ephemeral': ephemeral,
       'link': AppDeepLink.chat(chat.room.id),
+    }, deleted: preview.deleted);
+  }
+
+  /// [row] with its preview, which may have to be read from the phone's
+  /// store.
+  Future<Map<String, Object?>> complete(WatchRow row) async {
+    final deleted = row.deleted;
+    if (deleted == null) return row.json;
+    Event? previous;
+    try {
+      previous = previousPreviewEvent(
+        await client.database.getEventList(deleted.room, limit: 30),
+        deletedId: deleted.eventId,
+        previewTypes: client.roomPreviewLastEvents,
+      );
+    } catch (_) {
+      // The stored timeline cannot be read: neutral words below.
+    }
+    return {
+      ...row.json,
+      'preview': previous == null
+          ? englishL10n.noRecentMessages
+          : watchClip(personalPreviewLabel(previous), 200),
+      'previewSender': ?(previous == null ? null : _previewSender(previous)),
     };
   }
 
   /// The inbox preview, by the phone row's rules, and who wrote it (groups
   /// and own messages). A draft is not shown: it can only be finished on the
   /// phone.
-  Future<(String, String?)> preview(WatchChat chat) async {
+  _Preview _preview(WatchChat chat) {
+    _Preview words(String text) => (text: text, sender: null, deleted: null);
     final room = chat.room;
     if (room.membership == Membership.invite) {
       final reason = room
           .getState(EventTypes.RoomMember, client.userID!)
           ?.content['reason'];
-      return (
+      return words(
         reason is String && reason.trim().isNotEmpty
             ? watchClip(reason.trim(), 200)
             : room.isDirectChatForDisplay
             ? englishL10n.newChatRequest
             : englishL10n.inviteGroupChat,
-        null,
       );
     }
     final last = chat.sources
@@ -226,27 +267,19 @@ class WatchChats {
               ? event
               : best,
         );
-    if (last == null) return (englishL10n.noMessagesYet, null);
-    if (HiddenMessages.hides(last)) return ('Removed for you', null);
-    var event = last;
+    if (last == null) return words(englishL10n.noMessagesYet);
+    if (HiddenMessages.hides(last)) return words('Removed for you');
     if (isDeletedForDisplay(last) &&
         KeptMessages.of(last) == null &&
         (AppSettings.hideRedactedEvents.value ||
             MessageDeletions.isCleanup(last))) {
-      Event? previous;
-      try {
-        previous = previousPreviewEvent(
-          await client.database.getEventList(last.room, limit: 30),
-          deletedId: last.eventId,
-          previewTypes: client.roomPreviewLastEvents,
-        );
-      } catch (_) {
-        // The stored timeline cannot be read: neutral words below.
-      }
-      if (previous == null) return (englishL10n.noRecentMessages, null);
-      event = previous;
+      return (text: '', sender: null, deleted: last);
     }
-    return (watchClip(personalPreviewLabel(event), 200), _previewSender(event));
+    return (
+      text: watchClip(personalPreviewLabel(last), 200),
+      sender: _previewSender(last),
+      deleted: null,
+    );
   }
 
   String? _previewSender(Event event) {

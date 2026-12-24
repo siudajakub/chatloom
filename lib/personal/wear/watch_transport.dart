@@ -24,7 +24,10 @@ abstract interface class WatchTransport {
   /// Requests that arrived before this call are delivered now.
   Future<void> ready();
   Future<List<WatchNode>> nodes();
-  Future<void> publishInbox(String json);
+
+  /// Replaces the inbox every watch gets. [urgent] wakes the watch for it;
+  /// otherwise it may arrive up to half an hour later.
+  Future<void> publishInbox(String json, {required bool urgent});
   Future<void> event(String json, Iterable<String> nodeIds);
 
   /// Completes when the native side has read the file completely.
@@ -67,8 +70,8 @@ class ChannelWatchTransport implements WatchTransport {
   ];
 
   @override
-  Future<void> publishInbox(String json) =>
-      _channel.invokeMethod<void>('publishInbox', {'json': json});
+  Future<void> publishInbox(String json, {required bool urgent}) => _channel
+      .invokeMethod<void>('publishInbox', {'json': json, 'urgent': urgent});
 
   @override
   Future<void> event(String json, Iterable<String> nodeIds) => _channel

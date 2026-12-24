@@ -7,11 +7,11 @@ import android.content.Context
 import android.util.Log
 import androidx.wear.tiles.TileService
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
+import java.security.MessageDigest
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Inbox
 import pl.personal.chatloom.wear.data.InboxFilter
 import pl.personal.chatloom.wear.data.WatchGraph
-import pl.personal.chatloom.wear.data.WatchStore
 import pl.personal.chatloom.wear.data.recentChats
 
 /** The tile and the complication. Both draw the stored inbox and never ask the phone. */
@@ -23,12 +23,14 @@ internal object Surfaces {
     const val EXTRA_LAUNCH_TOKEN = "launchToken"
     const val ACTIVITY = "pl.personal.chatloom.wear.MainActivity"
 
-    fun requestUpdate(context: Context) {
+    fun requestUpdate(context: Context, tile: Boolean, complication: Boolean) {
         try {
-            TileService.getUpdater(context).requestUpdate(ChatsTileService::class.java)
-            ComplicationDataSourceUpdateRequester
-                .create(context, ComponentName(context, UnreadComplicationService::class.java))
-                .requestUpdateAll()
+            if (tile) TileService.getUpdater(context).requestUpdate(ChatsTileService::class.java)
+            if (complication) {
+                ComplicationDataSourceUpdateRequester
+                    .create(context, ComponentName(context, UnreadComplicationService::class.java))
+                    .requestUpdateAll()
+            }
         } catch (e: RuntimeException) {
             Log.w("ChatLoomWear", "Surface update failed: ${e.javaClass.simpleName}")
         }
@@ -60,6 +62,28 @@ internal fun surfaceState(inbox: Inbox?, filledSecure: Boolean?, secure: Boolean
     else -> inbox.recentChats().let {
         if (it.isEmpty() && inbox.unread == 0) SurfaceState.Empty else SurfaceState.Chats(inbox.unread, it)
     }
+}
+
+/**
+ * Stands for what each surface draws: equal values, equal pictures. Kept on
+ * disk, because the process often starts only to find out that nothing visible
+ * has changed; the tile's part is a hash, so it holds no names or text.
+ */
+internal data class Drawn(val tile: String, val complication: String)
+
+/** [stored]: the inbox as the surfaces read it, not the longer one on the screens. */
+internal fun drawn(stored: Inbox?): Drawn {
+    val state = surfaceState(stored, filledSecure = null, secure = true)
+    val parts = when (state) {
+        is SurfaceState.Hidden -> listOf("hidden", unreadLabel(state.unread))
+        is SurfaceState.CountOnly -> listOf("count", unreadLabel(state.unread))
+        SurfaceState.Empty -> listOf("empty")
+        // With rows, the tile does not draw the total.
+        is SurfaceState.Chats -> if (state.chats.isEmpty()) listOf("none", unreadLabel(state.unread))
+        else state.chats.flatMap { listOf(it.id, it.title, it.unread, it.tileDetail(), it.avatar) }
+    }
+    val hash = MessageDigest.getInstance("SHA-256").digest(parts.joinToString("\u0000").toByteArray())
+    return Drawn(hash.joinToString("") { "%02x".format(it) }, unreadLabel(state.unread))
 }
 
 internal fun Chat.tileTitle(): String = when {

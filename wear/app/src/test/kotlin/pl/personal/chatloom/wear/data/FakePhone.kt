@@ -4,6 +4,7 @@ package pl.personal.chatloom.wear.data
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -20,12 +21,14 @@ internal class FakePhone(private val scope: CoroutineScope) : PhoneTransport {
     var takesFiles = true
     var active = 0
     var mostActive = 0
+    val changes = MutableSharedFlow<Unit>()
     lateinit var receive: suspend (nodeId: String, body: ByteArray) -> Unit
 
     /** method → raw result JSON, or `!code` for an error. */
     val answers = mutableMapOf<String, suspend (Request) -> String?>()
 
     override suspend fun findPhone() = phone
+    override fun phoneChanges() = changes
 
     override suspend fun send(nodeId: String, path: String, body: ByteArray): Boolean {
         if (!delivers) return false
