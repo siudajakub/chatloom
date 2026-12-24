@@ -60,7 +60,8 @@ class LocalSourceTransport
         FeatureTransport,
         RecentSourceScanner,
         MediaPreflight,
-        BoundedAudioLoader {
+        BoundedAudioLoader,
+        KnownDisappearingChats {
   final FeatureTransport matrix;
   final String socketPath;
 
@@ -248,6 +249,13 @@ class LocalSourceTransport
       throw const WorkerFailure('local_source_binding_mismatch');
     }
     return data;
+  }
+
+  @override
+  Future<bool> knownToDisappear(ConversationRef conversation) async {
+    final Object rooms = matrix;
+    return rooms is KnownDisappearingChats &&
+        await rooms.knownToDisappear(conversation);
   }
 
   @override

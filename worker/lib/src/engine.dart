@@ -129,7 +129,12 @@ class WorkerEngine {
     'waitingKeysSince',
     'keysWokenAt',
     'keysRequeued',
+    reusedMediaKey,
   };
+
+  /// Set on a transcript copied from identical media (a forward): a brief
+  /// written for it later is marked `reused` too.
+  static const reusedMediaKey = 'reusedMedia';
   final Map<String, Cancellation> _cancellations = {};
   final Map<String, Future<void>> _activeReminders = {};
   bool _running = false;
@@ -141,9 +146,17 @@ class WorkerEngine {
   DateTime? _autoScanAt;
   final Map<String, Future<void>> _activeTranscripts = {};
 
-  /// Writes the reply-quote gist of every finished transcript (null: none;
-  /// apps then quote the transcript itself).
+  /// Writes the reply-quote gist of every finished transcript, with a brief
+  /// for longer ones (null: none; apps then show the transcript itself).
   final TranscriptGister? gister;
+
+  /// Accepted `transcript.brief` commands: transcript id → operation id,
+  /// prefixed with [_briefSent] once the paid request may have left. Only a
+  /// few exist at a time; a restart finds them again.
+  static const briefCheckpointPrefix = 'transcript-brief:';
+  static const _briefSent = 'sent ';
+  bool _briefsWaiting = true;
+  Future<void>? _activeBrief;
   Future<void> _largeSlot = Future<void>.value();
   DateTime? _mediaPrunedAt;
   Completer<void>? _wake;
@@ -254,6 +267,7 @@ class WorkerEngine {
     'dictation.cancel',
     'transcript.request',
     'transcript.cancel',
+    'transcript.brief',
     'summary.request',
     'summary.question',
     'summary.cancel',
@@ -416,6 +430,10 @@ class WorkerEngine {
         _cancellations[op.entityId]?.cancel();
         store.saveJob(previous);
         _result(previous, op.opId);
+        return;
+      }
+      if (op.kind == 'transcript.brief') {
+        _acceptBrief(op, previous);
         return;
       }
       if (op.kind == 'transcript.request') {
@@ -790,9 +808,11 @@ class WorkerEngine {
       ..removeWhere((key, _) => _internalJobKeys.contains(key))
       // The text was published with the job's done transition; echoing it
       // in every refusal duplicated it and could exceed the event limit.
-      // Its timestamps likewise (apps keep them while a result has no text).
+      // Its timestamps and brief likewise (apps keep them while a result has
+      // no text).
       ..remove('text')
-      ..remove('timing'),
+      ..remove('timing')
+      ..remove('brief'),
   );
   void _result(Map<String, dynamic> body, String cause) {
     final kind = '${body['kind']}.result';
@@ -833,6 +853,7 @@ class WorkerEngine {
     try {
       _summaries.tick();
       _dictations.tick();
+      _startBrief();
       final pruned = _mediaPrunedAt;
       if (pruned == null ||
           clock().difference(pruned) > const Duration(hours: 1)) {
@@ -1340,6 +1361,7 @@ class WorkerEngine {
       job.remove('pendingResult');
       job.remove('timing'); // Erased with the text it times.
       job.remove('gist'); // And with the text it describes.
+      job.remove('brief');
       job['state'] = 'cancelled';
       job['errorCode'] = 'source_redacted';
       job['revision'] = (job['revision'] as int) + 1;
@@ -1586,8 +1608,10 @@ class WorkerEngine {
         'estimatedCostUsd': result.estimatedCostUsd + gist.costUsd,
         // Timestamps belong to this text only (absent: none).
         'timing': ?result.timing,
-        // So does the reply-quote gist.
+        // So do the reply-quote gist and the brief.
         'gist': ?gist.text,
+        'brief': ?gist.brief,
+        if (result.reused) reusedMediaKey: true,
       };
       latest
         ..remove('retries')
@@ -1595,7 +1619,9 @@ class WorkerEngine {
         ..remove('providerAttemptAt')
         ..remove('pendingResult')
         ..remove('timing')
-        ..remove('gist');
+        ..remove('gist')
+        ..remove('brief')
+        ..remove(reusedMediaKey);
       if (redacted == null) {
         latest['pendingResult'] = values;
         _parkOnSource(latest);
@@ -1777,13 +1803,15 @@ class WorkerEngine {
     return removed;
   }
 
-  /// The reply-quote gist of [result] and what it cost. A short transcript
-  /// is its own gist; a known gist (identical media) is reused; otherwise
-  /// one request to [gister], within an automatic job's daily budget. A
-  /// failed gist never fails the transcript: apps quote the text instead.
+  /// The reply-quote gist and the brief of [result] and what they cost. A
+  /// short transcript is its own gist; a known gist (identical media) is
+  /// reused with its brief; otherwise one request to [gister], within an
+  /// automatic job's daily budget. A brief request refused without charge
+  /// falls back to the plain gist once. A failure never fails the
+  /// transcript: apps show the text instead.
   /// The transcript is kept as the pending result first, so a crash during
   /// the request still publishes it (see [recover]).
-  Future<({String? text, double costUsd})> _gist(
+  Future<({String? text, Map<String, Object?>? brief, double costUsd})> _gist(
     Map<String, dynamic> job,
     TranscriptionResult result,
     bool automatic,
@@ -1794,35 +1822,272 @@ class WorkerEngine {
         normalizeTranscriptGist(result.gist);
     final provider = gister;
     if (known != null ||
+        result.brief != null ||
         provider == null ||
         !provider.configured ||
         transcriptGistOneLine(result.text).isEmpty) {
-      return (text: known, costUsd: 0.0);
+      return (text: known, brief: result.brief, costUsd: 0.0);
     }
-    final ceiling = provider.ceilingUsd(result.text);
+    var ceiling = provider.ceilingUsd(result.text);
     final id = job['id'] as String;
     if (automatic &&
         autoSpent(excluding: id) + result.estimatedCostUsd + ceiling >
             autoPolicy().dailyBudgetUsd) {
-      return (text: null, costUsd: 0.0);
+      return (text: null, brief: null, costUsd: 0.0);
     }
-    job['pendingResult'] = {
-      'text': result.text,
-      'durationSeconds': result.durationSeconds,
-      // Reserved: the gist request may be paid even if its answer is lost.
-      'estimatedCostUsd': result.estimatedCostUsd + ceiling,
-      'timing': ?result.timing,
-    };
-    store.saveJob(job);
+    void reserve() {
+      job['pendingResult'] = {
+        'text': result.text,
+        'durationSeconds': result.durationSeconds,
+        // Reserved: the request may be paid even if its answer is lost.
+        'estimatedCostUsd': result.estimatedCostUsd + ceiling,
+        'timing': ?result.timing,
+        if (result.reused) reusedMediaKey: true,
+      };
+      store.saveJob(job);
+    }
+
+    reserve();
     try {
+      if (transcriptWantsBrief(result.text)) {
+        try {
+          final described = await provider.describe(result.text, cancel, () {});
+          final brief = described.brief;
+          return (
+            text: described.gist,
+            brief: (result.reused ? brief?.asReused() : brief)?.encode(),
+            costUsd: described.costUsd,
+          );
+        } on WorkerFailure catch (e) {
+          if (e.code == 'cancelled' || _paid(e)) rethrow;
+          // Refused without charge (no host at that price, for example): the
+          // reply quote still gets its gist. A job cancelled meanwhile must
+          // not be saved again.
+          cancel.check();
+          ceiling = provider.gistCeilingUsd(result.text);
+          reserve();
+        }
+      }
       final gist = await provider.gist(result.text, cancel, () {});
-      return (text: gist.text, costUsd: gist.costUsd);
+      return (text: gist.text, brief: null, costUsd: gist.costUsd);
     } on WorkerFailure catch (e) {
       if (e.code == 'cancelled') rethrow;
-      return (text: null, costUsd: e is PaidRequestUnknown ? ceiling : 0.0);
+      return (text: null, brief: null, costUsd: _paid(e) ? ceiling : 0.0);
     } catch (_) {
       cancel.check();
-      return (text: null, costUsd: ceiling);
+      return (text: null, brief: null, costUsd: ceiling);
+    }
+  }
+
+  /// Whether a failed gist or brief request was, or may have been, paid.
+  static bool _paid(WorkerFailure failure) =>
+      failure is PaidRequestUnknown || failure is PaidGistFailure;
+
+  /// True when this worker writes briefs (heartbeat `transcriptBriefs`).
+  bool get briefsConfigured => gister?.configured ?? false;
+
+  /// The text of [job] when a brief can be written for it: a finished,
+  /// longer transcript without one.
+  static String? _briefable(Map<String, dynamic>? job) {
+    final text = job?['text'];
+    return job != null &&
+            job['kind'] == 'transcript' &&
+            job['state'] == 'done' &&
+            text is String &&
+            transcriptWantsBrief(text) &&
+            TranscriptBrief.tryParse(job['brief'], text: text) == null
+        ? text
+        : null;
+  }
+
+  /// `transcript.brief`: the brief of a transcript from before briefs, asked
+  /// for by the user. Its answer is the finished job again (with the brief)
+  /// or a refusal; nothing is published in between.
+  void _acceptBrief(PersonalOperation op, Map<String, dynamic>? previous) {
+    if (previous == null || previous['kind'] != 'transcript') {
+      _reject(op, previous, 'not_found');
+      return;
+    }
+    if (!briefsConfigured || _briefable(previous) == null) {
+      _reject(op, previous, 'brief_unavailable');
+      return;
+    }
+    final key = '$briefCheckpointPrefix${op.entityId}';
+    if (store.checkpoint(key) != null) {
+      _reject(op, previous, 'already_exists');
+      return;
+    }
+    store.setCheckpoint(key, op.opId);
+    _briefsWaiting = true;
+  }
+
+  /// Starts the next requested brief beside the loop, one at a time.
+  void _startBrief() {
+    if (!_briefsWaiting || _activeBrief != null) return;
+    final waiting = store.checkpointsWithPrefix(briefCheckpointPrefix).entries;
+    if (waiting.isEmpty) {
+      _briefsWaiting = false;
+      return;
+    }
+    final MapEntry(:key, :value) = waiting.first;
+    final run = _brief(key.substring(briefCheckpointPrefix.length), value)
+        .then<void>(
+          (_) {},
+          onError: (_) {
+            // Never tried again on its own: it could loop, or be paid twice.
+            try {
+              store.deleteCheckpoint(key);
+            } catch (_) {}
+          },
+        );
+    _activeBrief = run;
+    unawaited(
+      run.whenComplete(() {
+        _activeBrief = null;
+        _signal();
+      }),
+    );
+  }
+
+  Future<void> _brief(String id, String request) async {
+    final key = '$briefCheckpointPrefix$id';
+    final sent = request.startsWith(_briefSent);
+    final opId = sent ? request.substring(_briefSent.length) : request;
+
+    // Answers the command without a brief; the job then costs [totalUsd].
+    void refuse(String code, {double? totalUsd}) => store.transaction(() {
+      store.deleteCheckpoint(key);
+      final job = store.job(id);
+      if (job != null && totalUsd != null) {
+        job['estimatedCostUsd'] = totalUsd;
+        store.saveJob(job);
+      }
+      _reject(
+        PersonalOperation(
+          opId: opId,
+          kind: 'transcript.brief',
+          entityId: id,
+          baseRevision: job?['revision'] as int? ?? 0,
+          createdAt: clock(),
+          payload: const {},
+        ),
+        job,
+        code,
+      );
+    });
+
+    // The process ended during the paid request: its ceiling stays booked
+    // and only the user can ask again.
+    if (sent) return refuse('paid_request_unknown');
+    void erase(Map<String, dynamic> job) {
+      job['acceptedOpId'] = opId; // The erased job answers the command.
+      store.deleteCheckpoint(key);
+      _invalidateSource(job);
+    }
+
+    // Registered before the first wait: a shutdown then never starts a paid
+    // request, and the command stays queued for the next start.
+    final cancel = Cancellation();
+    _cancellations[id] = cancel;
+    try {
+      final provider = gister;
+      final asked = store.job(id);
+      if (provider == null ||
+          !provider.configured ||
+          _briefable(asked) == null) {
+        return refuse('brief_unavailable');
+      }
+      final source = SourceEventRef.fromJson(
+        Map<String, dynamic>.from(asked!['source'] as Map),
+      );
+      final disappears = await _knownToDisappear(source.conversation);
+      final redacted = await _probeSource(source);
+      final job = store.job(id);
+      final text = _briefable(job);
+      if (job == null || text == null) return refuse('brief_unavailable');
+      if (cancel.cancelled) return;
+      if (redacted == true) return erase(job);
+      // A message that may be deleted is not sent anywhere.
+      if (redacted == null) return refuse('source_status_unknown');
+      if (disappears) return refuse('protected_media');
+      final revision = job['revision'];
+      final cost = job['estimatedCostUsd'];
+      final spent = cost is num ? cost.toDouble() : 0.0;
+      // A transcript from before [reusedMediaKey] that cost nothing was
+      // copied as well.
+      final copy = job[reusedMediaKey] == true || cost == 0;
+      final ceiling = provider.ceilingUsd(text);
+      // Null when the job was erased or transcribed again meanwhile.
+      Map<String, dynamic>? unchanged() {
+        final current = store.job(id);
+        return current != null && current['revision'] == revision
+            ? current
+            : null;
+      }
+
+      try {
+        store.transaction(() {
+          job['estimatedCostUsd'] = spent + ceiling;
+          if (copy) job[reusedMediaKey] = true;
+          store.saveJob(job);
+          store.setCheckpoint(key, '$_briefSent$opId');
+        });
+        final described = await provider.describe(text, cancel, () {});
+        final total = spent + described.costUsd;
+        // The message may have been deleted during the request.
+        final redactedNow = await _probeSource(source);
+        final current = unchanged();
+        if (current == null) return refuse('brief_unavailable');
+        if (redactedNow == true) {
+          current['estimatedCostUsd'] = total;
+          return erase(current);
+        }
+        if (redactedNow == null) {
+          return refuse('source_status_unknown', totalUsd: total);
+        }
+        final brief = copy ? described.brief?.asReused() : described.brief;
+        if (brief == null) return refuse('brief_empty', totalUsd: total);
+        store.transaction(() {
+          store.deleteCheckpoint(key);
+          current
+            ..addAll({
+              'estimatedCostUsd': total,
+              'gist': ?described.gist,
+              'brief': brief.encode(),
+              'acceptedOpId': opId,
+              'errorCode': null,
+            })
+            ..['revision'] = (current['revision'] as int) + 1;
+          store.saveJob(current);
+          // Published like the done transition: it is the job's current
+          // state.
+          _result(current, 'transition');
+        });
+      } on WorkerFailure catch (e) {
+        final current = unchanged();
+        // Shutting down: the next start answers the command (see [sent]).
+        if (e.code == 'cancelled' && current != null) return;
+        refuse(
+          'brief_failed',
+          totalUsd: current == null ? null : spent + (_paid(e) ? ceiling : 0),
+        );
+      } catch (_) {
+        refuse('brief_failed'); // The booked ceiling stays.
+      }
+    } finally {
+      if (identical(_cancellations[id], cancel)) _cancellations.remove(id);
+    }
+  }
+
+  /// Whether the transport already knows that this chat's messages
+  /// disappear; asks no server. State that cannot be read counts as yes.
+  Future<bool> _knownToDisappear(ConversationRef conversation) async {
+    final Object rooms = transport;
+    if (rooms is! KnownDisappearingChats) return false;
+    try {
+      return await rooms.knownToDisappear(conversation);
+    } catch (_) {
+      return true;
     }
   }
 
@@ -1838,12 +2103,15 @@ class WorkerEngine {
     final text = job['text'] as String;
     final duration = job['durationSeconds'];
     final timing = job['timing'];
+    final brief = TranscriptBrief.tryParse(job['brief'], text: text);
     return TranscriptionResult(
       text,
       duration is num ? duration.toDouble() : 0,
       0,
       timing: timing is Map ? Map<String, Object?>.from(timing) : null,
       gist: normalizeTranscriptGist(job['gist']),
+      brief: brief?.asReused().encode(),
+      reused: true,
     );
   }
 
@@ -2128,5 +2396,6 @@ class WorkerEngine {
     while (_activeTranscripts.isNotEmpty) {
       await Future.wait(_activeTranscripts.values.toList());
     }
+    await _activeBrief;
   }
 }

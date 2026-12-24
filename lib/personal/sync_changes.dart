@@ -244,6 +244,8 @@ String syncEntityTitle(
     );
     return kind == 'transcript.cancel'
         ? 'Stop a transcription$where'
+        : kind == 'transcript.brief'
+        ? 'Voice message summary$where'
         : 'Transcription request$where';
   }
   if (kind.startsWith('schedule.')) {

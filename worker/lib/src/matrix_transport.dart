@@ -201,6 +201,16 @@ class DisappearingTimerLookup {
                .getRoomStateWithKey(room.id, beeperDisappearingTimerKey, '')
                .timeout(const Duration(seconds: 5)));
 
+  /// [limits] from what is already here (memory, SDK database, a recent
+  /// answer), without asking the server; false when that says nothing.
+  Future<bool> knownLimits(Room room) async {
+    await ensureRoomState(client, room);
+    final local = room.getState(beeperDisappearingTimerKey);
+    return local != null
+        ? disappearingTimerLimits(local.content)
+        : _cache[room.id]?.limits ?? false;
+  }
+
   Future<bool> limits(Room room) async {
     await ensureRoomState(client, room);
     final local = room.getState(beeperDisappearingTimerKey);
@@ -227,7 +237,11 @@ class DisappearingTimerLookup {
 }
 
 class MatrixFeatureTransport
-    implements FeatureTransport, MediaPreflight, BoundedAudioLoader {
+    implements
+        FeatureTransport,
+        MediaPreflight,
+        BoundedAudioLoader,
+        KnownDisappearingChats {
   final Client client;
   final bool allowConversationSends;
   final DisappearingTimerLookup disappearing;
@@ -282,6 +296,12 @@ class MatrixFeatureTransport
       throw const WorkerFailure('room_unavailable');
     }
     return room;
+  }
+
+  @override
+  Future<bool> knownToDisappear(ConversationRef conversation) async {
+    final known = client.getRoomById(conversation.roomId);
+    return known != null && await disappearing.knownLimits(known);
   }
 
   @override

@@ -343,6 +343,9 @@ Future<void> main(List<String> arguments) async {
                 // shared reels distinguished; 4 = on-demand shared reels;
                 // live = cloud rooms are picked up from the worker's own sync.
                 'transcriptionMedia': 4,
+                // Adds briefs to longer transcripts and answers
+                // `transcript.brief` for older ones.
+                if (engine.briefsConfigured) 'transcriptBriefs': 1,
                 'autoTranscriptionLive': engine.liveScanActive,
                 // Answers `metadata.resync` (state of merged persons again).
                 'metadataResync': 1,

@@ -169,6 +169,14 @@ transcript itself while there is none) follows in up to
 reply answers without playing it. Nothing is requested for a quote; without
 a transcript the quote stays the plain label.
 
+A transcript of more than 40 words with a worker brief
+(`TranscriptionJob.brief`) opens as a short card in `TranscriptPanel`: the gist
+as its first line, then up to five points with an `iconSm` glyph (question =
+asks, clock = date, check = decided, none = other facts), all callout, no
+colours or boxes of their own. Tapping a point plays the note from there (only
+beside a player). "Full transcript" opens the text below in one tap. Own notes
+show only the gist and dates. Without a brief the transcript looks as before.
+
 Reactions follow Messenger: one pill per emoji (`NotionReactionChip`, no
 square frame) in `NotionReactionOverlap`, which lifts the row over the
 bubble's bottom edge by `NotionReactions.overlap` on the sender side. A

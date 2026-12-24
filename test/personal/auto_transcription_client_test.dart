@@ -5,6 +5,8 @@
 @Timeout(Duration(seconds: 60))
 library;
 
+import 'dart:async';
+
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/storage/personal_store.dart';
 import 'package:chatloom/personal/ui/chat_preferences_page.dart';
@@ -759,19 +761,64 @@ void main() {
     );
   });
 
+  test('an unanswered brief request ends with its window', () async {
+    final event = voice(cloud, r'$brief');
+    final id = personal.transcriptId(event);
+    const left = Duration(seconds: 2);
+    final asked = PersonalOperation(
+      opId: 'brief',
+      kind: 'transcript.brief',
+      entityId: id,
+      baseRevision: 2,
+      createdAt: DateTime.now().subtract(
+        PersonalClient.transcriptBriefPendingWindow - left,
+      ),
+      payload: {'id': id},
+    );
+    store.records['account:${client.userID}:replica:$id'] = {
+      'revision': 2,
+      'generation': 0,
+      'commands': <String, dynamic>{'brief': asked.toJson()},
+      'attempted': <String>[],
+      'appliedResults': <String>[],
+    };
+    final reloaded = _Personal(client, store);
+    addTearDown(() {
+      reloaded.fakeReady = false;
+      reloaded.cancelAutoTranscriptionTimers();
+    });
+    await reloaded.loadLocal();
+    expect(reloaded.transcriptBriefPending(id), isTrue);
+    expect(reloaded.transcriptBriefPending('transcript:other'), isFalse);
+    // What a panel does: it looks again only when it is told to.
+    final ended = Completer<void>();
+    reloaded.addListener(() {
+      if (!reloaded.transcriptBriefPending(id) && !ended.isCompleted) {
+        ended.complete();
+      }
+    });
+    await ended.future.timeout(const Duration(seconds: 20));
+    expect(DateTime.now().difference(asked.createdAt), greaterThan(left));
+    expect(reloaded.pending, contains('brief'));
+  });
+
   test('heartbeat capabilities parse defensively', () {
     final at = DateTime.now();
     final parsed = WorkerReadiness.fromPayload({
       'autoTranscription': 'scan',
       'transcriptionMedia': 2,
       'autoTranscriptionLive': true,
+      'transcriptBriefs': 1,
     }, at);
+    expect(parsed.transcriptBriefs, 1);
     expect(parsed.transcriptionMedia, 2);
     expect(parsed.autoTranscriptionLive, isTrue);
     final odd = WorkerReadiness.fromPayload({
       'transcriptionMedia': '2',
       'autoTranscriptionLive': 'yes',
+      'transcriptBriefs': true,
     }, at);
+    expect(odd.transcriptBriefs, isNull);
     expect(odd.transcriptionMedia, isNull);
     expect(odd.autoTranscriptionLive, isNull);
   });

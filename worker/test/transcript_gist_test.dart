@@ -79,6 +79,8 @@ class FakeGister implements TranscriptGister {
   @override
   double ceilingUsd(String text) => 0.001;
   @override
+  double gistCeilingUsd(String text) => 0.001;
+  @override
   Future<TranscriptGistResult> gist(
     String text,
     Cancellation cancel,
@@ -96,6 +98,13 @@ class FakeGister implements TranscriptGister {
       0.0002,
     );
   }
+
+  @override
+  Future<TranscriptDescription> describe(
+    String text,
+    Cancellation cancel,
+    void Function() onAttempt,
+  ) => throw StateError('Only longer notes get a brief');
 }
 
 PersonalOperation request(String id, String event) => PersonalOperation(
@@ -176,6 +185,16 @@ void main() {
     expect(job.containsKey('gist'), isFalse);
     expect(job['estimatedCostUsd'], 0.003);
     expect(lastResult('t').containsKey('gist'), isFalse);
+  });
+
+  test('an unusable paid gist counts its ceiling', () async {
+    gister.failure = const PaidGistFailure('gist_invalid_response');
+    engine.accept(request('t', r'$long'));
+    await run();
+    final job = store.job('t')!;
+    expect(job['state'], 'done');
+    expect(job.containsKey('gist'), isFalse);
+    expect(job['estimatedCostUsd'], closeTo(0.004, 1e-9));
   });
 
   test('an unknown paid gist counts its ceiling, never retries', () async {

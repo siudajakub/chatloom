@@ -463,6 +463,13 @@ class PersonalReplica {
     Map<String, dynamic>? optimisticJob,
   }) => _serial(() async {
     final record = _record(entity);
+    if (kind == 'transcript.request' || kind == 'transcript.brief') {
+      // A worker from before briefs never answers one: an old request must
+      // not block transcribing again, or asking for the brief again.
+      record['commands'] = Map<String, dynamic>.from(
+        record['commands'] as Map? ?? {},
+      )..removeWhere((_, op) => op is Map && op['kind'] == 'transcript.brief');
+    }
     if (!kind.startsWith('metadata.')) {
       final queued = (record['commands'] as Map? ?? {}).values
           .map(
@@ -1018,6 +1025,7 @@ class PersonalReplica {
     if (commands.values.any(
       (value) =>
           value is Map &&
+          value['kind'] != 'transcript.brief' &&
           (value['kind'] as String? ?? '').startsWith('transcript.'),
     ))
       return;
@@ -1471,6 +1479,12 @@ class PersonalReplica {
         payload.containsKey('text') &&
         !payload.containsKey('gist')) {
       job.remove('gist');
+    }
+    if (job != null &&
+        payload != null &&
+        payload.containsKey('text') &&
+        !payload.containsKey('brief')) {
+      job.remove('brief');
     }
     final meta = TranscriptTextParts.tryParse(job?['textParts']);
     final stored = record['transcriptText'];
