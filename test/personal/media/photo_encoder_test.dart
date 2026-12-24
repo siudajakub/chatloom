@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:chatloom/personal/media/media_preparation_exception.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
 import 'package:chatloom/personal/media/photo_encoder.dart';
+import 'package:chatloom/personal/share/network_media_profile.dart';
+import 'package:chatloom/utils/custom_image_resizer.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:matrix/matrix.dart';
@@ -39,15 +41,41 @@ Uint8List _jpegWithGps(img.Image image, {int? orientation, int quality = 95}) {
 Future<MatrixImageFileResizedResponse?> _encode(
   Uint8List bytes, {
   int maxSide = MediaQuality.photoMaxSide,
+  MediaPreset? preset,
   bool blurhash = false,
 }) => encodePhoto(
   MatrixImageFileResizeArguments(
     bytes: bytes,
-    maxDimension: maxSide,
+    maxDimension: preset == null ? maxSide : PhotoTarget.pack(preset),
     fileName: 'fictional',
     calcBlurhash: blurhash,
   ),
 );
+
+/// A network's photo rules (`NetworkMediaProfiles`).
+MediaPreset _rules({
+  bool pngAsJpeg = false,
+  bool webpAsJpeg = false,
+  int? maxBytes,
+}) => NetworkMediaPreset.of(
+  MediaProfile.standard,
+  photoPngAsJpeg: pngAsJpeg,
+  photoWebpAsJpeg: webpAsJpeg,
+  photoMaxBytes: maxBytes,
+);
+
+img.Image _noise(int width, int height) {
+  final image = img.Image(width: width, height: height);
+  var seed = 7;
+  for (final p in image) {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    p
+      ..r = seed & 255
+      ..g = (seed >> 8) & 255
+      ..b = (seed >> 16) & 255;
+  }
+  return image;
+}
 
 bool _hasGps(Uint8List jpeg) {
   final exif = img.decodeJpgExif(jpeg);
@@ -228,6 +256,58 @@ void main() {
         );
       },
     );
+
+    test('a network that makes JPEGs gets one on white, not black', () async {
+      final source = img.encodePng(_gradient(300, 200, alpha: true));
+      final out = (await _encode(source, preset: _rules(pngAsJpeg: true)))!;
+      expect(out.mimeType, 'image/jpeg');
+      final corner = img.decodeJpg(out.bytes)!.getPixel(10, 10);
+      expect([corner.r, corner.g, corner.b], everyElement(greaterThan(245)));
+      // Its thumbnail still follows the thumbnail's own rules.
+      expect((await _encode(source, maxSide: 800))!.mimeType, 'image/png');
+    });
+
+    test('a photo is made to fit the network byte limit', () async {
+      const limit = 200 * 1000;
+      final source = img.encodeJpg(_noise(1200, 900), quality: 95);
+      expect(source.length, greaterThan(limit));
+      final out = (await _encode(source, preset: _rules(maxBytes: limit)))!;
+      expect(out.bytes.length, lessThanOrEqualTo(limit));
+      expect(out.width / out.height, closeTo(4 / 3, .02));
+      expect(img.decodeJpg(out.bytes), isNotNull);
+    });
+
+    test('an animation over the limit fails with the reason', () async {
+      final frames = _noise(600, 400)..addFrame(_noise(600, 400));
+      await expectLater(
+        _encode(img.encodeGif(frames), preset: _rules(maxBytes: 100 * 1000)),
+        throwsA(
+          isA<MediaTooLargeException>().having(
+            (e) => e.message,
+            'message',
+            contains('100 KB'),
+          ),
+        ),
+      );
+    });
+
+    test('the SDK never falls back to the original of a photo', () async {
+      MatrixImageFileResizeArguments broken(int side) =>
+          MatrixImageFileResizeArguments(
+            bytes: Uint8List.fromList([1, 2, 3, 4]),
+            maxDimension: side,
+            fileName: 'fictional.jpg',
+            calcBlurhash: false,
+          );
+      await expectLater(
+        customImageResizer(broken(MediaQuality.photoMaxSide)),
+        throwsA(isA<MediaPreparationException>()),
+      );
+      expect(
+        await customImageResizer(broken(MediaQuality.thumbnailMaxSide)),
+        isNull,
+      );
+    });
 
     test('economy produces smaller images than the standard profile', () async {
       final source = img.encodeJpg(_gradient(2400, 1800), quality: 100);

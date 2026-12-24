@@ -6,14 +6,19 @@
 ///
 /// - the header is read first (format, transparency, EXIF orientation); an
 ///   image that needs no change goes out as its original bytes with its
-///   metadata (EXIF incl. GPS, XMP, text chunks) removed losslessly;
+///   metadata (EXIF incl. GPS, XMP, text chunks) and anything hidden after
+///   the picture removed losslessly; when that is not possible it is
+///   encoded again;
 /// - otherwise the engine decodes it **at the target size**
 ///   (`ImageDescriptor.instantiateCodec(targetWidth:, targetHeight:)`, off
 ///   the UI thread and honouring EXIF orientation), so no full-resolution
 ///   RGBA copy exists in Dart;
 /// - JPEG is encoded (and the blurhash computed) in a background isolate;
 ///   a transparent image becomes PNG through the engine, never JPEG, so it
-///   never gets a black background;
+///   never gets a black background, except where the network's bridge would
+///   make a JPEG of it anyway: there it is laid on white;
+/// - a result over the network's byte limit is encoded again at a lower
+///   quality, then smaller ([PhotoTarget.rules]);
 /// - the output never carries EXIF: the pixels are written without it.
 library;
 
@@ -23,6 +28,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:blurhash_dart/blurhash_dart.dart';
+import 'package:chatloom/utils/size_string.dart';
 import 'package:image/image.dart' as img;
 import 'package:matrix/matrix.dart';
 
@@ -228,30 +234,69 @@ int _u32be(Uint8List b, int at) =>
 /// [bytes] without the metadata that can identify where or with what it was
 /// taken, losslessly (the pixels are untouched):
 ///
-/// - JPEG: APP1 (EXIF incl. GPS, XMP), APP12, APP13 (IPTC) and comments go;
-///   JFIF, ICC profile/MPF (APP2) and Adobe (APP14) stay;
-/// - PNG: `eXIf`, `tEXt`, `zTXt`, `iTXt` and `tIME` go;
-/// - WebP: `EXIF` and `XMP ` go (and their VP8X flags).
+/// - JPEG: only JFIF, the ICC profile and Adobe's colour transform stay;
+///   EXIF incl. GPS, XMP, IPTC, comments and everything after the picture's
+///   end go (a motion photo's clip with its sound, a second image);
+/// - PNG: only chunks that draw the picture stay (no `eXIf`, `tEXt`, `zTXt`,
+///   `iTXt`, `tIME`), nothing after `IEND`;
+/// - WebP: `EXIF`, `XMP ` and unknown chunks go (and their VP8X flags);
+/// - GIF: comments, XMP and anything after the end go.
 ///
-/// Other formats, and input it cannot parse, are returned unchanged.
-Uint8List stripPhotoMetadata(Uint8List bytes, [PhotoFormat? format]) {
+/// Other formats, and input it cannot parse, are returned unchanged; where
+/// that matters use [cleanPhotoMetadata].
+Uint8List stripPhotoMetadata(Uint8List bytes, [PhotoFormat? format]) =>
+    cleanPhotoMetadata(bytes, format) ?? bytes;
+
+/// [stripPhotoMetadata], but null for a format or a file it cannot clean.
+Uint8List? cleanPhotoMetadata(Uint8List bytes, [PhotoFormat? format]) {
   try {
-    switch (format ?? PhotoHeader.sniff(bytes).format) {
-      case PhotoFormat.jpeg:
-        return _stripJpeg(bytes) ?? bytes;
-      case PhotoFormat.png:
-        return _stripPng(bytes) ?? bytes;
-      case PhotoFormat.webp:
-        return _stripWebp(bytes) ?? bytes;
-      case PhotoFormat.gif:
-      case PhotoFormat.heif:
-      case PhotoFormat.other:
-        return bytes;
-    }
+    return switch (format ?? PhotoHeader.sniff(bytes).format) {
+      PhotoFormat.jpeg => _stripJpeg(bytes),
+      PhotoFormat.png => _stripPng(bytes),
+      PhotoFormat.webp => _stripWebp(bytes),
+      PhotoFormat.gif => _stripGif(bytes),
+      PhotoFormat.heif || PhotoFormat.other => null,
+    };
   } on RangeError {
-    return bytes;
+    return null;
   }
 }
+
+/// Where the JPEG whose first scan (or a marker before it) is at [at] ends:
+/// after its end-of-image marker, or the end of [b] when it has none.
+int jpegImageEnd(Uint8List b, int at) {
+  var i = at;
+  while (i + 1 < b.length) {
+    if (b[i] != 0xFF) {
+      i++;
+      continue;
+    }
+    final marker = b[i + 1];
+    if (marker == 0xFF) {
+      i++;
+    } else if (marker == 0x00 ||
+        marker == 0x01 ||
+        (marker >= 0xD0 && marker <= 0xD8)) {
+      i += 2;
+    } else if (marker == 0xD9) {
+      return i + 2;
+    } else {
+      // A table or the next scan of a progressive picture.
+      if (i + 4 > b.length) return b.length;
+      i += 2 + ((b[i + 2] << 8) | b[i + 3]);
+    }
+  }
+  return b.length;
+}
+
+/// Whether a JPEG segment draws the picture or sets its colours.
+bool _jpegSegmentStays(Uint8List b, int marker, int data, int end) =>
+    switch (marker) {
+      0xE0 || 0xEE => true, // JFIF, Adobe
+      0xE2 => end - data >= 11 && _ascii(b, data, 11) == 'ICC_PROFILE',
+      0xFE => false,
+      _ => marker < 0xE1 || marker > 0xEF,
+    };
 
 Uint8List? _stripJpeg(Uint8List b) {
   final out = BytesBuilder(copy: false)..add(Uint8List.sublistView(b, 0, 2));
@@ -270,20 +315,19 @@ Uint8List? _stripJpeg(Uint8List b) {
       continue;
     }
     if (marker == 0xDA || marker == 0xD9) {
-      // Start of scan: the entropy-coded data and everything after it are
-      // copied as they are.
-      out.add(Uint8List.sublistView(b, i));
-      return changed ? out.takeBytes() : b;
+      // Start of scan: the entropy-coded data is copied as it is.
+      final end = jpegImageEnd(b, i);
+      if (!changed && end == b.length) return b;
+      out.add(Uint8List.sublistView(b, i, end));
+      return out.takeBytes();
     }
     if (i + 4 > b.length) return null;
     final end = i + 2 + ((b[i + 2] << 8) | b[i + 3]);
     if (end > b.length) return null;
-    final drop =
-        marker == 0xE1 || marker == 0xEC || marker == 0xED || marker == 0xFE;
-    if (drop) {
-      changed = true;
-    } else {
+    if (_jpegSegmentStays(b, marker, i + 4, end)) {
       out.add(Uint8List.sublistView(b, i, end));
+    } else {
+      changed = true;
     }
     i = end;
   }
@@ -291,7 +335,11 @@ Uint8List? _stripJpeg(Uint8List b) {
 }
 
 Uint8List? _stripPng(Uint8List b) {
-  const drop = {'eXIf', 'tEXt', 'zTXt', 'iTXt', 'tIME'};
+  const stay = {
+    'IHDR', 'PLTE', 'IDAT', 'IEND', 'tRNS', //
+    'gAMA', 'cHRM', 'sRGB', 'iCCP', 'cICP', 'mDCV', 'cLLI', 'sBIT', //
+    'bKGD', 'pHYs', 'hIST', 'sPLT', 'acTL', 'fcTL', 'fdAT',
+  };
   final out = BytesBuilder(copy: false)..add(Uint8List.sublistView(b, 0, 8));
   var changed = false;
   var i = 8;
@@ -299,35 +347,41 @@ Uint8List? _stripPng(Uint8List b) {
     final end = i + 12 + _u32be(b, i);
     if (end > b.length) return null;
     final type = _ascii(b, i + 4, 4);
-    if (drop.contains(type)) {
-      changed = true;
-    } else {
+    if (stay.contains(type)) {
       out.add(Uint8List.sublistView(b, i, end));
+    } else {
+      changed = true;
     }
     i = end;
-    if (type == 'IEND') break;
+    if (type == 'IEND') {
+      return changed || end != b.length ? out.takeBytes() : b;
+    }
   }
-  return changed ? out.takeBytes() : b;
+  return null;
 }
 
 Uint8List? _stripWebp(Uint8List b) {
+  const stay = {'VP8 ', 'VP8L', 'ALPH', 'ANIM', 'ANMF', 'ICCP'};
+  int u32(int at) =>
+      b[at] | (b[at + 1] << 8) | (b[at + 2] << 16) | (b[at + 3] << 24);
+  final limit = 8 + u32(4);
+  if (limit > b.length) return null;
   final chunks = <Uint8List>[];
-  var changed = false;
+  var changed = limit != b.length;
   var i = 12;
-  while (i + 8 <= b.length) {
-    final size =
-        b[i + 4] | (b[i + 5] << 8) | (b[i + 6] << 16) | (b[i + 7] << 24);
+  while (i + 8 <= limit) {
+    final size = u32(i + 4);
     final end = i + 8 + size + (size & 1);
-    if (end > b.length) return null;
+    if (end > limit) return null;
     final type = _ascii(b, i, 4);
-    if (type == 'EXIF' || type == 'XMP ') {
-      changed = true;
-    } else if (type == 'VP8X') {
+    if (type == 'VP8X') {
       final copy = Uint8List.fromList(b.sublist(i, end));
       copy[8] &= ~0x0C; // EXIF and XMP flags
       chunks.add(copy);
-    } else {
+    } else if (stay.contains(type)) {
       chunks.add(Uint8List.sublistView(b, i, end));
+    } else {
+      changed = true;
     }
     i = end;
   }
@@ -344,8 +398,61 @@ Uint8List? _stripWebp(Uint8List b) {
   return out.takeBytes();
 }
 
+Uint8List? _stripGif(Uint8List b) {
+  int table(int flags) => flags & 0x80 == 0 ? 0 : 3 << ((flags & 7) + 1);
+  // The end of the length-prefixed blocks at [at].
+  int blocks(int at) {
+    var i = at;
+    while (b[i] != 0) {
+      i += b[i] + 1;
+    }
+    return i + 1;
+  }
+
+  var i = 13 + table(b[10]);
+  final out = BytesBuilder(copy: false)..add(Uint8List.sublistView(b, 0, i));
+  var changed = false;
+  while (true) {
+    final start = i;
+    var stays = true;
+    switch (b[i]) {
+      case 0x3B:
+        if (!changed && i + 1 == b.length) return b;
+        out.add(Uint8List.sublistView(b, i, i + 1));
+        return out.takeBytes();
+      case 0x2C:
+        // Position, size and flags, the colour table, the code size, data.
+        i = blocks(i + 10 + table(b[i + 9]) + 1);
+      case 0x21:
+        final label = b[i + 1];
+        // Only an application extension that loops or colours the picture.
+        if (label == 0xFF) {
+          stays =
+              b[i + 2] == 11 &&
+              const {
+                'NETSCAPE2.0',
+                'ANIMEXTS1.0',
+                'ICCRGBG1012',
+              }.contains(_ascii(b, i + 3, 11));
+        } else if (label == 0xFE) {
+          stays = false;
+        }
+        i = blocks(i + 2);
+      default:
+        return null;
+    }
+    if (stays) {
+      out.add(Uint8List.sublistView(b, start, i));
+    } else {
+      changed = true;
+    }
+  }
+}
+
 /// Encodes straight (non-premultiplied) RGBA pixels as JPEG in a background
 /// isolate; optionally computes the blurhash of the same pixels there.
+/// [flatten] lays transparent pixels on white. Over [maxBytes] the quality
+/// goes down, twice at most and not under 60: the result may still be larger.
 Future<(Uint8List, String?)> encodeJpegRgba(
   Uint8List rgba,
   int width,
@@ -353,8 +460,19 @@ Future<(Uint8List, String?)> encodeJpegRgba(
   required int quality,
   bool fullChroma = false,
   bool blurhash = false,
+  bool flatten = false,
+  int? maxBytes,
 }) => Isolate.run(
-  () => _encodeJpegJob(rgba, width, height, quality, fullChroma, blurhash),
+  () => _encodeJpegJob(
+    rgba,
+    width,
+    height,
+    quality,
+    fullChroma,
+    blurhash,
+    flatten,
+    maxBytes,
+  ),
   debugName: 'chatloom-jpeg',
 );
 
@@ -365,7 +483,10 @@ Future<(Uint8List, String?)> encodeJpegRgba(
   int quality,
   bool fullChroma,
   bool blurhash,
+  bool flatten,
+  int? maxBytes,
 ) {
+  if (flatten) _layOnWhite(rgba);
   final image = img.Image.fromBytes(
     width: width,
     height: height,
@@ -374,12 +495,29 @@ Future<(Uint8List, String?)> encodeJpegRgba(
     numChannels: 4,
     order: img.ChannelOrder.rgba,
   );
-  final jpeg = img.encodeJpg(
+  Uint8List encode(int quality) => img.encodeJpg(
     image,
     quality: quality,
     chroma: fullChroma ? img.JpegChroma.yuv444 : img.JpegChroma.yuv420,
   );
+  var jpeg = encode(quality);
+  for (final lower in [quality - 12, quality - 24]) {
+    if (maxBytes == null || jpeg.length <= maxBytes || lower < 60) break;
+    jpeg = encode(lower);
+  }
   return (jpeg, blurhash ? _blurhashOf(image) : null);
+}
+
+/// The job's own copy of the pixels: isolates share no memory.
+void _layOnWhite(Uint8List rgba) {
+  for (var i = 0; i + 3 < rgba.length; i += 4) {
+    final alpha = rgba[i + 3];
+    if (alpha == 255) continue;
+    for (var c = i; c < i + 3; c++) {
+      rgba[c] = (rgba[c] * alpha + 255 * (255 - alpha)) ~/ 255;
+    }
+    rgba[i + 3] = 255;
+  }
 }
 
 String _blurhashOf(img.Image image) {
@@ -480,6 +618,7 @@ Future<MatrixImageFileResizedResponse?> encodePhoto(
   try {
     return await _encodePhoto(arguments);
   } on MediaPreparationException {
+    if (arguments.maxDimension <= MediaQuality.thumbnailMaxSide) return null;
     rethrow;
   } catch (e) {
     Logs().w('Photo could not be prepared for sending', e.runtimeType);
@@ -503,6 +642,8 @@ Future<MatrixImageFileResizedResponse?> _encodePhoto(
   }
   // A network preset packs its JPEG quality above the side (PhotoTarget).
   final (maxSide, quality) = PhotoTarget.unpack(arguments.maxDimension);
+  final rules = PhotoTarget.rules(arguments.maxDimension);
+  final maxBytes = rules.maxBytes;
   final plan = PhotoPlan.decide(
     format: header.format,
     width: width,
@@ -513,41 +654,111 @@ Future<MatrixImageFileResizedResponse?> _encodePhoto(
     hasAlpha: header.hasAlpha,
     animated: header.animated,
     orientation: header.orientation,
+    pngAsJpeg: rules.pngAsJpeg,
+    webpAsJpeg: rules.webpAsJpeg,
+    maxBytes: maxBytes,
   );
+  final thumbnail = maxSide <= MediaQuality.thumbnailMaxSide;
 
-  Future<MatrixImageFileResizedResponse> keep() async =>
-      MatrixImageFileResizedResponse(
-        bytes: stripPhotoMetadata(bytes, header.format),
-        width: width,
-        height: height,
-        originalWidth: width,
-        originalHeight: height,
-        mimeType: header.mimeType,
-        blurhash: arguments.calcBlurhash && !header.hasAlpha
-            ? await _safeBlurhash(bytes, width, height)
-            : null,
+  // The original bytes without their metadata; null when it cannot be
+  // removed. A GIF has no place for a location: a damaged one goes as it is.
+  Future<MatrixImageFileResizedResponse?> keep() async {
+    final clean =
+        cleanPhotoMetadata(bytes, header.format) ??
+        (header.format == PhotoFormat.gif ? bytes : null);
+    if (clean == null) return null;
+    if (maxBytes != null && clean.length > maxBytes) {
+      throw MediaTooLargeException(
+        maxBytes,
+        'This animated image is over the '
+        '${maxBytes.sizeLabel} this network takes.',
       );
+    }
+    return MatrixImageFileResizedResponse(
+      bytes: clean,
+      width: width,
+      height: height,
+      originalWidth: width,
+      originalHeight: height,
+      mimeType: header.mimeType,
+      blurhash: arguments.calcBlurhash && !header.hasAlpha
+          ? await _safeBlurhash(bytes, width, height)
+          : null,
+    );
+  }
 
-  if (plan.action == PhotoAction.keep) return await keep();
+  if (plan.action == PhotoAction.keep) {
+    final kept = await keep();
+    if (kept != null) return kept;
+  }
+  final asPng =
+      plan.action == PhotoAction.png ||
+      (plan.action == PhotoAction.keep && header.hasAlpha);
+  var outWidth = plan.width, outHeight = plan.height;
+  // The first encode fits nearly always; each further one is a quarter
+  // smaller on a side.
+  for (var attempt = 0; ; attempt++) {
+    final out = await _encodeStill(
+      arguments,
+      plan,
+      asPng: asPng,
+      width: outWidth,
+      height: outHeight,
+      originalWidth: width,
+      originalHeight: height,
+      maxBytes: maxBytes,
+      // Animated: resizing would keep only the first frame.
+      whole: attempt == 0 && plan.action != PhotoAction.keep ? keep : null,
+    );
+    if (thumbnail || maxBytes == null || out.bytes.length <= maxBytes) {
+      return out;
+    }
+    if (attempt == 3) {
+      throw MediaTooLargeException(
+        maxBytes,
+        'This photo is over the '
+        '${maxBytes.sizeLabel} this network takes.',
+      );
+    }
+    outWidth = math.max(1, (out.width * .75).round());
+    outHeight = math.max(1, (out.height * .75).round());
+  }
+}
+
+/// Decodes the image at [width] × [height] and encodes it as PNG or JPEG.
+/// An image with several frames is returned [whole] when that is possible.
+Future<MatrixImageFileResizedResponse> _encodeStill(
+  MatrixImageFileResizeArguments arguments,
+  PhotoPlan plan, {
+  required bool asPng,
+  required int width,
+  required int height,
+  required int originalWidth,
+  required int originalHeight,
+  int? maxBytes,
+  Future<MatrixImageFileResizedResponse?> Function()? whole,
+}) async {
   final (image, frames) = await _decode(
-    bytes,
-    width: plan.width,
-    height: plan.height,
+    arguments.bytes,
+    width: width,
+    height: height,
   );
   var imageDisposed = false;
   try {
-    // Animated: resizing would keep only the first frame.
-    if (frames > 1) return await keep();
+    if (frames > 1 && whole != null) {
+      final kept = await whole();
+      if (kept != null) return kept;
+    }
     final outWidth = image.width, outHeight = image.height;
-    if (plan.action == PhotoAction.png) {
+    if (asPng) {
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       if (png == null) throw const MediaPreparationException();
       return MatrixImageFileResizedResponse(
         bytes: png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
         width: outWidth,
         height: outHeight,
-        originalWidth: width,
-        originalHeight: height,
+        originalWidth: originalWidth,
+        originalHeight: originalHeight,
         mimeType: 'image/png',
       );
     }
@@ -566,13 +777,15 @@ Future<MatrixImageFileResizedResponse?> _encodePhoto(
       quality: plan.quality,
       fullChroma: plan.fullChroma,
       blurhash: arguments.calcBlurhash,
+      flatten: plan.flatten,
+      maxBytes: maxBytes,
     );
     return MatrixImageFileResizedResponse(
       bytes: jpeg,
       width: outWidth,
       height: outHeight,
-      originalWidth: width,
-      originalHeight: height,
+      originalWidth: originalWidth,
+      originalHeight: originalHeight,
       mimeType: 'image/jpeg',
       blurhash: blurhash,
     );

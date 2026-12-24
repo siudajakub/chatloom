@@ -72,6 +72,23 @@ http.Request _upload(
 void main() {
   setUp(UploadProgress.debugClear);
 
+  test('compression is a value of its own and ends with the send', () async {
+    final preparing = UploadProgress.preparingOf('fixture');
+    final seen = <double?>[];
+    preparing.addListener(() => seen.add(preparing.value));
+    await UploadProgress.track('fixture', () async {
+      final tracker = UploadProgress.current!;
+      for (final done in [0.0, .421, .4215, double.nan, 1.2]) {
+        tracker.prepare(done);
+      }
+    });
+    // Whole percents only: an encoder reports many times a second.
+    expect(seen, [0, .42, 1]);
+    expect(UploadProgress.valueOf('fixture'), isNull, reason: 'no upload yet');
+    UploadProgress.reset('fixture');
+    expect(preparing.value, isNull);
+  });
+
   test(
     'outside a tracked send every request passes through unchanged',
     () async {

@@ -18,11 +18,12 @@
 ///
 /// Sending never asks whether to compress (J, 2026-10-24): every photo and
 /// video is compressed on the device before upload by the [MediaProfile]
-/// chosen in the send preview — [MediaProfile.standard] by default,
-/// [MediaProfile.economy] for smaller files (1280 px JPEG q72, 480p30
-/// ≈ 0.9 Mbit/s) or [MediaProfile.hd] for more detail (2560 px JPEG q85,
-/// video 1080p30 ≈ 5 Mbit/s, still without EXIF/GPS). The exact original
-/// bytes go out only through the attach menu's "File" entry (a document).
+/// chosen in the send preview — [MediaProfile.standard] by default or
+/// [MediaProfile.hd] for more detail (2560 px JPEG q85, video 1080p30
+/// ≈ 5 Mbit/s, still without EXIF/GPS). The setting "Smaller photos and
+/// videos" turns Standard into [MediaProfile.economy] (1280 px JPEG q72,
+/// 480p30 ≈ 0.9 Mbit/s). "Original file" sends a document that is never
+/// encoded again.
 library;
 
 import 'dart:math' as math;
@@ -51,6 +52,9 @@ abstract final class MediaQuality {
   static const screenshotKeepBytes = 1500 * 1000;
   static const screenshotJpegQuality = 85;
 
+  /// A PNG on a network that takes no PNG (WhatsApp).
+  static const screenshotNetworkJpegQuality = 90;
+
   /// A JPEG/WebP within [photoMaxSide] is already efficient at or under
   /// this many bytes per pixel (≈ q85) or [smallPhotoBytes]: re-encoding
   /// would cost a generation of quality for little gain.
@@ -73,6 +77,18 @@ abstract final class MediaQuality {
 
   /// Videos up to this size are never worth a re-encode (a few seconds).
   static const videoSmallBytes = 2 * 1000 * 1000;
+
+  /// The least video bitrate worth watching (360p at 24 fps); a clip that
+  /// needs less to fit its network is refused with a reason instead.
+  static const videoMinBitrate = 300 * 1000;
+
+  /// Below this HD would look no better than Standard: the send preview
+  /// offers Standard instead ([VideoPlan.starved]).
+  static const videoHdMinBitrate = 900 * 1000;
+
+  /// The part of a size limit the encoder aims at. The rest pays for the
+  /// container and for a rate control that overshoots a little.
+  static const videoLimitShare = 0.94;
 
   /// Voice notes: 64 kbit/s mono Opus at 48 kHz (J, 2026-10-31). Telegram
   /// records about 30 kbit/s, but a voice note is often forwarded again by a
@@ -129,15 +145,35 @@ abstract interface class MediaPreset {
   /// HD "original": an upright JPEG within [photoMaxSide] goes out with its
   /// own bytes (metadata stripped), however large per pixel.
   bool get photoOriginal;
+
+  /// The most one photo may weigh on this network (bytes): it is encoded
+  /// again, then made smaller, until it fits. Null: no known limit.
+  int? get photoMaxBytes;
+
+  /// The bridge turns every PNG into a JPEG of its own, transparency into
+  /// black: the client sends a better JPEG on white instead.
+  bool get photoPngAsJpeg;
+
+  /// The same for WebP.
+  bool get photoWebpAsJpeg;
+
+  /// The network and its bridge pass an HEVC video on as it is. Everywhere
+  /// else HEVC is encoded again as H.264 on the device.
+  bool get videoHevc;
 }
 
 /// The photo target handed to the SDK, which carries one integer (the
 /// "max dimension") to the resizer and stores it for Retry. A network
 /// preset packs its JPEG quality (and the original flag) above the side;
 /// a plain side (< 65536, older sends, other callers) keeps the quality
-/// band of [MediaProfile.ofPhotoMaxSide].
+/// band of [MediaProfile.ofPhotoMaxSide]. Above the quality (7 bits) come
+/// the network's formats (2 bits) and its byte limit in 100 kB steps.
 abstract final class PhotoTarget {
   static const _shift = 0x10000;
+  static const _qualities = 0x80;
+  static const _formats = _shift * _qualities;
+  static const _bytes = _formats * 4;
+  static const _byteStep = 100 * 1000;
 
   /// Quality value meaning "keep the original JPEG" ([MediaPreset.photoOriginal]).
   static const original = 127;
@@ -147,22 +183,44 @@ abstract final class PhotoTarget {
       preset.photoMaxSide,
     ).photoJpegQuality;
     final quality = preset.photoOriginal ? original : preset.photoJpegQuality;
-    if (quality == band) return preset.photoMaxSide;
-    return preset.photoMaxSide + quality.clamp(1, original) * _shift;
+    final formats =
+        (preset.photoPngAsJpeg ? 1 : 0) + (preset.photoWebpAsJpeg ? 2 : 0);
+    final limit = preset.photoMaxBytes;
+    final steps = limit == null ? 0 : math.max(1, limit ~/ _byteStep);
+    if (quality == band && formats == 0 && steps == 0) {
+      return preset.photoMaxSide;
+    }
+    return preset.photoMaxSide +
+        quality.clamp(1, original) * _shift +
+        formats * _formats +
+        steps * _bytes;
   }
 
   /// The long side and the JPEG quality (null: by band) of [maxDimension].
   static (int side, int? quality) unpack(int maxDimension) {
     if (maxDimension < _shift) return (maxDimension, null);
-    return (maxDimension % _shift, maxDimension ~/ _shift);
+    return (maxDimension % _shift, maxDimension ~/ _shift % _qualities);
+  }
+
+  /// The network's formats and byte limit of [maxDimension].
+  static ({bool pngAsJpeg, bool webpAsJpeg, int? maxBytes}) rules(
+    int maxDimension,
+  ) {
+    final formats = maxDimension ~/ _formats % 4;
+    final steps = maxDimension ~/ _bytes;
+    return (
+      pngAsJpeg: formats % 2 == 1,
+      webpAsJpeg: formats >= 2,
+      maxBytes: steps == 0 ? null : steps * _byteStep,
+    );
   }
 }
 
 /// How strongly one send compresses its photos and videos. There is no
-/// "uncompressed" profile: the original file is sent as a document through
-/// the attach menu's "File" entry instead.
+/// "uncompressed" profile: "Original file" sends a document instead.
 enum MediaProfile implements MediaPreset {
-  /// Smaller photos and 480p video, selected deliberately for this send.
+  /// Smaller photos and 480p video: Standard while the setting "Smaller
+  /// photos and videos" is on.
   economy(
     photoMaxSide: MediaQuality.photoEconomyMaxSide,
     photoJpegQuality: MediaQuality.photoEconomyJpegQuality,
@@ -180,7 +238,7 @@ enum MediaProfile implements MediaPreset {
     videoSkipBitrate: MediaQuality.videoSkipBitrate,
   ),
 
-  /// The "HD" chip in the send preview: per send, never remembered.
+  /// "HD" in the send preview: per send, never remembered.
   hd(
     photoMaxSide: MediaQuality.photoHdMaxSide,
     photoJpegQuality: MediaQuality.photoHdJpegQuality,
@@ -221,6 +279,14 @@ enum MediaProfile implements MediaPreset {
   String get label => name;
   @override
   bool get photoOriginal => false;
+  @override
+  int? get photoMaxBytes => null;
+  @override
+  bool get photoPngAsJpeg => false;
+  @override
+  bool get photoWebpAsJpeg => false;
+  @override
+  bool get videoHevc => false;
 
   /// The profile a photo send used, from the long side it was given. The
   /// SDK hands the resizer only this number (and the outbox stores only
@@ -257,12 +323,16 @@ class PhotoPlan {
   /// JPEG without chroma subsampling (text and sharp edges).
   final bool fullChroma;
 
+  /// Transparent pixels are laid on white before the JPEG encode.
+  final bool flatten;
+
   const PhotoPlan._(
     this.action,
     this.width,
     this.height, {
     this.quality = MediaQuality.photoJpegQuality,
     this.fullChroma = false,
+    this.flatten = false,
   });
 
   /// The sweet-spot decision for an image of [width] × [height] (as shown,
@@ -271,7 +341,9 @@ class PhotoPlan {
   ///
   /// - never upscales;
   /// - an animated image is kept whole (resizing would drop frames);
-  /// - a transparent image is never turned into JPEG;
+  /// - a transparent image is never turned into JPEG, unless the bridge
+  ///   would do it anyway, and worse ([pngAsJpeg], [webpAsJpeg]);
+  /// - nothing over [maxBytes] is kept;
   /// - an image already small and efficient is not re-encoded, unless its
   ///   pixels still need rotating ([orientation] other than 1) or the
   ///   format is one receivers cannot rely on (HEIF and others).
@@ -288,6 +360,11 @@ class PhotoPlan {
     /// A network preset's JPEG quality ([PhotoTarget.unpack]);
     /// [PhotoTarget.original] keeps an upright JPEG that needs no shrinking.
     int? jpegQuality,
+
+    /// The network's formats and byte limit ([PhotoTarget.rules]).
+    bool pngAsJpeg = false,
+    bool webpAsJpeg = false,
+    int? maxBytes,
   }) {
     final longSide = math.max(width, height);
     final scale = longSide <= maxSide ? 1.0 : maxSide / longSide;
@@ -304,12 +381,28 @@ class PhotoPlan {
     final economy =
         !thumbnail && quality <= MediaQuality.photoEconomyJpegQuality;
     if (animated) return PhotoPlan._(PhotoAction.keep, width, height);
+    final fits = maxBytes == null || bytes <= maxBytes;
+    if (!thumbnail &&
+        ((format == PhotoFormat.png && pngAsJpeg) ||
+            (format == PhotoFormat.webp && webpAsJpeg))) {
+      final sharp = format == PhotoFormat.png || hasAlpha;
+      return PhotoPlan._(
+        PhotoAction.jpeg,
+        w,
+        h,
+        quality: sharp
+            ? (economy ? 80 : MediaQuality.screenshotNetworkJpegQuality)
+            : quality,
+        fullChroma: sharp,
+        flatten: hasAlpha,
+      );
+    }
     final alpha =
         hasAlpha ||
         // GIF transparency is per frame; never risk a black background.
         format == PhotoFormat.gif;
     if (alpha) {
-      return shrink
+      return shrink || !fits
           ? PhotoPlan._(PhotoAction.png, w, h)
           : PhotoPlan._(PhotoAction.keep, width, height);
     }
@@ -322,17 +415,18 @@ class PhotoPlan {
                 (economy ? 0.25 : MediaQuality.efficientBytesPerPixel);
     switch (format) {
       case PhotoFormat.jpeg:
-        if (!shrink && upright && (efficient || keepOriginal)) {
+        if (!shrink && upright && fits && (efficient || keepOriginal)) {
           return PhotoPlan._(PhotoAction.keep, width, height);
         }
         return PhotoPlan._(PhotoAction.jpeg, w, h, quality: quality);
       case PhotoFormat.webp:
-        if (!shrink && efficient) {
+        if (!shrink && fits && efficient) {
           return PhotoPlan._(PhotoAction.keep, width, height);
         }
         return PhotoPlan._(PhotoAction.jpeg, w, h, quality: quality);
       case PhotoFormat.png:
         if (!shrink &&
+            fits &&
             (thumbnail ||
                 bytes <=
                     (economy
@@ -371,30 +465,64 @@ class VideoPlan {
   final int width, height;
 
   /// Frame-rate cap (frames above it are dropped).
-  int get fps => MediaQuality.videoMaxFps;
+  final int fps;
+
+  /// The video bitrate to encode at (bit/s).
+  final int videoBitrate;
 
   /// The profile (or network preset) this plan was made for.
   final MediaPreset profile;
 
-  /// Whole megabytes (the plugin's unit): the bitrate solver lands at
-  /// about [MediaQuality.videoBitrate] for the clip's duration.
+  /// Whole megabytes, the unit of the usual encoder: its bitrate solver
+  /// lands at about [videoBitrate] for the clip's duration.
   final int targetSizeMb;
+
+  /// The most the result may weigh: the network's and the server's limit.
+  final int? maxBytes;
+
+  /// Not even [MediaQuality.videoMinBitrate] fits [maxBytes].
+  final bool tooLarge;
+
+  /// The limit leaves an HD send less than [MediaQuality.videoHdMinBitrate]:
+  /// Standard is the honest choice.
+  final bool starved;
 
   const VideoPlan._({
     required this.skip,
     this.width = 0,
     this.height = 0,
+    this.fps = MediaQuality.videoMaxFps,
+    this.videoBitrate = 0,
     this.targetSizeMb = 0,
     this.profile = MediaProfile.standard,
+    this.maxBytes,
+    this.tooLarge = false,
+    this.starved = false,
   });
 
   static const keep = VideoPlan._(skip: true);
+
+  /// About how large the encode of [durationMs] becomes.
+  int estimatedBytes(int durationMs) {
+    final bytes =
+        (videoBitrate + profile.videoAudioBitrate) * durationMs ~/ 8000;
+    final limit = maxBytes;
+    return limit == null ? bytes : math.min(bytes, limit);
+  }
 
   /// [width] × [height] are the stored frame (`MediaInfo.width/height`,
   /// before [rotation]); [bitrate] in bit/s; [bytes] the file size;
   /// [profile] the send's quality (720p by default, 1080p for HD, or a
   /// network's preset). A source over the preset's
-  /// [MediaPreset.videoMaxBytes] is never kept and the target fits it.
+  /// [MediaPreset.videoMaxBytes] or the server's [maxUploadSize] is never
+  /// kept, and the encode is planned to fit both. [compatible]: the source's
+  /// container and codecs are what the network takes; without that it is
+  /// never kept either.
+  ///
+  /// A limit takes bits away from the picture, and resolution and frame rate
+  /// follow: 720p looks better than a starved 1080p (Telegram's ladder). The
+  /// steps depend only on what the limit leaves, so with the same limit HD
+  /// is never less than Standard.
   factory VideoPlan.decide({
     required int? width,
     required int? height,
@@ -403,6 +531,8 @@ class VideoPlan {
     int? bitrate,
     double? frameRate,
     String? mimeType,
+    bool compatible = true,
+    int? maxUploadSize,
     MediaPreset profile = MediaProfile.standard,
   }) {
     if (width == null || height == null || width <= 0 || height <= 0) {
@@ -414,11 +544,15 @@ class VideoPlan {
     final rate = bitrate ?? totalBitrate?.round();
     final longSide = math.max(width, height);
     final mp4 =
-        mimeType == null ||
-        mimeType == 'video/mp4' ||
-        mimeType == 'video/x-m4v';
+        compatible &&
+        (mimeType == null ||
+            mimeType == 'video/mp4' ||
+            mimeType == 'video/x-m4v');
     final fpsOk = frameRate == null || frameRate <= MediaQuality.videoSkipFps;
-    final cap = profile.videoMaxBytes;
+    final networkMax = profile.videoMaxBytes;
+    final cap = networkMax == null || maxUploadSize == null
+        ? networkMax ?? maxUploadSize
+        : math.min(networkMax, maxUploadSize);
     final fits = cap == null || bytes <= cap;
     if (bytes <= MediaQuality.videoSmallBytes && mp4 && fpsOk && fits) {
       return keep;
@@ -431,44 +565,91 @@ class VideoPlan {
         rate <= profile.videoSkipBitrate) {
       return keep;
     }
-    // A size cap leaves too little per second for the full resolution:
-    // 720p looks better than a starved 1080p (Telegram's ladder).
+    // Never more than the source holds.
+    var video = rate != null && rate > 0
+        ? math.min(profile.videoBitrate, rate)
+        : profile.videoBitrate;
+    // What the limit leaves for the picture, and what that can show.
+    final room = cap != null && seconds > 0
+        ? cap * MediaQuality.videoLimitShare * 8 / seconds -
+              profile.videoAudioBitrate
+        : double.infinity;
     var maxSide = profile.videoMaxSide;
-    if (cap != null && seconds > 0) {
-      final fitRate = cap * 0.96 * 8 / seconds - profile.videoAudioBitrate;
-      if (fitRate < 1200 * 1000 && maxSide > MediaQuality.videoMaxSide) {
-        maxSide = MediaQuality.videoMaxSide;
-      }
+    var fps = profile.videoMaxFps;
+    var tooLarge = false, starved = false;
+    if (room < video) {
+      final side = room >= 3500 * 1000
+          ? 1920
+          : room >= MediaQuality.videoHdMinBitrate
+          ? 1280
+          : room >= 400 * 1000
+          ? 854
+          : 640;
+      maxSide = math.min(maxSide, side);
+      if (room < 600 * 1000) fps = 24;
+      starved =
+          room < MediaQuality.videoHdMinBitrate &&
+          profile.videoMaxSide > MediaQuality.videoMaxSide;
+      tooLarge = room < MediaQuality.videoMinBitrate;
+      video = tooLarge ? MediaQuality.videoMinBitrate : room.floor();
     }
     final scale = longSide <= maxSide ? 1.0 : maxSide / longSide;
     int even(double v) => math.max(2, (v / 2).round() * 2);
-    final w = even(width * scale);
-    final h = even(height * scale);
     final budget = seconds > 0
-        ? seconds * (profile.videoBitrate + profile.videoAudioBitrate) / 8e6
+        ? seconds * (video + profile.videoAudioBitrate) / 8e6
         : 0.0;
     var target = math.max(1, budget.ceil());
     // Never ask for more than the source holds (a very short or lean clip).
     final sourceMb = (bytes / 1e6).ceil();
     if (target > sourceMb) target = math.max(1, sourceMb);
-    // Nor more than the network takes (whole MB, rounded down; the encoder
-    // lands slightly under its target).
+    // Nor more than the network takes (whole MB, rounded down).
     if (cap != null) {
-      target = math.max(1, math.min(target, (cap * 0.96) ~/ 1000000));
+      target = math.max(
+        1,
+        math.min(target, (cap * MediaQuality.videoLimitShare) ~/ 1000000),
+      );
     }
     return VideoPlan._(
       skip: false,
-      width: w,
-      height: h,
+      width: even(width * scale),
+      height: even(height * scale),
+      fps: fps,
+      videoBitrate: video,
       targetSizeMb: target,
       profile: profile,
+      maxBytes: cap,
+      tooLarge: tooLarge,
+      starved: starved,
+    );
+  }
+
+  /// The one second attempt after an encode came out at [actual] bytes, over
+  /// [maxBytes]: the bitrate goes down by the overshoot, with a margin. Null
+  /// when nothing watchable is left.
+  VideoPlan? smaller(int actual) {
+    final limit = maxBytes;
+    if (skip || limit == null || actual <= 0) return null;
+    final video = (videoBitrate * limit * 0.88 / actual).floor();
+    if (video < MediaQuality.videoMinBitrate) return null;
+    return VideoPlan._(
+      skip: false,
+      width: width,
+      height: height,
+      fps: fps,
+      videoBitrate: video,
+      targetSizeMb: math.max(1, (targetSizeMb * limit * 0.88 / actual).floor()),
+      profile: profile,
+      maxBytes: limit,
+      starved: starved,
     );
   }
 
   @override
   String toString() => skip
       ? 'VideoPlan(skip)'
-      : 'VideoPlan(${profile.label} ${width}x$height ${fps}fps ${targetSizeMb}MB)';
+      : 'VideoPlan(${profile.label} ${width}x$height ${fps}fps '
+            '${videoBitrate ~/ 1000}k ${targetSizeMb}MB'
+            '${tooLarge ? ' too large' : ''})';
 }
 
 /// The size receivers lay a video out with: the stored frame turned by

@@ -23,4 +23,7 @@ extension SizeString on num {
     size = (size * 10).round() / 10;
     return '$size GB';
   }
+
+  /// [sizeString] inside a sentence: "25 MB", not "25.0 MB".
+  String get sizeLabel => sizeString.replaceFirst('.0 ', ' ');
 }

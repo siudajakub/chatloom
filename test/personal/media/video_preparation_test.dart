@@ -3,13 +3,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:chatloom/personal/media/exact_video_encoder.dart';
+import 'package:chatloom/personal/media/media_access.dart';
 import 'package:chatloom/personal/media/media_preparation_exception.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
+import 'package:chatloom/personal/share/network_media_profile.dart';
 import 'package:chatloom/utils/resize_video.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:matrix/matrix.dart';
+
+import 'mini_mp4.dart';
 
 class _UnreadVideo extends XFile {
   final int size = 20000000;
@@ -23,6 +28,18 @@ class _UnreadVideo extends XFile {
   Future<Uint8List> readAsBytes() async {
     reads++;
     return Uint8List(32);
+  }
+}
+
+/// Counts reads of the whole file; reading its boxes takes ranges.
+class _CountedVideo extends XFile {
+  int wholeReads = 0;
+  _CountedVideo(super.path) : super(mimeType: 'video/mp4');
+
+  @override
+  Stream<Uint8List> openRead([int? start, int? end]) {
+    if (start == null) wholeReads++;
+    return super.openRead(start, end);
   }
 }
 
@@ -91,27 +108,223 @@ void main() {
     },
   );
 
-  test('larger output fails and deletes only the generated output', () async {
-    final output = File('${temporary.path}/encoded.mp4');
-    await output.create();
-    final handle = await output.open(mode: FileMode.write);
-    await handle.truncate(source.size + 1);
-    await handle.close();
+  /// Answers the encoder with [output] and counts the encodes.
+  void encodesTo(File output, {Map<String, Object>? info}) {
     messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'getMediaInfo') return metadata();
-      return jsonEncode({
-        'onSuccess': output.path,
-        'originalSize': source.size,
-        'compressedSize': source.size + 1,
-      });
+      calls.add(call);
+      if (call.method == 'getMediaInfo') return info ?? metadata();
+      if (call.method == 'startCompression') {
+        return jsonEncode({
+          'onSuccess': output.path,
+          'originalSize': 1,
+          'compressedSize': await output.length(),
+        });
+      }
+      return null;
     });
-    await expectLater(
-      source.prepareVideo(compress: true, maxUploadSize: 100000000),
-      throwsA(isA<MediaPreparationException>()),
+  }
+
+  Future<File> sparse(String name, int size) async {
+    final file = File('${temporary.path}/$name');
+    await file.create();
+    final handle = await file.open(mode: FileMode.write);
+    await handle.truncate(size);
+    await handle.close();
+    return file;
+  }
+
+  Future<XFile> clip(Uint8List bytes) async {
+    final file = File('${temporary.path}/clip.mp4');
+    await file.writeAsBytes(bytes);
+    return XFile(file.path, name: 'clip.mp4', mimeType: 'video/mp4');
+  }
+
+  int encodes() => calls.where((c) => c.method == 'startCompression').length;
+
+  test('a larger encode goes out when the source cannot', () async {
+    // Fails forever otherwise: every Retry gives the same larger file.
+    final output = await sparse('encoded.mp4', source.size + 1);
+    encodesTo(output);
+    final (video, _) = await source.prepareVideo(
+      compress: true,
+      maxUploadSize: 100000000,
     );
+    expect(video.bytes, hasLength(source.size + 1));
     expect(source.reads, 0);
     expect(await output.exists(), isFalse);
     expect(await File(source.path).exists(), isTrue);
+  });
+
+  test('a larger encode of a clip that can go sends the clip', () async {
+    final bytes = miniMp4(mediaBytes: 3000000, location: true);
+    final file = await clip(bytes);
+    final output = await sparse('encoded.mp4', bytes.length + 1);
+    encodesTo(output);
+    final (video, _) = await file.prepareVideo(
+      compress: true,
+      maxUploadSize: 100000000,
+    );
+    expect(video.bytes, hasLength(bytes.length));
+    expect(
+      String.fromCharCodes(video.bytes),
+      isNot(contains('+52.2297')),
+      reason: 'the location goes from an unchanged clip too',
+    );
+    expect(await output.exists(), isFalse);
+    expect(await File(file.path).readAsBytes(), bytes);
+  });
+
+  group('HEVC', () {
+    const lean = <String, Object>{
+      'width': 1280,
+      'height': 720,
+      'durationMs': 20000,
+      'bitrate': 1200000,
+      'frameRate': 30.0,
+      'mimeType': 'video/mp4',
+    };
+
+    test('is encoded again where the network does not pass it on', () async {
+      final file = await clip(miniMp4(video: 'hvc1', mediaBytes: 3000000));
+      final output = File('${temporary.path}/encoded.mp4');
+      await output.writeAsBytes(miniMp4());
+      encodesTo(output, info: lean);
+      final (video, _) = await file.prepareVideo(
+        compress: true,
+        maxUploadSize: 100000000,
+        profile: NetworkMediaProfiles.table['whatsapp']!.standard,
+      );
+      expect(encodes(), 1);
+      expect(video.bytes, miniMp4());
+    });
+
+    test('goes unchanged on Slack in HD, like any H.264 clip', () async {
+      for (final (codec, profile) in [
+        ('hvc1', NetworkMediaProfiles.table['slack']!.hd),
+        ('avc1', NetworkMediaProfiles.table['whatsapp']!.standard),
+      ]) {
+        calls.clear();
+        final bytes = miniMp4(video: codec, mediaBytes: 3000000);
+        final file = await clip(bytes);
+        encodesTo(File('${temporary.path}/unused.mp4'), info: lean);
+        final (video, _) = await file.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: profile,
+        );
+        expect(encodes(), 0, reason: codec);
+        expect(video.bytes, bytes);
+      }
+    });
+  });
+
+  group('the byte limit', () {
+    final capped = NetworkMediaPreset.of(
+      MediaProfile.standard,
+      videoMaxBytes: 25000000,
+    );
+
+    setUp(() {
+      ExactVideoEncoder.debugCreateLease = () async => (await MediaAccess.open(
+        directory: Directory('${temporary.path}/renders'),
+      )).createWriter(extension: '.mp4');
+    });
+    tearDown(() {
+      ExactVideoEncoder.debugCreateLease = null;
+      ExactVideoEncoder.debugRender = null;
+    });
+
+    test('an encode over it is tried once more, smaller', () async {
+      final plans = <VideoPlan>[];
+      ExactVideoEncoder.debugRender = (from, to, plan) async {
+        expect(from, source.path);
+        plans.add(plan);
+        await File(to).writeAsBytes(miniMp4(location: true));
+      };
+      final output = await sparse('encoded.mp4', 30000000);
+      encodesTo(output);
+      final (video, _) = await source.prepareVideo(
+        compress: true,
+        maxUploadSize: 100000000,
+        profile: capped,
+      );
+      expect(encodes(), 1);
+      expect(plans, hasLength(1));
+      expect(plans.single.videoBitrate, lessThan(2500 * 1000 * 25 ~/ 30));
+      expect(String.fromCharCodes(video.bytes), isNot(contains('+52.2297')));
+      expect(await output.exists(), isFalse);
+    });
+
+    test('a second encode still over it fails, and only then', () async {
+      var renders = 0;
+      ExactVideoEncoder.debugRender = (from, to, plan) async {
+        renders++;
+        final file = File(to);
+        await file.writeAsBytes(miniMp4());
+        final handle = await file.open(mode: FileMode.append);
+        await handle.truncate(26000000);
+        await handle.close();
+      };
+      encodesTo(await sparse('encoded.mp4', 30000000));
+      await expectLater(
+        source.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: capped,
+        ),
+        throwsA(isA<MediaTooLargeException>()),
+      );
+      expect((encodes(), renders), (1, 1));
+      expect(await File(source.path).exists(), isTrue);
+    });
+
+    test('a clip too long for it fails before any encode', () async {
+      encodesTo(
+        File('${temporary.path}/unused.mp4'),
+        info: {...metadata(), 'durationMs': 3600000},
+      );
+      await expectLater(
+        source.prepareVideo(
+          compress: true,
+          maxUploadSize: 100000000,
+          profile: capped,
+        ),
+        throwsA(isA<MediaTooLargeException>()),
+      );
+      expect(encodes(), 0);
+    });
+
+    test('a bitrate the usual encoder ignores uses the exact one', () async {
+      final plans = <VideoPlan>[];
+      ExactVideoEncoder.debugRender = (from, to, plan) async {
+        plans.add(plan);
+        await File(to).writeAsBytes(miniMp4());
+      };
+      encodesTo(File('${temporary.path}/unused.mp4'));
+      await source.prepareVideo(
+        compress: true,
+        maxUploadSize: 100000000,
+        profile: MediaProfile.economy,
+      );
+      expect(encodes(), 0);
+      expect(plans.single.videoBitrate, lessThan(2000 * 1000));
+      expect((plans.single.width, plans.single.height), (854, 480));
+    });
+
+    test('an exact encode that is not H.264 falls back', () async {
+      ExactVideoEncoder.debugRender = (from, to, plan) =>
+          File(to).writeAsBytes(miniMp4(video: 'hvc1'));
+      final output = File('${temporary.path}/encoded.mp4');
+      await output.writeAsBytes(miniMp4());
+      encodesTo(output);
+      final (video, _) = await source.prepareVideo(
+        compress: true,
+        maxUploadSize: 100000000,
+        profile: MediaProfile.economy,
+      );
+      expect(encodes(), 1);
+      expect(video.bytes, miniMp4());
+    });
   });
 
   test(
@@ -172,6 +385,10 @@ void main() {
       final thumbnailStarted = Completer<void>();
       final thumbnailGate = Completer<String?>();
       final job = VideoPrepareJob();
+      // A clip that needs no encode.
+      final file = _CountedVideo(
+        (await clip(miniMp4(mediaBytes: 3000000))).path,
+      );
       messenger.setMockMethodCallHandler(channel, (call) async {
         if (call.method == 'getMediaInfo') {
           return {
@@ -189,7 +406,7 @@ void main() {
         }
         return null;
       });
-      final prepared = source.prepareVideo(
+      final prepared = file.prepareVideo(
         compress: true,
         maxUploadSize: 100000000,
         job: job,
@@ -202,7 +419,7 @@ void main() {
       await job.cancel();
       thumbnailGate.complete(null);
       await failed;
-      expect(source.reads, 0);
+      expect(file.wholeReads, 0);
     },
   );
 }

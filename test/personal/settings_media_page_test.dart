@@ -25,6 +25,7 @@ void main() {
       AppSettings.personalAutoDownloadVoiceRounds,
       AppSettings.personalAutoDownloadWifiOnly,
       AppSettings.personalDataSaver,
+      AppSettings.personalSmallerMedia,
     ]) {
       await AppSettings.store.remove(setting.key);
     }
@@ -78,6 +79,7 @@ void main() {
     );
     expect(find.text('Storage & cache'), findsOneWidget);
     expect(toggle(tester, AppSettings.personalDataSaver).value, true);
+    expect(toggle(tester, AppSettings.personalSmallerMedia).value, false);
     expect(
       find.text('Uses the call microphone mode; may sound like a phone call.'),
       findsOneWidget,
@@ -85,6 +87,7 @@ void main() {
     for (final section in [
       'Voice messages',
       'Round videos',
+      'Photos & videos you send',
       'Media downloads',
     ]) {
       expect(find.text(section), findsOneWidget);
@@ -139,6 +142,8 @@ void main() {
     expect(AppSettings.personalAutoDownloadWifiOnly.value, isFalse);
     await tap(tester, AppSettings.personalDataSaver);
     expect(AppSettings.personalDataSaver.value, isFalse);
+    await tap(tester, AppSettings.personalSmallerMedia);
+    expect(AppSettings.personalSmallerMedia.value, isTrue);
     expect(toggle(tester, AppSettings.personalVoiceHighQuality).value, isTrue);
   });
 
