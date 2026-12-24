@@ -28,13 +28,18 @@ void main() {
     health.syncSucceeded();
   }
 
-  void transcript(String id, {String state = 'queued', DateTime? createdAt}) =>
+  void transcript(
+    String id, {
+    String state = 'queued',
+    DateTime? createdAt,
+    bool dated = true,
+  }) =>
       store.saveJob({
         'id': id,
         'kind': 'transcript',
         'state': state,
         'revision': 1,
-        'createdAt': ?createdAt?.toIso8601String(),
+        if (dated) 'createdAt': (createdAt ?? start).toIso8601String(),
       });
 
   test('a sync that stopped is reported after 15 minutes', () {
@@ -95,6 +100,13 @@ void main() {
     expect(codes(), isEmpty);
     passSynced(const Duration(minutes: 20));
     health.transcriptFinished();
+    passSynced(const Duration(hours: 1));
+    expect(codes(), isEmpty);
+  });
+
+  test('jobs from before jobs had a date are no outage', () {
+    transcript('undated', state: 'waitingSync', dated: false);
+    transcript('undated-queued', dated: false);
     passSynced(const Duration(hours: 1));
     expect(codes(), isEmpty);
   });

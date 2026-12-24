@@ -194,7 +194,9 @@ class WorkerHealth {
       'waitingSync',
     ])) {
       final created = DateTime.tryParse(job['createdAt'] as String? ?? '');
-      if (created != null && now.difference(created) > transcriptAgeLimit) {
+      // Jobs from before 2026-10-19 carry no date. A few of them wait forever
+      // for a source that is gone and say nothing about the queue.
+      if (created == null || now.difference(created) > transcriptAgeLimit) {
         continue;
       }
       final id = job['id'] as String;
