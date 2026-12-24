@@ -173,8 +173,16 @@ void main() {
         ),
       ),
     );
-    // Localizations load in a microtask; the page is built right after.
-    await tester.pump();
+    // Localizations load asynchronously. No time passes until the page is
+    // built, and nothing is drawn after its first frame.
+    for (
+      var i = 0;
+      i < 20 && find.byType(MergedChatPage).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.pump();
+    }
+    expect(find.byType(MergedChatPage), findsOneWidget);
   }
 
   Future<void> settle(WidgetTester tester) async {

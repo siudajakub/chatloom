@@ -155,7 +155,7 @@ class SummaryJournal {
       return await done.future;
     } finally {
       timer.cancel();
-      await subscription.cancel();
+      unawaited(subscription.cancel());
     }
   }
 }
