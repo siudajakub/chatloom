@@ -24,6 +24,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../notion/conversation_test_support.dart';
 
+/// Midday: "in 3 days" is refused after midnight, and the test must not
+/// depend on when it runs.
+final _now = DateTime(2026, 12, 22, 12);
+
 /// Private sync with a worker that answers only when the test says so.
 class _Personal extends ConversationPersonal {
   _Personal(super.client, {Map<String, Map<String, dynamic>>? records})
@@ -123,7 +127,7 @@ Event _message(
     eventId: id,
     type: EventTypes.Message,
     senderId: outgoing ? room.client.userID! : '@anna:example.invalid',
-    originServerTs: DateTime.now().subtract(age),
+    originServerTs: _now.subtract(age),
     status: EventStatus.synced,
     content: {'msgtype': MessageTypes.Text, 'body': text, ...?extra},
   );
@@ -164,6 +168,8 @@ void main() {
     await AppSettings.init(loadWebConfigFile: false);
   });
   setUp(() async {
+    ReminderSuggestions.debugClock = () => _now;
+    addTearDown(() => ReminderSuggestions.debugClock = null);
     await AppSettings.store.remove(AppSettings.suggestReminders.key);
     await AppSettings.store.remove(AppSettings.suggestRemindersSince.key);
   });
@@ -311,7 +317,7 @@ void main() {
             eventId: r'$redaction',
             type: EventTypes.Redaction,
             senderId: '@anna:example.invalid',
-            originServerTs: DateTime.now(),
+            originServerTs: _now,
             content: {'redacts': r'$4'},
           ),
         );
@@ -685,7 +691,7 @@ void main() {
       final row = find.text('Fictional row 38');
       final before = tester.getTopLeft(row).dy;
 
-      memory.turnOff([room.id], DateTime.now());
+      memory.turnOff([room.id], _now);
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(row).dy, before);
       expect(_chip.hitTestable(), findsNothing);

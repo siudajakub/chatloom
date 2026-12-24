@@ -82,8 +82,8 @@ const _dates = {
   'Zadzwoń o 15': '2026-12-22 15:00',
   'Zadzwoń o 15:30': '2026-12-22 15:30',
   'Zadzwoń o 15.30': '2026-12-22 15:30',
-  'Spotkanie o godz. 15:30': '2026-12-22 15:30',
-  'Spotkajmy się o siedemnastej': '2026-12-22 17:00',
+  'Zadzwoń o godz. 15:30': '2026-12-22 15:30',
+  'Zadzwoń o siedemnastej': '2026-12-22 17:00',
   'Mecz jutro o dwudziestej pierwszej': '2026-12-23 21:00',
   'Jutro o 8 mam pociąg': '2026-12-23 08:00',
   'Jutro o 8 wieczorem': '2026-12-23 20:00',
@@ -104,6 +104,24 @@ const _dates = {
   // Weeks.
   'Odezwę się w przyszłym tygodniu': '2026-12-28 09:00',
   "I'll check next week": '2026-12-28 09:00',
+  // A day beside its hour.
+  "Tomorrow's meeting is at 3 pm": '2026-12-23 15:00',
+  'Jutrzejsze spotkanie o 15': '2026-12-23 15:00',
+  'Piątkowe spotkanie o 15': '2026-12-25 15:00',
+  "Friday's call starts at 3 pm": '2026-12-25 15:00',
+  'Widzimy się 5.01 o 17': '2027-01-05 17:00',
+  'Widzimy się 5.01 o godz. 17:30': '2027-01-05 17:30',
+  'Dziś o 15 spotkanie': '2026-12-22 15:00',
+  'Today at 3 pm we meet': '2026-12-22 15:00',
+  'Dzień dobry, zadzwonię jutro o 15': '2026-12-23 15:00',
+  'Świetnie, jutro o 15 widzimy się': '2026-12-23 15:00',
+  'Autobus jutro o 7:30': '2026-12-23 07:30',
+  'Dam znać w poniedziałek rano o 9': '2026-12-28 09:00',
+  'Zadzwoń jutro wieczorem o 8': '2026-12-23 20:00',
+  'Call me 22nd Dec at 3 pm': '2026-12-22 15:00',
+  'Call me on the 5th of Jan at 3 pm': '2027-01-05 15:00',
+  'Zadzwoń o 15 pod 600 123 456': '2026-12-22 15:00',
+  'Wyślę 3 zdjęcia jutro': '2026-12-23 09:00',
   // Around other text.
   'Nie ma sprawy, wyślę jutro': '2026-12-23 09:00',
   'Nie zapomnij jutro zadzwonić': '2026-12-23 09:00',
@@ -217,6 +235,93 @@ const _refusals = [
   'Jutro o 15 nie ma mnie w domu',
   'Spotkanie w piątek o 15 odwołane',
   'The call on Friday at 3 pm is cancelled',
+  // A day this grammar does not read never leaves its hour to today.
+  'Tomorrow is the 23rd, call me at 3 pm',
+  'Meeting 28/12 at 3 pm',
+  'Call me on 12/28 at 3 pm',
+  'Call me on the 28th at 3 pm',
+  'Call me on the 2nd at 3 pm',
+  'Call me on the 22nd at 3 pm',
+  'Call me on the fifteenth at 3 pm',
+  'Call me on the first at 3 pm',
+  'We land on the 28th. Call me at 3 pm',
+  'Friday 28 call me at 3 pm',
+  'Call me on Christmas Eve at 5 pm',
+  "Call me on New Year's Day at 1 pm",
+  'Call me on our anniversary at 3 pm',
+  'Call me at 3 pm after the holidays',
+  'Call me at 3 pm when you are back',
+  'Call me at 3 pm in January',
+  'Call me in a month at 3 pm',
+  'Call me next month at 3 pm',
+  'Call me in a few days at 3 pm',
+  'Call me the next day at 3 pm',
+  'Call me the week after next at 3 pm',
+  'Call me tommorow at 3 pm',
+  'Call me tomorow at 3 pm',
+  'Call me firday at 3 pm',
+  "I'll call at 3 pm about tomorrow's meeting",
+  "I'll call you at 3 pm about Friday's trip",
+  'Zadzwoń 28-go o 15',
+  'Zadzwoń 28 o 15',
+  'Zadzwoń dwudziestego ósmego o 15',
+  'Zadzwoń piętnastego o 15',
+  'Spotkanie 5.01. Zadzwoń o 15',
+  'W piątek 28 o 15 zadzwonię',
+  'W poniedziałek 28 wyślę',
+  'Wpadnij w Wigilię o 17',
+  'Zadzwoń w święta o 15',
+  'Zadzwoń w sylwestra o 20',
+  'Zadzwoń w Trzech Króli o 15',
+  'Zadzwoń za miesiąc o 15',
+  'Zadzwoń za 2 miesiące o 15',
+  'Zadzwoń w grudniu o 15',
+  'Zadzwoń nazajutrz o 15',
+  'Zadzwoń następnego dnia o 15',
+  'Zadzwoń jurto o 15',
+  'Zadzwoń w pitaek o 15',
+  'Zadzwoń pn o 15',
+  'Zadzwonię o 15 w sprawie jutrzejszego spotkania',
+  'Jutrzejsze spotkanie omówimy o 15',
+  'Zadzwonię po powrocie o 15',
+  'Jak wrócę, zadzwonię o 15',
+  'W piątek po świętach wyślę',
+  "I'll send it the Friday after Christmas",
+  // A time without a day, a promise or a request.
+  'See you at 3 pm',
+  'Dinner at noon',
+  'Spotkanie o 15',
+  'Mecz o 20:45',
+  'Wieczorem impreza u Ani',
+  // Another time zone.
+  'Call me tomorrow at 3 pm UTC',
+  'Call me tomorrow at 3pm (CET)',
+  'Call me tomorrow at 3 pm London time',
+  'Call me tomorrow at 15:00z',
+  'Zadzwoń jutro o 15 GMT',
+  'Zadzwoń jutro o 15:00 czasu londyńskiego',
+  // Morning or evening.
+  'Call me tomorrow at 5',
+  'Dinner tomorrow at 5:30',
+  'Call me Friday at 12 am',
+  'Kolacja jutro o 8',
+  'Kolacja jutro o 8:30',
+  'Impreza w piątek o 9',
+  // Counted or loose days, and things to remember.
+  'Zadzwonię za 3 dni robocze',
+  'Zadzwonię za dwa dni robocze',
+  "I'll reply in 3 business days",
+  "I'll send it by the end of next week",
+  "I'll send it early next week",
+  'Wyślę to pod koniec przyszłego tygodnia',
+  'Call me next week at 3 pm',
+  'Zadzwoń w przyszłym tygodniu o 15',
+  "I'll send it a week from Friday",
+  'Wyślę dzień przed 28 grudnia',
+  'Pamiętaj o 15.10',
+  'Przypomnij mi o 15.10',
+  'Pamiętaj o 15',
+  'Zadzwoń o 15.05',
   // Not the writer's words.
   '> Zadzwonię jutro o 15',
   'Napisał: „zadzwonię jutro o 15”',
@@ -277,7 +382,7 @@ void main() {
       );
     });
     test('clock changes keep the wall clock', () {
-      // Europe: 28 March and 31 October 2027; true in every time zone.
+      // Fixed dates; true in every time zone.
       expect(
         _found('Zadzwonię jutro', sentAt: DateTime(2027, 3, 27, 12)),
         '2027-03-28 09:00',
@@ -294,6 +399,34 @@ void main() {
         _found('Wyślę za tydzień', sentAt: DateTime(2027, 10, 30, 12)),
         '2027-11-06 09:00',
       );
+    });
+    test('a day added across a clock change is no 24 hours', () {
+      // The days of 2027 that are 23 or 25 hours long here.
+      final changes = [
+        for (var i = 0; i < 365; i++)
+          if (DateTime(2027, 1, 1 + i).timeZoneOffset !=
+              DateTime(2027, 1, 2 + i).timeZoneOffset)
+            DateTime(2027, 1, 1 + i),
+      ];
+      if (changes.isEmpty) {
+        markTestSkipped(
+          'No clock change in this time zone: run with TZ=Europe/Warsaw',
+        );
+        return;
+      }
+      for (final day in changes) {
+        final eve = DateTime(day.year, day.month, day.day - 1, 12);
+        final next = DateTime(day.year, day.month, day.day + 1, 9);
+        expect(
+          _found('Zadzwonię jutro', sentAt: eve),
+          _stamp(DateTime(day.year, day.month, day.day, 9)),
+        );
+        expect(_found('Zadzwonię pojutrze', sentAt: eve), _stamp(next));
+        expect(
+          _found('Zadzwonię za tydzień', sentAt: eve),
+          _stamp(DateTime(day.year, day.month, day.day + 6, 9)),
+        );
+      }
     });
     test('after midnight "tomorrow" is ambiguous', () {
       expect(
@@ -318,7 +451,11 @@ void main() {
     expect(text.substring(date.start, date.end), 'w piątek o 15');
     expect(date.exactTime, isTrue);
     expect(date.deadline, isFalse);
-    final due = findMessageDate('Otwarte do 21:00', sentAt: _sent, now: _sent)!;
+    final due = findMessageDate(
+      'Otwarte dziś do 21:00',
+      sentAt: _sent,
+      now: _sent,
+    )!;
     expect(due.deadline, isTrue);
     expect(
       findMessageDate('Wyślę jutro', sentAt: _sent, now: _sent)!.exactTime,

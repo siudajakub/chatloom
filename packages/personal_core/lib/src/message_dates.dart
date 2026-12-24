@@ -510,6 +510,141 @@ const _versionBefore = {
   'punkt',
   'section',
   'sekcja',
+  'zad',
+  'zadanie',
+  'cwiczenie',
+  'rozdzial',
+  'lekcja',
+  'strona',
+};
+
+/// Before a day adjective's noun and its hour: "Jutrzejsze spotkanie jest o
+/// 15", "Tomorrow's meeting starts at 3 pm".
+const _startVerbs = {'jest', 'bedzie', 'is', 'starts', 'begins'};
+const _dayOwners = {
+  "tomorrow's": 0,
+  'jutrzejszy': 0,
+  'jutrzejsza': 0,
+  'jutrzejsze': 0,
+  "monday's": 1,
+  'poniedzialkowy': 1,
+  'poniedzialkowa': 1,
+  'poniedzialkowe': 1,
+  "tuesday's": 2,
+  'wtorkowy': 2,
+  'wtorkowa': 2,
+  'wtorkowe': 2,
+  "wednesday's": 3,
+  'srodowy': 3,
+  'srodowa': 3,
+  'srodowe': 3,
+  "thursday's": 4,
+  'czwartkowy': 4,
+  'czwartkowa': 4,
+  'czwartkowe': 4,
+  "friday's": 5,
+  'piatkowy': 5,
+  'piatkowa': 5,
+  'piatkowe': 5,
+  "saturday's": 6,
+  'sobotni': 6,
+  'sobotnia': 6,
+  'sobotnie': 6,
+  "sunday's": 7,
+  'niedzielny': 7,
+  'niedzielna': 7,
+  'niedzielne': 7,
+};
+
+/// Words that name or move a day and that this grammar does not read. One
+/// left over in the sentence of the date refuses the message.
+const _unreadDays = {
+  'dzien', 'dnia', 'dni', 'dniu', 'dniem', 'dniach', 'doba', 'doby', 'dobe', //
+  'tydzien', 'tygodnia', 'tygodniu', 'tygodnie', 'tygodni', 'tygodniem',
+  'tydz', 'tyg', 'miesiac', 'miesiaca', 'miesiace', 'miesiecy', 'miesiacu',
+  'miesiacem', 'mies', 'msc', 'kwartal', 'kwartalu', 'rok', 'roku',
+  'day', 'days', 'week', 'weeks', 'wk', 'wks', 'fortnight', 'month',
+  'months', 'mth', 'mths', 'year',
+  'koniec', 'konca', 'koncu', 'koncem', 'poczatek', 'poczatku',
+  'poczatkiem', 'polowa', 'polowie', 'end', 'beginning', 'middle', 'early',
+  'late', 'eod', 'eow', 'cob',
+  'robocze', 'roboczy', 'roboczych', 'robocza', 'business', 'nazajutrz',
+  'tomorrow', 'today', 'tonight', 'yesterday', 'tonite', 'tomoz', 'tmw',
+  'tmoro', 'tomoro', 'morrow', 'moro', 'wensday', 'wendsday',
+  'pn', 'ndz',
+  'wigilia', 'wigilie', 'wigilii', 'swieta', 'swiat', 'swietach', 'swieto',
+  'sylwester', 'sylwestra', 'wielkanoc', 'wielkanocy', 'narodzenie',
+  'narodzenia', 'narodzeniu', 'majowke', 'majowka', 'majowce', 'walentynki',
+  'andrzejki', 'mikolajki', 'rocznica', 'rocznice',
+  'christmas', 'xmas', 'eve', 'easter', 'thanksgiving', 'halloween',
+  'holiday', 'holidays', 'valentine', 'valentines', 'anniversary',
+  'next', 'following', 'someday', 'kiedys',
+  'nastepny', 'nastepna', 'nastepnego', 'nastepnej', 'nastepnym',
+  'przyszly', 'przyszla', 'przyszlego', 'przyszlej', 'przyszlym',
+  'kolejny', 'kolejna', 'kolejnego', 'kolejnej', 'kolejnym', 'innego',
+  'innym',
+  'styczen', 'styczniu', 'luty', 'lutym', 'marzec', 'marcu', 'kwiecien',
+  'kwietniu', 'maj', 'maju', 'czerwiec', 'czerwcu', 'lipiec', 'lipcu',
+  'sierpien', 'sierpniu', 'wrzesien', 'wrzesniu', 'pazdziernik',
+  'pazdzierniku', 'listopad', 'listopadzie', 'grudzien', 'grudniu',
+  'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+  'eleventh', 'twelfth', 'twentieth', 'thirtieth',
+};
+final _dayStem = RegExp(
+  r'^(?:jutrzejsz|pojutrzejsz|dzisiejsz|wczorajsz|poniedzialk|wtork|srodow'
+  r'|czwartk|piatk|sobot|niedziel)',
+);
+
+/// "dwudziestego ósmego", "piętnastego", "fifteenth".
+final _ordinalDay = RegExp(
+  r'^(?:pierwsz|drugi|trzeci|czwart|piat|szost|siodm|osm|dziewiat|dziesiat'
+  r'|[a-z]*nast|dwudziest|trzydziest)ego$|teenth$',
+);
+final _tomorrowTypo = RegExp(r'^t[aeou]?m+[aeou]?r+[aeou]?w+$');
+const _oftenMistyped = {
+  'jutro', 'pojutrze', 'poniedzialek', 'wtorek', 'srode', 'czwartek', //
+  'piatek', 'sobote', 'niedziele', 'tomorrow', 'monday', 'tuesday',
+  'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+};
+
+/// One letter away from a day, but words of their own.
+const _notMistyped = {'robota', 'robote', 'roboty', 'srodek', 'worek'};
+
+/// Beside a clock time these may move it to another day or time zone.
+const _besideClock = {
+  'another', 'other', 'sometime', 'lat', 'lata', 'years', 'ish', //
+  'utc', 'gmt', 'cet', 'cest', 'eet', 'eest', 'wet', 'bst', 'ist', 'msk', //
+  'est', 'edt', 'et', 'cst', 'cdt', 'ct', 'mst', 'mdt', 'mt', 'pst', 'pdt',
+  'akst', 'hst', 'jst', 'kst', 'sgt', 'hkt', 'aest', 'aedt', 'acst', 'awst',
+  'nzst', 'nzdt', 'sast', 'brt', 'gst', 'time', 'czasu',
+};
+
+/// A clock time alone is not today's when it hangs on one of these: "jak
+/// wrócę, zadzwonię o 15", "call me on our anniversary at 3 pm". A place
+/// after "w" or "on" looks the same as an occasion, so both refuse.
+const _besideToday = {
+  'kiedy', 'gdy', 'jak', 'skoro', 'po', 'przed', 'when', 'whenever', 'once', //
+  'after', 'before', 'until', 'till', 'w', 'we', 'na', 'za', 'przy', 'on',
+  'in', 'over',
+  'urlop', 'urlopu', 'urlopie', 'wakacje', 'wakacji', 'wakacjach', 'ferie',
+  'ferii', 'feriach', 'urodziny', 'urodzin', 'urodzinach', 'imieniny',
+  'imienin', 'imieninach', 'vacation', 'trip', 'birthday',
+};
+
+/// "Jutro o 8 mam pociąg": without one of these a Polish 7, 8 or 9 may be
+/// the evening ("Kolacja jutro o 8").
+const _morningCues = {
+  'pociag', 'autobus', 'samolot', 'lot', 'wylot', 'odjazd', 'wyjazd', //
+  'wyjezdzamy', 'pobudka', 'budzik', 'sniadanie', 'biurze',
+};
+
+/// "Pamiętaj o 15 ..." may be about fifteen of something.
+const _aboutBefore = {
+  'pamietaj',
+  'pamietajcie',
+  'pamietac',
+  'zapomnij',
+  'zapomnijcie',
 };
 
 const _uncertain = {
@@ -675,6 +810,8 @@ class _Clock {
   int? _resolveHour(_DayPart? part) {
     if (meridiem.isNotEmpty) {
       if (hour < 1 || hour > 12) return null;
+      // "Friday at 12 am": the night before or after?
+      if (hour == 12 && meridiem == 'am') return null;
       return hour % 12 + (meridiem == 'pm' ? 12 : 0);
     }
     if (hour < 1 || hour > 23) return null;
@@ -694,9 +831,14 @@ class _Clock {
     // Polish writes the 24-hour clock; English "at 3" is the afternoon.
     // "o 3" and "at 8" can be either half of the day.
     if (polish) return hour >= 7 ? hour : null;
-    if (hour <= 6) return hour + 12;
+    // "at 5" and "at 6" may be an early start.
+    if (hour <= 4) return hour + 12;
     return hour >= 10 ? hour : null;
   }
+
+  /// A Polish "o 8" or "8:30" that nothing puts in the morning.
+  bool get halfUnknown =>
+      polish && meridiem.isEmpty && !certain && hour >= 7 && hour <= 9;
 }
 
 /// One left-to-right pass over the words of a message. Every date word is
@@ -715,8 +857,14 @@ class _DateScan {
   bool deadline = false;
   bool refused = false;
 
+  /// "next week": the day in it is only a guess.
+  bool weekOnly = false;
+
   /// Token range of the date words, and the end of the latest one.
   int first = -1, last = -1, consumed = -1;
+
+  /// Every token read as part of the date.
+  final taken = <int>{};
   int sentenceStart = 0, sentenceEnd = 0;
 
   MessageDate? run() {
@@ -787,6 +935,9 @@ class _DateScan {
     if (_either.contains(w(from - 1)) || _either.contains(w(to))) {
       refused = true;
     }
+    for (var i = from; i < to; i++) {
+      taken.add(i);
+    }
     if (first < 0) first = from;
     last = to - 1;
     consumed = to;
@@ -805,6 +956,7 @@ class _DateScan {
       return _refuse();
     }
     var used = _relative(i);
+    if (used == 0) used = _dayOwner(i);
     if (used == 0) used = _dayWord(i);
     if (used == 0) used = _weekday(i);
     if (used == 0) used = _monthFirst(i);
@@ -876,6 +1028,34 @@ class _DateScan {
     return to - from;
   }
 
+  /// "Tomorrow's meeting is at 3 pm", "Piątkowe spotkanie o 15": only as the
+  /// first word, with one noun and the hour. Elsewhere the hour may belong to
+  /// another day ("at 3 pm let's talk about tomorrow's meeting").
+  int _dayOwner(int i) {
+    final day = _dayOwners[w(i)];
+    if (day == null) return 0;
+    var j = i + 2;
+    if (_startVerbs.contains(w(j))) {
+      j++;
+    } else if (w(j) == 'zaczyna' && w(j + 1) == 'sie') {
+      j += 2;
+    }
+    if (i > 0 && !_endsSentence(i - 1) ||
+        !isWord(i + 1) ||
+        w(j) != 'o' && w(j) != 'at') {
+      return _refuse();
+    }
+    if (day == 0) {
+      _addDays(1);
+    } else {
+      final ahead = (day - sentAt.weekday + 7) % 7;
+      if (ahead == 0) return _refuse();
+      _addDays(ahead);
+    }
+    _take(i, i + 1);
+    return 1;
+  }
+
   int _dayWord(int i) {
     final word = w(i);
     final next = w(i + 1);
@@ -916,6 +1096,7 @@ class _DateScan {
         (word == 'przyszlym' || word == 'nastepnym') && next == 'tygodniu') {
       if (w(i - 1) == 'w') from = i - 1;
       to = i + 2;
+      weekOnly = true;
       _addDays(8 - sentAt.weekday);
     } else {
       return 0;
@@ -934,7 +1115,8 @@ class _DateScan {
     final short = _polishShortDays[word];
     final day =
         accusative ?? genitive ?? _nominativeDays[word] ?? english ?? short;
-    if (day == null) return 0;
+    // "2nd", "22nd": the end of a number, not "niedziela".
+    if (day == null || glued(i) && isNumber(i - 1)) return 0;
     var from = i;
     var thisWeek = false;
     if ((accusative != null || short != null) &&
@@ -1102,6 +1284,9 @@ class _DateScan {
       return _hourWord(i, j, polish);
     }
     final end = _chainEnd(j);
+    if (word == 'o' && end == j + 1 && _aboutBefore.contains(w(i - 1))) {
+      return _refuse();
+    }
     // "do 17" may be a day of the month, "by 5" an amount, "do 28.12" a date.
     if (due && !named && w(end) != 'pm' && w(end) != 'am') {
       if (end == j + 1 || w(j + 1) != ':') return 0;
@@ -1146,7 +1331,9 @@ class _DateScan {
       if (w(i + 1) != ':' && !dotted ||
           minute < 0 ||
           minute > 59 ||
-          dotted && minute % 5 != 0) {
+          dotted && minute % 5 != 0 ||
+          // "o 15.10" may be about 15 October.
+          dotted && minute >= 1 && minute <= 12) {
         return _refuse();
       }
     }
@@ -1154,6 +1341,8 @@ class _DateScan {
     if (w(j) == 'am' || w(j) == 'pm') {
       meridiem = w(j);
       j++;
+    } else if (glued(j) && isWord(j) && w(j) != 'h') {
+      return _refuse(); // "15:00z", "15tej".
     }
     if (_dashes.contains(w(j)) && isNumber(j + 1) ||
         _money.contains(w(j)) ||
@@ -1376,7 +1565,10 @@ class _DateScan {
         _versionBefore.contains(before)) {
       return used;
     }
-    final led = const {'do', 'na', 'dnia', 'dniu', 'on', 'by'}.contains(before);
+    final led =
+        const {'do', 'na', 'dnia', 'dniu', 'on', 'by'}.contains(before) ||
+        w(end) == 'o' ||
+        w(end) == 'godz';
     if (!year && day < 13 && !led && isWord(i - 1) && i != consumed) {
       return used;
     }
@@ -1387,7 +1579,8 @@ class _DateScan {
 
   MessageDate? _finish() {
     _findSentence();
-    if (last >= sentenceEnd || !_certain()) return null;
+    if (last >= sentenceEnd || !_certain() || _leavesDayUnread()) return null;
+    if (weekOnly && (clocks.isNotEmpty || parts.isNotEmpty)) return null;
     DateTime? at;
     var exact = false;
     if (instants.isNotEmpty) {
@@ -1401,6 +1594,11 @@ class _DateScan {
     } else {
       if (days.length > 1 || parts.length > 1) return null;
       final part = parts.isEmpty ? null : parts.single;
+      if (part == null &&
+          clocks.any((clock) => clock.halfUnknown) &&
+          !_morningCue()) {
+        return null;
+      }
       final day = days.isEmpty ? _today : days.single;
       var minutes = 9 * 60;
       if (clocks.isNotEmpty) {
@@ -1427,6 +1625,134 @@ class _DateScan {
       start: tokens[first].start,
       end: tokens[last].end,
     );
+  }
+
+  bool _morningCue() {
+    for (var i = sentenceStart; i < sentenceEnd; i++) {
+      if (_morningCues.contains(w(i))) return true;
+    }
+    return false;
+  }
+
+  /// Whether something in the sentence may name another day than the one
+  /// read. A time without any day means today only as part of a promise or a
+  /// request, and then nothing in the whole message may name a day.
+  bool _leavesDayUnread() {
+    final assumed = days.isEmpty && instants.isEmpty;
+    if (assumed && !promises() && !requests()) return true;
+    final timed = clocks.isNotEmpty || assumed;
+    final to = assumed ? tokens.length : sentenceEnd;
+    for (var i = assumed ? 0 : sentenceStart; i < to; i++) {
+      if (taken.contains(i)) continue;
+      if (isNumber(i)) {
+        // "Friday 28", "the 28 tomorrow".
+        final beside =
+            taken.contains(i - 1) ||
+            taken.contains(i + 1) ||
+            (w(i - 1) == ',' || w(i - 1) == 'the') && taken.contains(i - 2);
+        if (_mayBeDate(i, timed || beside)) return true;
+        continue;
+      }
+      if (isWord(i) && _mayNameDay(i)) return true;
+      if (timed && _besideClock.contains(w(i))) return true;
+      if (assumed &&
+          i >= sentenceStart &&
+          i < sentenceEnd &&
+          (_besideToday.contains(w(i)) || w(i) == '\u0001') &&
+          !(w(i + 1) == 'the' && taken.contains(i + 2))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// A number no rule has read: "28/12" and "28th" always, any other that
+  /// can be a day of the month beside a clock time.
+  bool _mayBeDate(int i, bool timed) {
+    if (glued(i)) {
+      // "v2", "$15"; the rest of a chain was judged at its first number.
+      if (isWord(i - 1) || '#@_+*'.contains(w(i - 1))) return false;
+      if (_money.contains(w(i - 1))) return false;
+      if (_chainSeparators.contains(w(i - 1)) &&
+          glued(i - 1) &&
+          isNumber(i - 2)) {
+        return false;
+      }
+    }
+    final end = _chainEnd(i);
+    final suffix = w(end) == '-' ? end + 1 : end;
+    if (glued(suffix) &&
+        (_ordinals.contains(w(suffix)) ||
+            const {'go', 'ego', 'tego', 'szego'}.contains(w(suffix)))) {
+      return true;
+    }
+    final day = small(i);
+    if (end > i + 1 && w(i + 1) == '/') return day > 0;
+    if (!timed || _money.contains(w(end)) || _measures.contains(w(end))) {
+      return false;
+    }
+    if (end == i + 1) {
+      return day >= 1 && day <= 31 ||
+          w(i).length == 4 && (w(i).startsWith('20') || w(i).startsWith('19'));
+    }
+    if (w(i + 1) == '.') {
+      final month = small(i + 2);
+      return day >= 1 && day <= 31 && month >= 1 && month <= 12;
+    }
+    return day >= 0;
+  }
+
+  bool _mayNameDay(int i) {
+    final word = w(i);
+    final before = w(i - 1);
+    if (word == 'dzien' && w(i + 1) == 'dobry' ||
+        word == 'dnia' && (before == 'milego' || before == 'dobrego') ||
+        word == 'day' &&
+            const {'good', 'nice', 'great', 'lovely'}.contains(before)) {
+      return false;
+    }
+    final mark = word.indexOf("'");
+    final base = mark < 0 ? word : word.substring(0, mark);
+    return _unreadDays.contains(base) ||
+        _englishDays.containsKey(base) ||
+        _shortDays.containsKey(base) ||
+        _polishShortDays.containsKey(base) ||
+        _dayStem.hasMatch(base) ||
+        _ordinalDay.hasMatch(base) ||
+        (base == 'first' || base == 'second') && before == 'the' ||
+        base != 'maja' && _isMonthWord(i) ||
+        _mistypedDay(base);
+  }
+
+  static bool _mistypedDay(String word) {
+    if (word.length < 4 || _notMistyped.contains(word)) return false;
+    if (_tomorrowTypo.hasMatch(word)) return true;
+    for (final day in _oftenMistyped) {
+      if (_oneSlip(word, day)) return true;
+    }
+    return false;
+  }
+
+  /// One letter added, missing, wrong, or two swapped.
+  static bool _oneSlip(String a, String b) {
+    final shorter = a.length < b.length ? a.length : b.length;
+    if (a.length + b.length > 2 * shorter + 1) return false;
+    var start = 0;
+    while (start < shorter && a[start] == b[start]) {
+      start++;
+    }
+    var end = 0;
+    while (end < shorter - start &&
+        a[a.length - 1 - end] == b[b.length - 1 - end]) {
+      end++;
+    }
+    final restA = a.length - start - end;
+    final restB = b.length - start - end;
+    return restA <= 1 && restB <= 1 ||
+        restA == 2 &&
+            restB == 2 &&
+            a[start] == b[start + 1] &&
+            a[start + 1] == b[start];
   }
 
   bool _endsSentence(int i) {
