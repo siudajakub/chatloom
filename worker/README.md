@@ -66,6 +66,42 @@ All commands/results use the frozen `PersonalOperation` schema 1 and custom `per
 
 Automatic background work sends no typing, public/private read receipts or online presence. `syncPresence` is offline from initialization. A bound `readUpToEventId` is sent only after an explicitly authorized scheduled reply has been accepted; background audio processing and reminder scans never mark rooms read. No unconfigured Beeper Client API fallback exists. Explicitly enabled local sources use the restricted Unix-socket adapter described below.
 
+## Local API (optional, off by default)
+
+`localApiSocket` (a path below `/run`) makes `worker run` answer a small typed
+API on a Unix socket for one trusted process on the same host, the MCP gateway.
+Nothing else may open the worker's databases. `POST /v1/<op>` with a JSON object
+(at most 16 KiB, 10 s, 4 connections) returns `{"ok":true,"result":…}` or
+`{"ok":false,"error":"<code>"}`; times are epoch milliseconds, unknown fields
+are left out and unknown request fields refused.
+
+* Reads: `status`, `organization {after?, limit?}`, `people {after?, limit?}`,
+  `conversation {roomId}`, `transcripts {roomId, limit?, before?}`,
+  `transcript {roomId, eventId}`, `summaries {roomId?, limit?}`, `reminders`,
+  `scheduled`. An absent `placement` means the network's default. `archived` is
+  the stored switch: apps show such a chat again after a newer message.
+* Writes: `set_placement {opId, roomId, placement: inbox|aside}`,
+  `move_down {opId, roomId, until}` (0 undoes it), `reminder_create {opId, id,
+  roomId, dueAt, untilReply?}`, `reminder_cancel {opId, id}`. `opId` and
+  reminder ids are UUIDs. The daemon loop executes writes after reconciling the
+  journal, as ordinary operations every device receives. No answer within 8 s is
+  `pending`: repeat the request with the same `opId` to get its outcome, which is
+  kept for 30 days.
+* `set_placement` also unarchives, as in the apps. There is no operation to
+  archive: the apps store the newest event of each source chat (`archiveSources`)
+  to bring the chat back on new activity, and the worker does not know it, for
+  local bridge rooms in particular. A wrong or missing marker would hide new
+  messages or undo the archive at once.
+* A chat in a merged person resolves to `person:<id>` with the `personal_core`
+  rules, but the worker cannot check that every member is still a joined
+  one-to-one chat; the apps then show the chats separately.
+
+Access is the socket's file mode (0660) and directory only: any process of that
+group can read this private state. Install
+`deploy/personal-worker.service.d-local-api.conf.example` for a separate
+directory; never widen `/run/personal-worker`. A failure to bind is logged and
+the worker runs on without the API. Logs contain operation names and codes only.
+
 ## Journal operation log
 
 The worker writes one content-free line to stderr (journald) per journal operation it handles:
