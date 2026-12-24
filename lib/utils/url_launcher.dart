@@ -35,6 +35,11 @@ class UrlLauncher {
 
   final BuildContext context;
 
+  /// What a link in a message may open outside the app.
+  static const openableSchemes = {
+    'https', 'http', 'mailto', 'tel', 'sms', 'geo', //
+  };
+
   const UrlLauncher(this.context, this.url, [this.name]);
 
   Future<void> launchUrl() async {
@@ -67,6 +72,15 @@ class UrlLauncher {
     final uri = Uri.tryParse(url);
     if (uri == null) {
       // we can't open this thing
+      scaffoldMessenger.showSnackBar(
+        const SnackBar(content: Text('Couldn’t open this link.')),
+      );
+      return;
+    }
+
+    // Anyone can write a link. Other schemes could open a local file, a
+    // network share (it leaks the system login) or a command of another app.
+    if (!openableSchemes.contains(uri.scheme)) {
       scaffoldMessenger.showSnackBar(
         const SnackBar(content: Text('Couldn’t open this link.')),
       );

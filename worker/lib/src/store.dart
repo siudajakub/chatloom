@@ -81,6 +81,15 @@ class WorkerStore {
       db.select('SELECT 1 FROM commands WHERE id=?', [id]).isNotEmpty;
   void command(String id, Map<String, dynamic> body) =>
       db.execute('INSERT INTO commands VALUES (?,?)', [id, jsonEncode(body)]);
+
+  /// The stored operation of a command that was executed or refused.
+  Map<String, dynamic>? commandBody(String id) {
+    final rows = db.select('SELECT body FROM commands WHERE id=?', [id]);
+    return rows.isEmpty
+        ? null
+        : jsonDecode(rows.first['body'] as String) as Map<String, dynamic>;
+  }
+
   Map<String, dynamic>? job(String id) {
     final rows = db.select('SELECT body FROM jobs WHERE id=?', [id]);
     return rows.isEmpty
@@ -128,6 +137,51 @@ class WorkerStore {
       for (final row in rows)
         jsonDecode(row['body'] as String) as Map<String, dynamic>,
     ];
+  }
+
+  /// The newest jobs of [kind] (creation order, newest first), at most
+  /// [limit] of the [window] jobs before position [before], whose body
+  /// contains [containing]. `next` is the position to continue before, null
+  /// at the end. Only the window's bodies are read, never the whole table.
+  ({List<({int position, Map<String, dynamic> job})> rows, int? next})
+  recentJobs(
+    String kind, {
+    required int window,
+    required int limit,
+    int? before,
+    String containing = '',
+  }) {
+    final end = before ?? 0x7fffffffffffffff;
+    // Answered from the (kind, state) index alone.
+    final positions = [
+      for (final row in db.select(
+        'SELECT rowid AS r FROM jobs WHERE kind=? AND rowid<? '
+        'ORDER BY rowid DESC LIMIT ?',
+        [kind, end, window],
+      ))
+        row['r'] as int,
+    ];
+    if (positions.isEmpty) return (rows: const [], next: null);
+    final rows = [
+      for (final row in db.select(
+        'SELECT rowid AS r, body FROM jobs WHERE +kind=? AND rowid>=? '
+        "AND rowid<? AND (?='' OR instr(body,?)>0) "
+        'ORDER BY rowid DESC LIMIT ?',
+        [kind, positions.last, end, containing, containing, limit],
+      ))
+        (
+          position: row['r'] as int,
+          job: jsonDecode(row['body'] as String) as Map<String, dynamic>,
+        ),
+    ];
+    return (
+      rows: rows,
+      next: rows.length == limit
+          ? rows.last.position
+          : positions.length == window
+          ? positions.last
+          : null,
+    );
   }
 
   /// Jobs of [kind] in [states] whose `errorCode` is [errorCode]: the body

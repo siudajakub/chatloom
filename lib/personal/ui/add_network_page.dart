@@ -978,7 +978,7 @@ class _CookieFormState extends State<_CookieForm> {
     final values = <String, String>{};
     final errors = <String, String>{};
     for (final field in widget.step.cookieFields) {
-      final value = _controllers[field.id]!.text.trim();
+      final value = field.normalize(_controllers[field.id]!.text.trim());
       final error = field.check(value);
       if (error != null) {
         errors[field.id] = error;

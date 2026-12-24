@@ -6,6 +6,7 @@
   "journalRoomId": "SET_PRIVATELY_AFTER_PAIRING",
   "trustedDeviceIds": [],
   "reminderRelayUrl": null,
+  "localApiSocket": null,
   "requireCodecSandbox": false,
   "allowConversationSends": false,
   "autoTranscription": false,

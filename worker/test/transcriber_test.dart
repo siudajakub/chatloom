@@ -200,6 +200,57 @@ void main() {
     expect(calls, 0);
     expect(await directory.list().toList(), isEmpty);
   });
+  test('a file longer than it claims is refused before any upload', () async {
+    final directory = await Directory.systemTemp.createTemp('worker-forged-');
+    addTearDown(() => directory.delete(recursive: true));
+    final made = '${directory.path}/long.webm';
+    final run = Process.runSync(ffmpeg, [
+      '-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', //
+      '-t', '120', '-c:a', 'libopus', '-b:a', '6k', made, //
+    ]);
+    expect(run.exitCode, 0, reason: '${run.stderr}');
+    // Matroska Duration (0x4489), an 8-byte float in milliseconds.
+    final bytes = File(made).readAsBytesSync();
+    var at = -1;
+    for (var i = 0; i < 1000; i++) {
+      if (bytes[i] == 0x44 && bytes[i + 1] == 0x89 && bytes[i + 2] == 0x88) {
+        at = i + 3;
+        break;
+      }
+    }
+    expect(at, isPositive);
+    ByteData.sublistView(bytes).setFloat64(at, 5000);
+    final work = '${directory.path}/work';
+    var calls = 0;
+    double? claimed;
+    final service = SpeechTranscriber(
+      'synthetic-key',
+      temporaryRoot: work,
+      ffmpeg: ffmpeg,
+      clientFactory: () => MockClient((_) async {
+        calls++;
+        return http.Response('{"text":"x"}', 200);
+      }),
+    );
+    await expectLater(
+      service.transcribe(
+        AudioSource(bytes, 'video/webm'),
+        null,
+        Cancellation(),
+        (duration, _) => claimed = duration,
+      ),
+      throwsA(
+        isA<WorkerFailure>().having(
+          (e) => e.code,
+          'code',
+          'invalid_audio_duration',
+        ),
+      ),
+    );
+    expect(claimed, closeTo(5, 0.1));
+    expect(calls, 0);
+    expect(await Directory(work).list().toList(), isEmpty);
+  });
   test(
     'missing ffprobe decodes duration with exact configured ffmpeg',
     () async {

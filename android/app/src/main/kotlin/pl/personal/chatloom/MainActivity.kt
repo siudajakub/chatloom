@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Bundle
 import pl.personal.chatloom.media.MediaStorePlugin
 import pl.personal.chatloom.round.TelegramRoundPlugin
+import pl.personal.chatloom.share.IncomingIntent
 import pl.personal.chatloom.wear.WearBridgePlugin
 
 class MainActivity : FlutterFragmentActivity() {
@@ -16,16 +17,18 @@ class MainActivity : FlutterFragmentActivity() {
         super.attachBaseContext(base)
     }
 
-
+    // Before Flutter and the share plugin see it: any app can start this one.
     override fun onCreate(savedInstanceState: Bundle?) {
-        intent?.let(::dropBareLink)
+        intent = received(intent)
         super.onCreate(savedInstanceState)
     }
 
     override fun onNewIntent(intent: Intent) {
-        dropBareLink(intent)
-        super.onNewIntent(intent)
+        super.onNewIntent(received(intent))
     }
+
+    private fun received(intent: Intent): Intent =
+        IncomingIntent.clean(this, intent).also(::dropBareLink)
 
     /**
      * `pl.personal.chat://chat` (the watch's "Open on phone" without a chat)

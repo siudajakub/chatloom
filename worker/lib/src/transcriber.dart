@@ -31,6 +31,7 @@ const transcriptionProviderAttempts = 3;
 /// about 240 KB per minute (15-minute chunks of ~3.6 MB, far below 25 MB).
 const transcriptionSampleRate = '16000';
 const transcriptionBitrate = '32k';
+const transcriptionBytesPerSecond = 32000 / 8;
 const _audioInputRestrictions = [
   // Limit decoder threads as well as output encoder/filter threads below.
   // The default otherwise scales each conversion with all host CPU cores.
@@ -41,6 +42,12 @@ const _audioInputRestrictions = [
   '-format_whitelist',
   // mov covers mp4/m4a/m4v/3gp/3g2; matroska covers mkv/webm.
   'ogg,mp3,wav,mov,aac,matroska,webm,flac,avi,amr',
+  // Only sound: without this ffprobe and ffmpeg also start a video decoder
+  // to describe the streams, and strangers send the files.
+  '-codec_whitelist',
+  'aac,aac_latm,ac3,eac3,alac,amrnb,amrwb,flac,mp3,mp3float,opus,vorbis,'
+      'pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,'
+      'pcm_f32le,pcm_f32be,pcm_u8,pcm_alaw,pcm_mulaw',
 ];
 
 /// FFmpeg's diagnostics when the input has no audio stream at all, e.g. a
@@ -160,7 +167,7 @@ class SpeechTranscriber
   Future<double> _probeDuration(File input, Cancellation cancel) async {
     if (ffprobe.isNotEmpty) {
       try {
-        // Container header only: stream types and duration, no decoding.
+        // Stream types and duration; a little sound may be decoded, no video.
         final probe = await _run(ffprobe, [
           '-v',
           'error',
@@ -288,6 +295,10 @@ class SpeechTranscriber
       // Pre-upload gate: automatic-job limits throw here, before conversion
       // or any provider request; the finally block removes the plaintext.
       estimate(duration, cost);
+      // The length comes from the file, so its sender chooses it. A longer
+      // recording than it claims is refused: the limits and the budget were
+      // checked for the claimed length.
+      final longest = duration * 1.05 + 30;
       // Audio only (-vn/-sn/-dn: video, subtitles and data are never
       // decoded), mono 16 kHz MP3, 15 min segments well below 25 MB.
       // Metadata is removed.
@@ -319,6 +330,8 @@ class SpeechTranscriber
         '1',
         '-b:a',
         transcriptionBitrate,
+        '-t',
+        longest.toStringAsFixed(3),
         '-f',
         'segment',
         '-segment_time',
@@ -335,6 +348,17 @@ class SpeechTranscriber
                 .toList())
             ..sort((a, b) => a.path.compareTo(b.path));
       if (chunks.isEmpty) throw const WorkerFailure('empty_audio');
+      var converted = 0;
+      for (final chunk in chunks) {
+        final size = await chunk.length();
+        if (size > transcriptionMaxBytes) {
+          throw const WorkerFailure('audio_chunk_too_large');
+        }
+        converted += size;
+      }
+      if (converted / transcriptionBytesPerSecond >= longest - 1) {
+        throw const WorkerFailure('invalid_audio_duration');
+      }
       final texts = <String>[];
       final stamps = <ChunkTimestamps?>[];
       final durations = <Duration>[];
@@ -354,9 +378,6 @@ class SpeechTranscriber
       }
       for (final chunk in chunks) {
         cancel.check();
-        if (await chunk.length() > transcriptionMaxBytes) {
-          throw const WorkerFailure('audio_chunk_too_large');
-        }
         try {
           final answer = await _upload(chunk, language, cancel, model);
           texts.add(answer.text);
