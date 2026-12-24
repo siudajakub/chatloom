@@ -27,6 +27,7 @@ import 'package:personal_worker/src/transcriber.dart';
 import 'package:personal_worker/src/transcript_timestamps.dart';
 import 'package:personal_worker/src/reminder_relay.dart';
 import 'package:personal_worker/src/transcription_check.dart';
+import 'package:personal_worker/src/local_api.dart';
 import 'package:personal_worker/src/local_sources.dart';
 import 'package:personal_worker/src/matrix_sources.dart';
 
@@ -248,12 +249,14 @@ Future<void> main(List<String> arguments) async {
           }
         }
         var stopping = false;
+        LocalApi? localApi;
         final subscriptions = <StreamSubscription<ProcessSignal>>[];
         for (final signal in [ProcessSignal.sigint, ProcessSignal.sigterm]) {
           subscriptions.add(
             signal.watch().listen((_) {
               stopping = true;
               engine.cancelAll();
+              unawaited(localApi?.close());
               if (transport is LocalSourceTransport) transport.close();
               relay?.close();
               client.stopNetwork();
@@ -344,10 +347,32 @@ Future<void> main(List<String> arguments) async {
         }
 
         try {
+          if (config.localApiSocket case final socketPath? when !stopping) {
+            final api = localApi = LocalApi(
+              socketPath: socketPath,
+              engine: engine,
+              accountId: transport.accountId,
+              sendsEnabled: config.allowConversationSends,
+              onQueued: wakeLoop,
+            );
+            // Optional: the worker's own duties go on without it.
+            try {
+              await api.start();
+              if (!stopping) stdout.writeln('Local API listening');
+            } catch (e) {
+              await api.close();
+              stderr.writeln(
+                'Local API unavailable: '
+                '${e is WorkerFailure ? e.code : 'socket_error'}',
+              );
+            }
+          }
           while (!stopping) {
             await step(() async {
               await journal.reconcile();
               if (stopping) return;
+              // Local writes come after every device change received so far.
+              localApi?.drain();
               await engine.auditTranscriptSources();
               if (stopping) return;
               await engine.autoScan();
@@ -469,6 +494,7 @@ Future<void> main(List<String> arguments) async {
             }
           }
         } finally {
+          await localApi?.close();
           await keyWatch.cancel();
           await liveSources?.close();
           await syncWatch.cancel();

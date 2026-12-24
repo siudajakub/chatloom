@@ -19,6 +19,9 @@ class WorkerConfig {
   final bool allowConversationSends;
   final String? localSourceSocket;
 
+  /// Unix socket of the local API (`local_api.dart`); null (default) = off.
+  final String? localApiSocket;
+
   /// Operator opt-in for worker-side automatic transcription. Only effective
   /// together with the synced user policy. Sources: [localSourceSocket]
   /// (local bridge rooms) and, unless [autoTranscriptionMatrix] is false,
@@ -56,6 +59,7 @@ class WorkerConfig {
     this.requireCodecSandbox = false,
     this.allowConversationSends = true,
     this.localSourceSocket,
+    this.localApiSocket,
     this.autoTranscription = false,
     this.autoTranscriptionMatrix = true,
     this.autoTranscriptionReels = false,
@@ -75,6 +79,16 @@ class WorkerConfig {
         (!path.isAbsolute(sourceSocket) ||
             !path.isWithin('/run', sourceSocket))) {
       throw const WorkerFailure('invalid_local_source_socket');
+    }
+    final apiSocket = value['localApiSocket'];
+    if (apiSocket != null &&
+        (apiSocket is! String ||
+            !path.isAbsolute(apiSocket) ||
+            path.normalize(apiSocket) != apiSocket ||
+            !path.isWithin('/run', apiSocket) ||
+            // The worker replaces a stale file at this path.
+            (sourceSocket != null && path.equals(apiSocket, sourceSocket)))) {
+      throw const WorkerFailure('invalid_local_api_socket');
     }
     final relay = relayValue == null || relayValue.isEmpty
         ? null
@@ -103,6 +117,7 @@ class WorkerConfig {
       requireCodecSandbox: value['requireCodecSandbox'] as bool? ?? false,
       allowConversationSends: value['allowConversationSends'] as bool? ?? true,
       localSourceSocket: sourceSocket,
+      localApiSocket: apiSocket as String?,
       autoTranscription: value['autoTranscription'] as bool? ?? false,
       autoTranscriptionMatrix:
           value['autoTranscriptionMatrix'] as bool? ?? true,

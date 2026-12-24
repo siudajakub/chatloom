@@ -1,0 +1,16 @@
+# Optional drop-in for personal-worker.service: a separate directory for the
+# local API socket. Install as
+#   /etc/systemd/system/personal-worker.service.d/local-api.conf
+# and set "localApiSocket": "/run/personal-worker-api/api.sock" in the worker's
+# config. Replace GATEWAY_GROUP with the primary group of the account that runs
+# the gateway; that account needs nothing else of the worker.
+#
+# /run/personal-worker holds the credentials and stays 0700: never put the
+# socket there or widen it. A second RuntimeDirectory= would share its mode and
+# the worker's own group, hence the explicit directory. "+" runs this one
+# command as root, outside the unit's sandbox. The set-group-ID bit gives the
+# socket (0660) the gateway's group; others have no access (2750 = 0750 + s).
+[Service]
+ExecStartPre=+/usr/bin/install -d -o personalworker -g GATEWAY_GROUP -m 2750 /run/personal-worker-api
+# "-": the directory does not exist yet for the unit's first ExecStartPre.
+ReadWritePaths=-/run/personal-worker-api

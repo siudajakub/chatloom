@@ -16,7 +16,7 @@ For development, load the generated `runtime.env` with `set -a; . /absolute/proj
 
 When ffprobe is absent, the worker decodes the selected audio with the same configured ffmpeg binary into mono 16 kHz signed 16-bit PCM and derives duration by counting complete samples in the stdout stream without retaining them. This avoids FFmpeg 6 progress timestamps that can undercount the final packet. It does not invent duration or claim that ffprobe exists. Malformed audio, failed conversion, cancellation, oversized output and process timeouts stop before any provider upload and clean the plaintext work directory. A configurable process timeout defaults to ten minutes.
 
-Every probe, decode and conversion restricts input protocols to `file,pipe` and demuxers to `ogg,mp3,wav,mov,aac,matroska,webm,flac,avi,amr` (mov covers mp4/m4a/m4v/3gp, matroska covers mkv/webm); playlists and network-backed formats are rejected. Media children start without the parent's environment and receive only PATH, so provider keys, HOME and service credentials are not inherited. Tests include a disguised playlist with local HTTP canary and private-file reference, and verify zero fetches/uploads, as well as a child-environment witness. The flags follow [FFmpeg format](https://ffmpeg.org/ffmpeg-formats.html#Format-Options) and [protocol](https://ffmpeg.org/ffmpeg-protocols.html) documentation.
+Every probe, decode and conversion restricts input protocols to `file,pipe` and demuxers to `ogg,mp3,wav,mov,aac,matroska,webm,flac,avi,amr` (mov covers mp4/m4a/m4v/3gp, matroska covers mkv/webm) and decoders to audio codecs (`-codec_whitelist`); playlists and network-backed formats are rejected. Media children start without the parent's environment and receive only PATH, so provider keys, HOME and service credentials are not inherited. Tests include a disguised playlist with local HTTP canary and private-file reference, and verify zero fetches/uploads, as well as a child-environment witness. The flags follow [FFmpeg format](https://ffmpeg.org/ffmpeg-formats.html#Format-Options) and [protocol](https://ffmpeg.org/ffmpeg-protocols.html) documentation.
 
 This filtering is not a process sandbox and does not establish safety against codec memory-corruption attacks. The current architecture uses a separate service account, systemd restrictions, protocol/demuxer limits, a clean child environment and temporary-file cleanup. Additional codec isolation is optional future hardening. `requireCodecSandbox` defaults to false; when explicitly true, transcription refuses before decoding or uploading until a sandbox is implemented, while schedules/reminders keep working. Do not treat binary availability as proof of isolation. A future implementation should bind the verified codec binary and required libraries read-only, expose only the per-job work directory, hide HOME/credentials/Matrix databases and unshare networking. On the checked VPS, `bwrap` was absent; no such isolation is claimed.
 
@@ -66,6 +66,43 @@ All commands/results use the frozen `PersonalOperation` schema 1 and custom `per
 
 Automatic background work sends no typing, public/private read receipts or online presence. `syncPresence` is offline from initialization. A bound `readUpToEventId` is sent only after an explicitly authorized scheduled reply has been accepted; background audio processing and reminder scans never mark rooms read. No unconfigured Beeper Client API fallback exists. Explicitly enabled local sources use the restricted Unix-socket adapter described below.
 
+## Local API (optional, off by default)
+
+`localApiSocket` (a path below `/run`) makes `worker run` answer a small typed
+API on a Unix socket for one trusted process on the same host, the MCP gateway.
+Nothing else may open the worker's databases. `POST /v1/<op>` with a JSON object
+(at most 16 KiB, 10 s, 4 connections) returns `{"ok":true,"result":…}` or
+`{"ok":false,"error":"<code>"}`; times are epoch milliseconds, unknown fields
+are left out and unknown request fields refused.
+
+* Reads: `status`, `organization {after?, limit?}`, `people {after?, limit?}`,
+  `networks` (stored defaults for groups),
+  `conversation {roomId}`, `transcripts {roomId, limit?, before?}`,
+  `transcript {roomId, eventId}`, `summaries {roomId?, limit?}`, `reminders`,
+  `scheduled`. An absent `placement` means the network's default. `archived` is
+  the stored switch: apps show such a chat again after a newer message.
+* Writes: `set_placement {opId, roomId, placement: inbox|aside}`,
+  `move_down {opId, roomId, until}` (0 undoes it), `reminder_create {opId, id,
+  roomId, dueAt, untilReply?}`, `reminder_cancel {opId, id}`. `opId` and
+  reminder ids are UUIDs. The daemon loop executes writes after reconciling the
+  journal, as ordinary operations every device receives. No answer within 8 s is
+  `pending`: repeat the request with the same `opId` to get its outcome, which is
+  kept for 30 days.
+* `set_placement` also unarchives, as in the apps. There is no operation to
+  archive: the apps store the newest event of each source chat (`archiveSources`)
+  to bring the chat back on new activity, and the worker does not know it, for
+  local bridge rooms in particular. A wrong or missing marker would hide new
+  messages or undo the archive at once.
+* A chat in a merged person resolves to `person:<id>` with the `personal_core`
+  rules, but the worker cannot check that every member is still a joined
+  one-to-one chat; the apps then show the chats separately.
+
+Access is the socket's file mode (0660) and directory only: any process of that
+group can read this private state. Install
+`deploy/personal-worker.service.d-local-api.conf.example` for a separate
+directory; never widen `/run/personal-worker`. A failure to bind is logged and
+the worker runs on without the API. Logs contain operation names and codes only.
+
 ## Journal operation log
 
 The worker writes one content-free line to stderr (journald) per journal operation it handles:
@@ -114,7 +151,7 @@ Self-healing: `LoopWatchdog` runs in its own isolate and ends the process with e
 
 ## Transcription boundaries
 
-The worker sends audio only to the configured provider, using its private key: OpenRouter with `openai/gpt-transcribe` by default (since 2026-11-05), or OpenAI (see "Provider and model" below). It strips media metadata, converts to mono 16 kHz MP3 at 32 kbit/s (about 240 KB per minute) and splits into 15-minute chunks below 25 MB. Accepted media (shared rule `transcribableMediaKind` in personal_core): voice notes and other `m.audio`, Telegram rounds, any `m.video` and `m.file` with an `audio/*` or `video/*` type (or a known extension). GIF-style loops (`fi.mau.gif`, `fi.mau.no_audio`, loop+autoplay), images, playlists and protected/disappearing media are refused before download. FFmpeg keeps only the first audio stream (`-map 0:a:0 -vn -sn -dn`), so video is never decoded or uploaded. ffprobe reads only the container header; a file without an audio stream fails with `no_audio_track` before any conversion or upload (automatic jobs are then silently `cancelled`). Without ffprobe the PCM fallback reports the same code. Provider answers that prove nothing was processed (429, 502, 503, refused connection or failed DNS) are retried up to three times per chunk with 1 s/2 s backoff or `Retry-After` (max 20 s); 500, 504 and other 5xx, OpenRouter's 408 (its upstream timed out), a timeout or a dropped connection after sending remain a paid uncertainty (`unknown`) and are never retried. 401 (`openai_auth_failed`), 402 (`openai_payment_required`: no OpenRouter credits) and other 4xx (`openai_rejected`) are final. Provider codes keep the `openai_` prefix for every provider: installed apps read any `openai_` code as "Transcription service unavailable" and show the transient ones as pending. A failure after an earlier chunk was accepted is final (`openai_partial_failure`), so no chunk is paid twice. Duration and estimated cost (the selected model's price per minute) are published while processing for manual requests; manual requests have no budget cap. Automatic jobs have a per-message duration cap and a rolling 24-hour budget (below). Timeout/connection uncertainty becomes `unknown`, including crash recovery during a paid request. A user can explicitly retry, with possible additional cost. Cancellation cannot undo a charge already accepted by the provider. Temporary plaintext audio is removed on success, failure, cancel, and the next startup after a crash.
+The worker sends audio only to the configured provider, using its private key: OpenRouter with `openai/gpt-transcribe` by default (since 2026-11-05), or OpenAI (see "Provider and model" below). It strips media metadata, converts to mono 16 kHz MP3 at 32 kbit/s (about 240 KB per minute) and splits into 15-minute chunks below 25 MB. Accepted media (shared rule `transcribableMediaKind` in personal_core): voice notes and other `m.audio`, Telegram rounds, any `m.video` and `m.file` with an `audio/*` or `video/*` type (or a known extension). GIF-style loops (`fi.mau.gif`, `fi.mau.no_audio`, loop+autoplay), images, playlists and protected/disappearing media are refused before download. FFmpeg keeps only the first audio stream (`-map 0:a:0 -vn -sn -dn`), so video is never decoded or uploaded. ffprobe reads the container and may decode a little sound, never video. The length in the file is its sender's claim: conversion stops 5% + 30 s past it and such a file fails with `invalid_audio_duration` before any upload; a file without an audio stream fails with `no_audio_track` before any conversion or upload (automatic jobs are then silently `cancelled`). Without ffprobe the PCM fallback reports the same code. Provider answers that prove nothing was processed (429, 502, 503, refused connection or failed DNS) are retried up to three times per chunk with 1 s/2 s backoff or `Retry-After` (max 20 s); 500, 504 and other 5xx, OpenRouter's 408 (its upstream timed out), a timeout or a dropped connection after sending remain a paid uncertainty (`unknown`) and are never retried. 401 (`openai_auth_failed`), 402 (`openai_payment_required`: no OpenRouter credits) and other 4xx (`openai_rejected`) are final. Provider codes keep the `openai_` prefix for every provider: installed apps read any `openai_` code as "Transcription service unavailable" and show the transient ones as pending. A failure after an earlier chunk was accepted is final (`openai_partial_failure`), so no chunk is paid twice. Duration and estimated cost (the selected model's price per minute) are published while processing for manual requests; manual requests have no budget cap. Automatic jobs have a per-message duration cap and a rolling 24-hour budget (below). Timeout/connection uncertainty becomes `unknown`, including crash recovery during a paid request. A user can explicitly retry, with possible additional cost. Cancellation cannot undo a charge already accepted by the provider. Temporary plaintext audio is removed on success, failure, cancel, and the next startup after a crash.
 
 ### Automatic transcription
 
