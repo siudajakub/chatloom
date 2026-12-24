@@ -28,6 +28,7 @@ picture() { # file
 running() { adb shell pidof "$app" | tr -d '\r'; }
 (cd wear && ./gradlew :app:connectedDebugAndroidTest) || failed=1
 alive || gone
+adb logcat -d > "$out/logcat-tests.txt" || fail 'No log of the tests'
 adb logcat -c
 adb install -r -g wear/app/build/outputs/apk/debug/app-debug.apk || exit 1
 adb shell settings put global animator_duration_scale 1
