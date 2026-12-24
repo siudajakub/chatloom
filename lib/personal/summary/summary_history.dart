@@ -326,7 +326,9 @@ class SummaryHistoryCollector {
         selected,
         compare: (a, b) => b.timestamp.compareTo(a.timestamp),
       );
-      if (!selected.any((entry) => entry.message?.missed ?? false)) {
+      if (!selected.any(
+        (entry) => !entry.alreadyRead && (entry.message?.missed ?? false),
+      )) {
         throw failure ?? const SummaryException('catch_up_empty');
       }
       final result = _finish(

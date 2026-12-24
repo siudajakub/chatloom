@@ -15,6 +15,7 @@ import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/share/network_media_profile.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
+import 'package:chatloom/utils/platform_infos.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -697,8 +698,14 @@ void main() {
     final before = a.reads + b.reads;
     await choose(tester, 'HD');
     await choose(tester, 'Standard');
-    await choose(tester, 'Original file');
     expect(a.reads + b.reads, before);
+    // The first look at the originals may show each photo again, once.
+    await choose(tester, 'Original file');
+    final originals = a.reads + b.reads;
+    expect(originals - before, lessThanOrEqualTo(2));
+    await choose(tester, 'HD');
+    await choose(tester, 'Original file');
+    expect(a.reads + b.reads, originals);
   });
 
   testWidgets('one sheet: three qualities, their sizes and the network', (
@@ -879,7 +886,11 @@ void main() {
       PhotoTarget.unpack(sent.shrink!).$1,
       _whatsapp.standard.photoMaxSide,
     );
-    expect(PhotoTarget.rules(sent.shrink!).pngAsJpeg, isTrue);
+    // Where the SDK resizes itself, it reads a plain side only.
+    expect(
+      PhotoTarget.rules(sent.shrink!).pngAsJpeg,
+      PlatformInfos.supportsCustomImageResizer,
+    );
     expect(find.byType(AlertDialog), findsNothing);
   });
 

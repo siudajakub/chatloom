@@ -1315,6 +1315,17 @@ class _MergedChatPageState extends State<_MergedChatView>
     _recomputeMerged();
     _markSeen();
     _resolveReadMarker();
+    // A muted source counts no notifications, so the rows decide too: the
+    // newest message must not pass for read before the list has moved up.
+    if (_pendingEvent == null && !_hold.value) {
+      final marker = readMarkerEventId;
+      final row = marker == null
+          ? -1
+          : _rows.indexWhere((e) => e.eventId == marker);
+      if (row >= 1 && conversationUnreadCount(_rows, row) >= _holdUnreadRows) {
+        _hold.value = true;
+      }
+    }
     // During initState the first build follows anyway.
     if (_openDeadlinePassed || empty) setState(() {});
     _openProbe

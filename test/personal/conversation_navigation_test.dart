@@ -348,6 +348,8 @@ void main() {
       room.contextGate = Completer<void>();
       final controller = await giveUp(tester);
       expect(room.readMarkers, isEmpty);
+      // Being sent, not left over from an earlier run (the SDK fails those).
+      room.sendingQueueEventsByTxId.add('fictional-transaction');
       final echo = room.message(
         'fictional-transaction',
         'Fictional reply',

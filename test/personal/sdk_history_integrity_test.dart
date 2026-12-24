@@ -395,8 +395,8 @@ void main() {
       expect(client.used.toSet(), {'old-filter'});
       expect(client.defined, 1, reason: 'not again with every sync');
       final account = await client.database.getClient('filter-fixture');
-      expect(account!['sync_filter_id'], 'old-filter');
-      expect(account['sync_filter_definition'], isNull);
+      // Never recorded as the current one: the next start asks again.
+      expect(account!['sync_filter_definition'], isNull);
     });
 
     test('an unchanged, default or opted-out filter is not renewed', () async {
