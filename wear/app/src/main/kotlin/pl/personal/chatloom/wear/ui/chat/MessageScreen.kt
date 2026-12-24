@@ -107,6 +107,7 @@ import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
+import pl.personal.chatloom.wear.ui.voice.VolumeBar
 
 /** Reacting with the emoji already given takes it back. Compared as on the phone, without variation selectors. */
 fun AppViewModel.toggleReaction(chatId: String, message: Message, key: String, onOk: () -> Unit = {}) {
@@ -240,6 +241,8 @@ fun MessageScreen(
                 )
             }
         }
+        val volume by app.player.volume.collectAsStateWithLifecycle()
+        volume?.let { VolumeBar(it, Modifier.align(Alignment.BottomCenter)) }
     }
     if (message.poll != null && ballot != null) {
         ConfirmVote(message.poll, ballot) { ids -> app.act("vote:${message.id}", "Couldn't vote") { vote(chatId, message.id, ids) } }

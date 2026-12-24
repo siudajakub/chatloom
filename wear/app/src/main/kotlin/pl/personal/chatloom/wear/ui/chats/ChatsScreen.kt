@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.runtime.Composable
@@ -56,20 +58,20 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Inbox
 import pl.personal.chatloom.wear.data.InboxFilter
-import pl.personal.chatloom.wear.data.Link
 import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.ui.Fixed
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.ScreenTitle
-import pl.personal.chatloom.wear.ui.components.SkeletonRow
 import pl.personal.chatloom.wear.ui.components.SkeletonAfterMs
+import pl.personal.chatloom.wear.ui.components.SkeletonRow
 import pl.personal.chatloom.wear.ui.components.Spinner
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
 import pl.personal.chatloom.wear.ui.components.StayAtTop
 import pl.personal.chatloom.wear.ui.components.WakingPhone
 import pl.personal.chatloom.wear.ui.components.WakingText
 import pl.personal.chatloom.wear.ui.components.listPadding
+import pl.personal.chatloom.wear.ui.components.rememberDictation
 import pl.personal.chatloom.wear.ui.components.rememberRowSpec
 import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.components.rememberTextInput
@@ -79,9 +81,10 @@ import pl.personal.chatloom.wear.ui.components.rowHeight
 import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
-import pl.personal.chatloom.wear.ui.state.EmptyScreen
 import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.state.blocked
+import pl.personal.chatloom.wear.ui.state.closes
+import pl.personal.chatloom.wear.ui.state.failureText
 import pl.personal.chatloom.wear.ui.state.offline
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.Radius
@@ -100,7 +103,7 @@ fun ChatsScreen(
     onChat: (String) -> Unit,
     onActions: (String) -> Unit,
     onFilter: () -> Unit,
-    onSearch: (String) -> Unit,
+    onSearch: () -> Unit,
 ) {
     val app = LocalApp.current
     val state by model.state.collectAsStateWithLifecycle()
@@ -118,7 +121,6 @@ fun ChatsScreen(
         BlockedScreen(block, retrying, model::retry)
         return
     }
-    val search = rememberTextInput("Search by name", search = true, onText = onSearch)
     key(state.filter) {
         ChatList(
             loaded = state.inbox,
@@ -128,7 +130,7 @@ fun ChatsScreen(
             paging = paging,
             onMore = model::loadMore,
             header = {
-                item(key = "filter") { FilterRow(state.filter, onFilter, search) }
+                item(key = "filter") { FilterRow(state.filter, onFilter, onSearch) }
                 if (inbox != null && inbox.chats.isEmpty() && !state.inbox.stale) {
                     item(key = "empty") { EmptyLine(state.filter) }
                 }
@@ -256,19 +258,65 @@ private fun MoreRow(paging: Paging, onRetry: () -> Unit) {
     }
 }
 
+/**
+ * Starts with the recent chats, so there is something to tap before, and
+ * without, any keyboard. What is typed or said arrives on this same screen.
+ */
 @Composable
-fun SearchScreen(model: SearchViewModel, query: String, onChat: (String) -> Unit, onActions: (String) -> Unit) {
+fun SearchScreen(model: SearchViewModel, onChat: (String) -> Unit, onActions: (String) -> Unit) {
     val app = LocalApp.current
-    val loaded by model.state.collectAsStateWithLifecycle()
+    val state by model.state.collectAsStateWithLifecycle()
+    val recent by model.recent.collectAsStateWithLifecycle()
     val offline by app.repository.link.select { it.offline }
     val hidden by app.repository.hello.select { it.hidden }
-    LaunchedEffect(loaded.error) { loaded.error?.let(app::report) }
-    // A failed search can be repeated, so only its own answer decides here.
-    val block = blocked(loaded, Link.Connected, hidden || loaded.value?.hidden == true)
-    when {
-        block != null && block != Blocked.Loading -> BlockedScreen(block, onRetry = model::search)
-        loaded.value?.chats?.isEmpty() == true -> EmptyScreen("No chats found", "Nothing matches \"$query\".")
-        else -> ChatList(loaded, offline, onChat, onActions) { item(key = "title") { ScreenTitle("\"$query\"") } }
+    val type = rememberTextInput("Name", model::search)
+    val speak = rememberDictation("Name", model::search)
+    // Without a stored list the recent chats have to come from the phone as well.
+    val error = state.found.error ?: recent.error?.takeIf { state.query.isEmpty() && recent.value == null }
+    GuardContent(recent, recent.value?.hidden == true)
+    LaunchedEffect(error) { error?.let(app::report) }
+    if (hidden || error?.closes == true) return BlockedScreen(error?.blocked() ?: Blocked.Hidden, onRetry = model::again)
+
+    val shown = when {
+        // The chats the watch knows are better than none.
+        error != null -> Loaded(recent.value?.named(state.query) ?: Inbox())
+        state.query.isEmpty() -> recent.copy(value = recent.value?.copy(hasMore = false))
+        else -> state.found
+    }
+    // Other words, another list: it starts at the top.
+    key(state.query) {
+        ChatList(shown, offline, onChat, onActions) {
+            item(key = "field") { SearchField(state.query, type, speak) }
+            val words = when {
+                error != null -> failureText(error)
+                shown.value?.chats?.isEmpty() != true || shown.stale -> null
+                state.query.isEmpty() -> "No chats yet"
+                else -> "No chats found"
+            }
+            if (words != null) item(key = "words") {
+                Text(words, Modifier.padding(top = if (error == null) 30.dp else 4.dp, start = 12.dp, end = 12.dp), style = Type.Label, color = Ink.TextSecondary, textAlign = TextAlign.Center)
+            }
+            if (error != null && state.query.isNotEmpty()) item(key = "again") { ActionButton("Try again", model::again, icon = Icons.Outlined.Refresh) }
+        }
+    }
+}
+
+@Composable
+private fun SearchField(query: String, onType: () -> Unit, onSpeak: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Chip(
+            onType, 92.dp, Modifier.widthIn(max = 122.dp).semantics { contentDescription = "Type a name"; stateDescription = query },
+            PaddingValues(horizontal = 12.dp),
+        ) {
+            if (query.isEmpty()) {
+                Icon(Icons.Outlined.Keyboard, null, Modifier.size(20.dp), tint = Ink.TextSecondary)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(query.ifEmpty { "Name" }, Modifier.weight(1f, fill = false), style = Type.Label, color = if (query.isEmpty()) Ink.TextSecondary else Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Chip(onSpeak, 42.dp, Modifier.semantics { contentDescription = "Say a name" }) {
+            Icon(Icons.Outlined.Mic, null, Modifier.size(22.dp), tint = Ink.TextSecondary)
+        }
     }
 }
 

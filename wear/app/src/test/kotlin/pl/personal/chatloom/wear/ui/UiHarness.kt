@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear.ui
 
+import android.app.Activity
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
 import android.os.Looper
+import android.speech.RecognizerIntent
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.navigation.NavHostController
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
@@ -23,9 +34,11 @@ import pl.personal.chatloom.wear.data.VoiceAudio
 import pl.personal.chatloom.wear.demo.DemoScreen
 import pl.personal.chatloom.wear.demo.FakeWatchRepository
 import pl.personal.chatloom.wear.ui.components.Ambient
+import pl.personal.chatloom.wear.ui.components.InputKey
 import pl.personal.chatloom.wear.ui.voice.PlayerEngine
 import pl.personal.chatloom.wear.ui.voice.RecorderEngine
 import pl.personal.chatloom.wear.ui.voice.VoiceFormat
+import pl.personal.chatloom.wear.ui.voice.Volume
 
 class FakeRecorder : RecorderEngine {
     var starts = 0
@@ -63,6 +76,28 @@ class FakePlayer : PlayerEngine {
     var released = 0
     override fun release() { released++ }
     override val positionMs get() = position
+    var level: Int? = 8
+    override fun volume() = level?.let { Volume(it, 15) }
+    override fun turnVolume(louder: Boolean) { level = level?.let { (it + if (louder) 1 else -1).coerceIn(0, 15) } }
+}
+
+/** Answers the watch's keyboard and its dictation with [text], or with nothing, as when the user goes back. */
+class FakeKeyboard(var text: String?) : ActivityResultRegistryOwner {
+    val asked = ArrayList<String?>()
+    override val activityResultRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+            val intent = input as Intent
+            asked += intent.action
+            val answer = Intent().apply {
+                if (intent.action == RecognizerIntent.ACTION_RECOGNIZE_SPEECH) {
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(text))
+                } else {
+                    RemoteInput.addResultsToIntent(arrayOf(RemoteInput.Builder(InputKey).build()), this, Bundle().apply { putCharSequence(InputKey, text) })
+                }
+            }
+            dispatchResult(requestCode, if (text == null) Activity.RESULT_CANCELED else Activity.RESULT_OK, answer.takeIf { text != null })
+        }
+    }
 }
 
 /** Stands still until a test moves it. */
@@ -84,6 +119,7 @@ class UiHarness {
     val app = AppViewModel(Services(phone, clock, player, { recorder }, File(folder, "voice")), SavedStateHandle())
     lateinit var navigation: NavHostController
     var ambient by mutableStateOf(false)
+    var keyboard: FakeKeyboard? = null
 
     /** Ids of the rows as they are composed, again and again if need be. */
     val composed = ArrayList<String>()
@@ -94,7 +130,11 @@ class UiHarness {
         screen.prepare(phone)
         rule.setContent {
             navigation = rememberSwipeDismissableNavController()
-            CompositionLocalProvider(LocalProbe provides probe) { WearApp(app, navigation = navigation, ambient = Ambient(ambient)) }
+            val content = @Composable {
+                CompositionLocalProvider(LocalProbe provides probe) { WearApp(app, navigation = navigation, ambient = Ambient(ambient)) }
+            }
+            // Only for a test that enters something; the others keep the activity's own.
+            if (keyboard == null) content() else CompositionLocalProvider(LocalActivityResultRegistryOwner provides keyboard!!, content = content)
         }
         rule.waitForIdle()
         rule.runOnIdle { screen.open(app, navigation) }

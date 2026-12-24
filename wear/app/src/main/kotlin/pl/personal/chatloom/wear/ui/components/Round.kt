@@ -14,12 +14,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -226,4 +231,16 @@ private val ScrimAlphas = FloatArray(ScrimSteps + 1).also { alphas ->
         return left * left * (3 - 2 * left)
     }
     for (step in 0..ScrimSteps) alphas[step] = 1f - (1f - cover(step)) / (1f - cover(step + 1))
+}
+
+/** Fills the lower edge of the watch: round corners above, the glass itself below. [screen]: its diameter. */
+fun Modifier.lowerEdge(fill: Color, screen: Dp): Modifier = drawWithCache {
+    val radius = screen.toPx() / 2
+    val edge = radius - 3.dp.toPx()
+    val top = CornerRadius(22.dp.toPx())
+    val middle = Offset(size.width / 2, size.height - radius)
+    val shape = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, topLeftCornerRadius = top, topRightCornerRadius = top)) }
+    val glass = Path().apply { addOval(Rect(middle, edge)) }
+    val path = Path.combine(PathOperation.Intersect, shape, glass)
+    onDrawBehind { drawPath(path, fill) }
 }

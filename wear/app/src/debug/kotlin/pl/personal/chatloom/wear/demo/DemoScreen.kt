@@ -16,12 +16,16 @@ enum class DemoScreen(
     private val draft: String? = null,
     /** Called late: addresses need Android, the list of screens does not. */
     private val routes: () -> List<String> = { emptyList() },
+    /** A voice note of Anna's that plays. */
+    private val playing: String? = null,
 ) {
     Chats,
     ChatsOffline({ it.link.value = Link.PhoneUnreachable }),
     ChatsLoading({ it.block(null, Link.Connecting) }),
     ChatsEmpty({ it.inboxes.getValue(InboxFilter.Main).value = Loaded(Inbox()) }),
     Filter(routes = { listOf(Routes.Filter) }),
+    SearchStart(routes = { listOf(Routes.search()) }),
+    SearchOffline({ it.link.value = Link.PhoneUnreachable; it.failWith = Failure.PhoneUnreachable }, routes = { listOf(Routes.search("an")) }),
     Search(routes = { listOf(Routes.search("an")) }),
     SearchEmpty(routes = { listOf(Routes.search("Zofia")) }),
     Chat(routes = { listOf(Routes.chat("p:anna")) }),
@@ -40,6 +44,8 @@ enum class DemoScreen(
     VoiceReply(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a3"), Routes.reply("p:anna", "a3"), Routes.voice("p:anna", "a3")) }),
     Message(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a9")) }),
     MessageVoice(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a6")) }),
+    MessagePlaying(routes = { listOf(Routes.chat("p:anna"), Routes.message("p:anna", "a6")) }, playing = "a6"),
+    ChatPlaying(routes = { listOf(Routes.chat("p:anna")) }, playing = "a6"),
     MessageTranscribe(routes = { listOf(Routes.chat("r:mama"), Routes.message("r:mama", "m7")) }),
     MessagePhoto(routes = { listOf(Routes.chat("r:trip"), Routes.message("r:trip", "t2")) }),
     MessagePoll(routes = { listOf(Routes.chat("r:trip"), Routes.message("r:trip", "t5")) }),
@@ -64,6 +70,7 @@ enum class DemoScreen(
         draft?.let { app.setDraft("p:anna", it) }
         app.repository.let { it as FakeWatchRepository }.data.main.forEach { app.known[it.id] = it }
         routes().forEach { navigation.navigate(it) }
+        playing?.let { app.player.toggle(it) { app.repository.voiceAudio("p:anna", it) } }
     }
 
     companion object {

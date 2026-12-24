@@ -38,6 +38,15 @@ interface PlayerEngine {
     fun pause()
     fun release()
     val positionMs: Long
+
+    /** Of everything the watch plays; null where the output sets its own. */
+    fun volume(): Volume?
+    /** One step louder or quieter. */
+    fun turnVolume(louder: Boolean)
+}
+
+data class Volume(val level: Int, val max: Int) {
+    val share get() = if (max > 0) (level.toFloat() / max).coerceIn(0f, 1f) else 0f
 }
 
 enum class PlayPhase { Idle, Loading, Playing, Paused }
@@ -56,6 +65,10 @@ class VoicePlayer(
 ) {
     private val _state = MutableStateFlow(Playback())
     val state: StateFlow<Playback> = _state.asStateFlow()
+    private val _volume = MutableStateFlow<Volume?>(null)
+
+    /** Known while something plays, and only then can it be turned. */
+    val volume: StateFlow<Volume?> = _volume.asStateFlow()
     private var job: Job? = null
     private val watched = MutableStateFlow(true)
 
@@ -109,6 +122,7 @@ class VoicePlayer(
     private fun resume() {
         if (!engine.start()) return fail("Something else is using the sound")
         _state.value = _state.value.copy(phase = PlayPhase.Playing)
+        _volume.value = engine.volume()
         job = scope.launch {
             watched.collectLatest { seen ->
                 while (seen) {
@@ -124,6 +138,7 @@ class VoicePlayer(
         if (_state.value.phase != PlayPhase.Playing) return
         engine.pause()
         job?.cancel()
+        _volume.value = null
         _state.value = _state.value.copy(phase = PlayPhase.Paused, positionMs = engine.positionMs)
     }
 
@@ -131,8 +146,15 @@ class VoicePlayer(
     fun stop() {
         job?.cancel()
         job = null
+        _volume.value = null
         if (_state.value.phase != PlayPhase.Idle) engine.release()
         _state.value = Playback()
+    }
+
+    fun turnVolume(louder: Boolean) {
+        if (_volume.value == null) return
+        engine.turnVolume(louder)
+        _volume.value = engine.volume()
     }
 
     private fun fail(text: String) {
@@ -227,6 +249,17 @@ class AndroidPlayer(private val context: Context) : PlayerEngine {
     }
 
     override val positionMs: Long get() = player?.currentPosition?.toLong() ?: 0
+
+    override fun volume(): Volume? =
+        if (audio.isVolumeFixed) null else Volume(audio.getStreamVolume(AudioManager.STREAM_MUSIC), audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
+
+    override fun turnVolume(louder: Boolean) {
+        try {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (louder) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, 0)
+        } catch (_: SecurityException) {
+            // Do not disturb may forbid it; the level shown stays the real one.
+        }
+    }
 
     private fun quiet() {
         unplugged?.let(context::unregisterReceiver)

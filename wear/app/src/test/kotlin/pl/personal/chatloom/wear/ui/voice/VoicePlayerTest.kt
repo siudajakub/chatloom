@@ -36,6 +36,9 @@ class VoicePlayerTest {
         override fun pause() { calls += "pause" }
         override fun release() { calls += "release" }
         override val positionMs = 0L
+        var level: Int? = 3
+        override fun volume() = level?.let { Volume(it, 4) }
+        override fun turnVolume(louder: Boolean) { level = (level!! + if (louder) 1 else -1).coerceIn(0, 4) }
     }
 
     private val engine = Engine()
@@ -78,6 +81,55 @@ class VoicePlayerTest {
         assertTrue(errors.isEmpty())
         player.stop()
         assertEquals("release", engine.calls.last())
+    }
+
+    @Test
+    fun theVolumeCanBeTurnedOnlyWhileItPlays() = runTest {
+        val player = player()
+        player.turnVolume(louder = true)
+        assertEquals(3, engine.level)
+        player.toggle("a") { sound }
+        runCurrent()
+        repeat(2) { player.turnVolume(louder = true) }
+        assertEquals(Volume(4, 4), player.volume.value)
+        player.pause()
+        assertEquals(null, player.volume.value)
+        // Turned elsewhere in the meantime.
+        engine.level = 1
+        player.toggle("a") { sound }
+        runCurrent()
+        assertEquals(Volume(1, 4), player.volume.value)
+        player.stop()
+        assertEquals(null, player.volume.value)
+    }
+
+    @Test
+    fun anOutputWithItsOwnVolumeHasNoneToTurn() = runTest {
+        engine.level = null
+        val player = player()
+        player.toggle("a") { sound }
+        runCurrent()
+        player.turnVolume(louder = true)
+        assertEquals(PlayPhase.Playing, player.state.value.phase)
+        assertEquals(null, player.volume.value)
+    }
+
+    @Test
+    fun everyClickOfABezelIsOneStep() {
+        val dial = VolumeDial(48f)
+        assertEquals(listOf(1, 1, -1), listOf(136f to 0L, 136f to 30L, -136f to 60L).map { (px, at) -> dial.turn(px, at) })
+    }
+
+    @Test
+    fun aCrownAddsUpToSteps() {
+        val dial = VolumeDial(48f)
+        assertEquals(listOf(0, 0, 1, 0), (0L..3L).map { dial.turn(20f, it * 10) })
+        // The rest of the movement before a pause, or before turning back, is forgotten.
+        assertEquals(0, dial.turn(40f, 2_000))
+        assertEquals(0, dial.turn(-20f, 2_010))
+        assertEquals(-1, dial.turn(-30f, 2_020))
+        assertTrue(dial.stillTurning(2_300))
+        assertEquals(false, dial.stillTurning(3_000))
     }
 
     @Test

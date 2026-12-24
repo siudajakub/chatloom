@@ -5,6 +5,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -78,21 +80,45 @@ class ChatsViewModel(
     }
 }
 
-class SearchViewModel(private val repository: WatchRepository, private val query: String) : ViewModel() {
-    private val _state = MutableStateFlow(Loaded<Inbox>(null))
-    val state: StateFlow<Loaded<Inbox>> = _state
+/** What was asked for, and the answer to exactly that. */
+data class SearchState(val query: String = "", val found: Loaded<Inbox> = Loaded(null))
+
+class SearchViewModel(private val repository: WatchRepository, private val saved: SavedStateHandle) : ViewModel() {
+    private val _state = MutableStateFlow(SearchState())
+    val state: StateFlow<SearchState> = _state
+    private var job: Job? = null
+
+    /** To choose from before anything is typed, and to look through while the phone is away. */
+    val recent: StateFlow<Loaded<Inbox>> = repository.inbox(InboxFilter.Main)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(3_000), Loaded(null))
 
     init {
-        search()
+        saved.get<String>(QueryKey)?.let(::search)
     }
 
-    fun search() {
-        _state.value = Loaded(null)
-        viewModelScope.launch {
-            _state.value = when (val result = repository.search(query)) {
-                is Outcome.Ok -> Loaded(result.value)
-                is Outcome.Failed -> Loaded(null, error = result.reason)
-            }
+    fun search(text: String) {
+        // Dictation ends a name like a sentence.
+        val query = text.trim().trimEnd('.', '?', '!', ',')
+        if (query.isEmpty()) return
+        saved[QueryKey] = query
+        _state.value = SearchState(query)
+        job?.cancel()
+        job = viewModelScope.launch {
+            val result = repository.search(query)
+            ensureActive()
+            _state.value = SearchState(query, if (result is Outcome.Failed) Loaded(null, error = result.reason) else Loaded((result as Outcome.Ok).value))
         }
     }
+
+    fun again() = search(_state.value.query)
+
+    private companion object {
+        const val QueryKey = "q"
+    }
+}
+
+/** As the phone searches: every word somewhere in the name. */
+internal fun Inbox.named(query: String): Inbox {
+    val words = query.lowercase().split(Regex("\\s+"))
+    return copy(chats = chats.filter { chat -> chat.title.lowercase().let { title -> words.all(title::contains) } }, hasMore = false)
 }

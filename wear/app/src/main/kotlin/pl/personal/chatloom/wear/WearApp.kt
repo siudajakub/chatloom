@@ -74,12 +74,14 @@ import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.theme.ChatLoomTheme
 import pl.personal.chatloom.wear.ui.voice.VoiceScreen
 import pl.personal.chatloom.wear.ui.voice.VoiceViewModel
+import pl.personal.chatloom.wear.ui.voice.VolumeArc
+import pl.personal.chatloom.wear.ui.voice.bezelVolume
 
 /** Screen addresses. Everything about one chat sits above its `chat/…` entry, which owns the thread. */
 object Routes {
     const val Chats = "chats"
     const val Filter = "filter"
-    fun search(query: String) = "search/${Uri.encode(query)}"
+    fun search(query: String? = null) = "search" + query("q" to query)
     fun chat(id: String) = "chat/${Uri.encode(id)}"
     fun reply(id: String, replyTo: String? = null) = "reply/${Uri.encode(id)}" + query("to" to replyTo)
 
@@ -140,13 +142,14 @@ fun WearApp(
             LocalAmbient provides ambient.on,
             LocalHapticFeedback provides remember(haptics) { SparingHaptics(haptics) },
         ) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().bezelVolume(app.player)) {
                 CompositionLocalProvider(LocalLifecycleOwner provides screens) {
                     // Covered means covered for TalkBack too.
                     Box(if (ambient.on) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
                         AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation) }
                     }
                 }
+                VolumeArc(app.player)
                 NoticeOverlay(app, Modifier.align(Alignment.BottomCenter))
                 // Over the screens, not instead of them: they keep their state and are back at once.
                 if (ambient.on) AmbientScreen(clock, ambient.ticks)
@@ -184,7 +187,7 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                 onChat = { chat -> navigation.navigate(Routes.chat(chat)) { launchSingleTop = true } },
                 onActions = { chat -> navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
                 onFilter = { navigation.navigate(Routes.Filter) { launchSingleTop = true } },
-                onSearch = { query -> navigation.navigate(Routes.search(query)) },
+                onSearch = { navigation.navigate(Routes.search()) { launchSingleTop = true } },
             )
         }
         composable(Routes.Filter) { entry ->
@@ -199,11 +202,10 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                 }
             }
         }
-        composable("search/{query}") { entry ->
-            val query = entry.text("query")
+        composable("search?q={q}", listOf(optional("q"))) { entry ->
             Page(app) {
                 SearchScreen(
-                    viewModel(entry) { SearchViewModel(app.repository, query) }, query,
+                    viewModel(entry) { SearchViewModel(app.repository, createSavedStateHandle()) },
                     onChat = { chat -> navigation.navigate(Routes.chat(chat)) { launchSingleTop = true } },
                     onActions = { chat -> navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
                 )

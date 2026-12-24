@@ -60,6 +60,10 @@ start pl.personal.chatloom.wear.demo.DemoActivity > /dev/null
 sleep 4
 dump "$out/search-0.xml" > /dev/null
 tap 'Search by name' "$out/search-0.xml" || fail 'No search button'
+sleep 3
+picture "$out/search-start.png"
+dump "$out/search-start.xml" > /dev/null
+tap 'Type a name' "$out/search-start.xml" || fail 'No search field'
 sleep 6
 picture "$out/search-1.png"
 dump "$out/search-1.xml" > /dev/null
@@ -87,9 +91,9 @@ for screen in $screens; do
   sleep 4
   frames=$(adb shell dumpsys gfxinfo "$app" | sed -nE 's/^ *Total frames rendered: ([0-9]+).*/\1/p' | head -1)
   echo "$screen ${frames:-unknown}" | tee -a "$out/idle-frames.txt"
-  # A skeleton may move while it waits; the clock may tick once.
+  # A skeleton moves while it waits, a progress bar while it plays; the clock may tick once.
   case "$screen" in
-    *Loading*) ;;
+    *Loading* | *Playing) ;;
     *) [ "${frames:-99}" -le 5 ] || fail "Still drawing at rest: $screen (${frames:-unknown} frames in 4 s)" ;;
   esac
   [ -n "$(running)" ] || fail "Not running: $screen"

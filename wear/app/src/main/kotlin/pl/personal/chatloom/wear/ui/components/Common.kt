@@ -4,6 +4,8 @@ package pl.personal.chatloom.wear.ui.components
 import android.app.Activity
 import android.app.RemoteInput
 import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
 import android.view.inputmethod.EditorInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -128,29 +130,51 @@ fun ScreenTitle(text: String, modifier: Modifier = Modifier) {
 
 /** Opens the watch's own keyboard or dictation and hands back what was entered. */
 @Composable
-fun rememberTextInput(label: String, search: Boolean = false, onText: (String) -> Unit): () -> Unit {
+fun rememberTextInput(label: String, onText: (String) -> Unit): () -> Unit = rememberInput(
+    "No keyboard on this watch",
+    intent = {
+        val input = RemoteInput.Builder(InputKey).setLabel(label).wearableExtender {
+            setEmojisAllowed(true)
+            // "Done", not "Send": the text is shown once more before it goes out.
+            setInputActionType(EditorInfo.IME_ACTION_DONE)
+        }.build()
+        RemoteInputIntentHelper.createActionRemoteInputIntent().also {
+            RemoteInputIntentHelper.putRemoteInputsExtra(it, listOf(input))
+            RemoteInputIntentHelper.putTitleExtra(it, label)
+        }
+    },
+    read = { RemoteInput.getResultsFromIntent(it)?.getCharSequence(InputKey)?.toString() },
+    onText,
+)
+
+/** Dictation alone, without any keyboard in between. */
+@Composable
+fun rememberDictation(label: String, onText: (String) -> Unit): () -> Unit = rememberInput(
+    "No dictation on this watch",
+    intent = {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, label)
+    },
+    read = { it.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() },
+    onText,
+)
+
+@Composable
+private fun rememberInput(missing: String, intent: () -> Intent, read: (Intent) -> String?, onText: (String) -> Unit): () -> Unit {
     val app = LocalApp.current
     val deliver by rememberUpdatedState(onText)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode != Activity.RESULT_OK) return@rememberLauncherForActivityResult
-        val text = RemoteInput.getResultsFromIntent(result.data ?: return@rememberLauncherForActivityResult)
-            ?.getCharSequence(InputKey)?.toString()?.trim()
+        val text = result.data?.let(read)?.trim()
         if (!text.isNullOrEmpty()) deliver(text)
     }
-    return remember(label, search, launcher, app) {
+    return remember(launcher, app) {
         {
-            val input = RemoteInput.Builder(InputKey).setLabel(label).wearableExtender {
-                setEmojisAllowed(!search)
-                // "Done", not "Send": the text is shown once more before it goes out.
-                setInputActionType(if (search) EditorInfo.IME_ACTION_SEARCH else EditorInfo.IME_ACTION_DONE)
-            }.build()
-            val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
-            RemoteInputIntentHelper.putRemoteInputsExtra(intent, listOf(input))
-            RemoteInputIntentHelper.putTitleExtra(intent, label)
             try {
-                launcher.launch(intent)
+                launcher.launch(intent())
             } catch (_: ActivityNotFoundException) {
-                app.say("No keyboard on this watch", error = true)
+                app.say(missing, error = true)
             }
         }
     }

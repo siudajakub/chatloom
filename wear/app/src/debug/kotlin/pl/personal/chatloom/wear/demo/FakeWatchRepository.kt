@@ -273,10 +273,10 @@ private object DemoPictures {
         drawArc(50 * s, 58 * s, 60 * s, 70 * s, 20f, 140f, false, line)
     }
 
-    /** Three quiet seconds, so playback can be heard on an emulator. */
+    /** Twelve quiet seconds, so that a picture can be taken while it plays. */
     fun tone(file: File): File {
         val rate = 16_000
-        val samples = rate * 3
+        val samples = rate * 12
         val bytes = ByteBuffer.allocate(44 + samples * 2).order(ByteOrder.LITTLE_ENDIAN)
         bytes.put("RIFF".toByteArray()).putInt(36 + samples * 2).put("WAVEfmt ".toByteArray()).putInt(16)
             .putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(samples * 2)

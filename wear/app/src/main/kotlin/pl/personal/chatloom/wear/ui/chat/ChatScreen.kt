@@ -40,16 +40,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -97,6 +90,7 @@ import pl.personal.chatloom.wear.ui.components.Spinner
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
 import pl.personal.chatloom.wear.ui.components.WakingPhone
 import pl.personal.chatloom.wear.ui.components.WakingText
+import pl.personal.chatloom.wear.ui.components.lowerEdge
 import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.components.rememberWaited
 import pl.personal.chatloom.wear.ui.select
@@ -108,6 +102,7 @@ import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
+import pl.personal.chatloom.wear.ui.voice.VolumeBar
 
 /** Row 0 is the options button below the newest message; it hides under Reply until pulled up. */
 private const val Newest = 1
@@ -280,8 +275,10 @@ private fun Conversation(
         if (rows.isEmpty()) {
             Text("No messages yet", Modifier.align(Alignment.Center), style = Type.Label, color = Ink.TextSecondary)
         }
-        ReplyBar(replyLabel, scroll, replyAction, Modifier.align(Alignment.BottomCenter))
-        if (unseen && !atNewest) {
+        val volume by app.player.volume.collectAsStateWithLifecycle()
+        val playing = volume
+        if (playing != null) VolumeBar(playing, Modifier.align(Alignment.BottomCenter)) else ReplyBar(replyLabel, scroll, replyAction, Modifier.align(Alignment.BottomCenter))
+        if (playing == null && unseen && !atNewest) {
             NewMessagesPill(Modifier.align(Alignment.BottomCenter)) {
                 scope.launch { if (still) list.scrollToItem(Newest) else list.animateScrollToItem(Newest) }
             }
@@ -310,16 +307,7 @@ private fun ReplyBar(label: String, scroll: ConversationScroll, onClick: () -> U
     Box(
         modifier.graphicsLayer { translationY = (size.height + ReplyBarGap.toPx() - scroll.lastItemOffset).coerceIn(0f, size.height * 1.2f) }
             .size(screen * (if (label.length > 8) .74f else .6f), ReplyBarHeight)
-            .drawWithCache {
-                val radius = screen.toPx() / 2
-                val edge = radius - 3.dp.toPx()
-                val top = CornerRadius(22.dp.toPx())
-                val middle = Offset(size.width / 2, size.height - radius)
-                val shape = Path().apply { addRoundRect(RoundRect(0f, 0f, size.width, size.height, topLeftCornerRadius = top, topRightCornerRadius = top)) }
-                val glass = Path().apply { addOval(Rect(middle, edge)) }
-                val path = Path.combine(PathOperation.Intersect, shape, glass)
-                onDrawBehind { drawPath(path, fill) }
-            }
+            .lowerEdge(fill, screen)
             .clickable(touch, indication = null, role = Role.Button, onClick = onClick),
         Alignment.Center,
     ) { Text(label, Modifier.padding(bottom = 4.dp), style = Type.Label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis) }

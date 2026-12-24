@@ -3,6 +3,7 @@ package pl.personal.chatloom.wear
 
 import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -44,6 +45,7 @@ class MainActivity : ComponentActivity() {
         // The stored list is usually read within this time, so the first frame already shows it.
         val latest = SystemClock.uptimeMillis() + SplashMs
         splash.setKeepOnScreenCondition { !app.ready && SystemClock.uptimeMillis() < latest }
+        volumeControlStream = AudioManager.STREAM_MUSIC
         // A restored activity already stands where its user left it.
         if (savedInstanceState == null) opener.open(intent)
         setContent { WearApp(app, opener.chats) }

@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -795,5 +796,102 @@ class BehaviourTest {
         said("Send voice message").performClick()
         rule.waitForIdle()
         assertEquals(1, calls("voice").size)
+    }
+
+    // --- Searching
+
+    @Test fun `search offers the recent chats before any word is entered`() {
+        ui.show(rule)
+        said("Search by name").performClick()
+        rule.waitForIdle()
+        said("Type a name").assertIsDisplayed()
+        said("Say a name").assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithContentDescription("Anna Nowak", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertEquals(emptyList<String>(), calls("search"))
+    }
+
+    @Test fun `a typed name is searched on the same screen`() {
+        ui.keyboard = FakeKeyboard("mama")
+        ui.show(rule, DemoScreen.SearchStart)
+        said("Type a name").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("search mama"), calls("search"))
+        assertEquals("search?q={q}", ui.navigation.currentDestination?.route)
+        assertTrue(rule.onAllNodesWithContentDescription("Mama", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertEquals(0, rule.onAllNodesWithContentDescription("Anna Nowak", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test fun `a dictated name needs no keyboard and loses its full stop`() {
+        val keyboard = FakeKeyboard("Mama.").also { ui.keyboard = it }
+        ui.show(rule, DemoScreen.SearchStart)
+        said("Say a name").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf<String?>(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH), keyboard.asked)
+        assertEquals(listOf("search Mama"), calls("search"))
+    }
+
+    @Test fun `leaving the keyboard empty keeps the recent chats`() {
+        ui.keyboard = FakeKeyboard(null)
+        ui.show(rule, DemoScreen.SearchStart)
+        said("Type a name").performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<String>(), calls("search"))
+        assertTrue(rule.onAllNodesWithContentDescription("Anna Nowak", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test fun `without the phone search looks through the chats on the watch`() {
+        ui.show(rule, DemoScreen.SearchOffline)
+        text("Phone not connected").assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithContentDescription("Anna Nowak", substring = true).fetchSemanticsNodes().isNotEmpty())
+        phone.failWith = null
+        scrollTo("Try again")
+        text("Try again").performClick()
+        rule.waitForIdle()
+        gone("Phone not connected")
+        assertEquals(2, calls("search an").size)
+    }
+
+    // --- Volume
+
+    private fun play() {
+        said("Play voice message").performClick()
+        rule.waitUntil(10_000) { ui.app.player.state.value.phase == PlayPhase.Playing }
+        rule.waitForIdle()
+    }
+
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    private fun turnBezel(pixels: Float) {
+        rule.onNodeWithTag("conversation").performRotaryScrollInput { rotateToScrollVertically(pixels) }
+        rule.waitForIdle()
+    }
+
+    @Test fun `the volume can be tapped while a voice note plays and Reply is back afterwards`() {
+        ui.show(rule, DemoScreen.MessageVoice)
+        assertEquals(0, rule.onAllNodesWithContentDescription("Louder").fetchSemanticsNodes().size)
+        play()
+        said("Louder").performClick()
+        said("Louder").performClick()
+        said("Quieter").performClick()
+        assertEquals(9, ui.player.level)
+        said("Pause").performClick()
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithContentDescription("Louder").fetchSemanticsNodes().size)
+    }
+
+    @Test fun `the bezel sets the volume only while a voice note plays`() {
+        ui.show(rule, DemoScreen.ChatPlaying)
+        rule.waitUntil(10_000) { ui.app.player.state.value.phase == PlayPhase.Playing }
+        rule.waitForIdle()
+        gone("Reply")
+        turnBezel(136f)
+        assertEquals(9, ui.player.level)
+        turnBezel(-136f)
+        turnBezel(-136f)
+        assertEquals(7, ui.player.level)
+        rule.runOnIdle { ui.app.player.stop() }
+        rule.waitForIdle()
+        text("Reply").assertExists()
+        turnBezel(-136f)
+        assertEquals(7, ui.player.level)
     }
 }

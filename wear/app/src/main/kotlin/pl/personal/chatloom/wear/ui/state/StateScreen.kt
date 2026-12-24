@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -136,6 +135,3 @@ fun BlockedScreen(blocked: Blocked, retrying: Boolean = false, onRetry: () -> Un
         Blocked.Failed -> StateScreen(Icons.Outlined.CloudOff, "Couldn't load", "Your phone sent no usable answer.", retry)
     }
 }
-
-@Composable
-fun EmptyScreen(title: String, body: String) = StateScreen(Icons.AutoMirrored.Outlined.Chat, title, body)
