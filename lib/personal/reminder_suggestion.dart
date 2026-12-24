@@ -363,14 +363,17 @@ class ReminderChipPlace {
 /// that what a new message does too. Anywhere else a chip never appears, and
 /// one that goes leaves its space empty until the list is at the bottom.
 class ReminderSuggestions extends ValueNotifier<ReminderChipPlace?> {
-  ReminderSuggestions(
-    this._source, {
-    bool Function()? held,
-    this.clock = DateTime.now,
-  }) : _held = held ?? _never,
-       super(null);
+  ReminderSuggestions(this._source, {bool Function()? held})
+    : _held = held ?? _never,
+      clock = debugClock ?? DateTime.now,
+      super(null);
 
   static const scanned = 30;
+
+  /// The time in the chats a test opens.
+  @visibleForTesting
+  static DateTime Function()? debugClock;
+
   static bool _never() => false;
 
   final ConversationTimelineSource Function() _source;
