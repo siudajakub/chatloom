@@ -143,7 +143,7 @@ extension PrepareVideo on XFile {
       throw const MediaPreparationException();
     }
     final layout = await Mp4Info.of(this);
-    final compatible = _sendable(layout, profile);
+    final compatible = layout?.sendableAsMp4(hevc: profile.videoHevc) ?? false;
     final plan = compress && source != null
         ? VideoPlan.decide(
             width: source.width,
@@ -215,13 +215,14 @@ extension PrepareVideo on XFile {
       // Its location could not be told apart from the video: never sent
       // silently.
       if (bytes == null) throw const MediaPreparationException();
+      // A kept `.m4v`, `.3gp` or MP4-brand `.mov` is an MP4: under its old
+      // type the networks refuse it after the whole upload.
+      final asMp4 = output != null || compatible;
       return (
         MatrixVideoFile(
           bytes: bytes,
-          name: output == null ? name : _mp4Name(name),
-          mimeType: output == null
-              ? (mimeType ?? lookupMimeType(path))
-              : 'video/mp4',
+          name: asMp4 ? _mp4Name(name) : name,
+          mimeType: asMp4 ? 'video/mp4' : mimeType ?? lookupMimeType(path),
           width: width,
           height: height,
           duration: (info?.duration ?? source?.duration)?.inMilliseconds,
@@ -232,16 +233,6 @@ extension PrepareVideo on XFile {
       await output?.remove();
     }
   }
-
-  /// Whether the source may go out as it is: an MP4 with H.264 (HEVC only
-  /// where the network and its bridge pass it on) and AAC, whose private data
-  /// can be removed without an encode.
-  static bool _sendable(Mp4Info? layout, MediaPreset profile) =>
-      layout != null &&
-      layout.cleanable &&
-      !layout.quickTime &&
-      (layout.isH264 || (profile.videoHevc && layout.isHevc)) &&
-      layout.isAacOrSilent;
 
   static MediaTooLargeException _tooLarge(int maxBytes) =>
       MediaTooLargeException(
@@ -261,6 +252,7 @@ extension PrepareVideo on XFile {
     required int? sourceSize,
   }) async {
     var current = plan;
+    var exactFailed = false;
     for (var attempt = 1; ; attempt++) {
       final sourceRate = source.bitrate;
       final usualFloor = sourceRate != null && sourceRate > 0
@@ -270,8 +262,12 @@ extension PrepareVideo on XFile {
       if (attempt > 1 || current.videoBitrate < usualFloor) {
         output = await _encodeExact(current, job, source);
         // The usual encoder may still land under the limit; it already had
-        // its turn on the second attempt.
-        if (output == null && attempt > 1) throw _tooLarge(plan.maxBytes!);
+        // its turn on the second attempt. Nothing was measured there, so
+        // this is no verdict on the video's length.
+        if (output == null) {
+          if (attempt > 1) throw const MediaPreparationException();
+          exactFailed = true;
+        }
       }
       output ??= await _encodeUsual(current, job, layout);
       var handedOver = false;
@@ -284,7 +280,10 @@ extension PrepareVideo on XFile {
           handedOver = true;
           return output;
         }
-        final smaller = attempt == 1 ? current.smaller(size) : null;
+        // Only the exact encoder could make it smaller.
+        final smaller = attempt == 1 && !exactFailed
+            ? current.smaller(size)
+            : null;
         if (smaller == null) throw _tooLarge(limit);
         current = smaller;
       } finally {
@@ -309,6 +308,7 @@ extension PrepareVideo on XFile {
         sourceWidth: source.width!,
         plan: plan,
         task: task,
+        cancelled: () => job?.cancelled ?? false,
         onProgress: tracker?.prepare,
       );
       if (job?.cancelled ?? false) {

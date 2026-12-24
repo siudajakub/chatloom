@@ -2,11 +2,13 @@
 // Fictional rooms only: per-network presets, clamping and the photo target.
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
+import 'package:chatloom/personal/media/mp4_info.dart';
 import 'package:chatloom/personal/merged_attachments.dart';
 import 'package:chatloom/personal/share/network_media_profile.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../notion/conversation_test_support.dart';
+import '../media/mini_mp4.dart';
 
 void main() {
   ConversationRoom room(String network, {Map<String, dynamic>? features}) {
@@ -377,10 +379,12 @@ void main() {
       BridgeMediaRequest media,
       MediaPreset? preset, {
       BridgeFeature feature = BridgeFeature.video,
+      Mp4Info? layout,
       Map<String, dynamic>? features,
     }) => checkAttachment(room('instagram', features: features), (
       feature: feature,
       media: media,
+      layout: layout,
     ), compressTo: preset);
     BridgeMediaRequest video(double seconds, int size) => BridgeMediaRequest(
       mimeType: 'video/mp4',
@@ -408,6 +412,55 @@ void main() {
       expect(
         check(long, row.standard).status,
         isNot(CapabilityStatus.unavailable),
+      );
+    });
+
+    test('a long lean clip that fits goes in every quality', () async {
+      // 8 minutes, 22 MB: too long to encode for 25 MB, but it fits.
+      final lean = video(480, 22 * 1000 * 1000);
+      for (final preset in [row.standard, row.hd]) {
+        expect(
+          check(lean, preset).status,
+          isNot(CapabilityStatus.unavailable),
+          reason: preset.label,
+        );
+      }
+      // Not as HEVC: it would have to be encoded.
+      final hevc = await Mp4Info.ofBytes(miniMp4(video: 'hvc1'));
+      expect(
+        check(lean, row.standard, layout: hevc).reason,
+        contains('Trim it'),
+      );
+    });
+
+    test('a clip that could not be probed is not judged by its raw size', () {
+      const raw = BridgeMediaRequest(
+        mimeType: 'video/quicktime',
+        sizeBytes: 300 * 1000 * 1000,
+      );
+      Map<String, dynamic> takes(Map<String, dynamic> media) => {'file': media};
+      final declared = takes({
+        'm.video': {
+          'mime_types': {'video/mp4': 2},
+          'max_size': 25 * 1000 * 1000,
+        },
+      });
+      expect(
+        check(raw, row.standard, features: declared).status,
+        CapabilityStatus.unverified,
+      );
+      // A network without videos still says so.
+      expect(
+        check(
+          raw,
+          row.standard,
+          features: takes({
+            'm.image': {
+              'mime_types': {'image/jpeg': 2},
+            },
+          }),
+        ).status,
+        CapabilityStatus.unavailable,
       );
     });
 
@@ -458,6 +511,7 @@ void main() {
           height: 2160,
           durationSeconds: 60,
         ),
+        layout: null,
       ), NetworkMediaProfiles.table['instagram']!.standard);
       expect(measured.sizeBytes, lessThanOrEqualTo(25 * 1000 * 1000));
       expect(measured.width, 1280);
@@ -472,10 +526,35 @@ void main() {
           width: 8000,
           height: 6000,
         ),
+        layout: null,
       ), MediaProfile.standard);
       expect((measured.width, measured.height), (2048, 1536));
       expect(measured.sizeBytes, lessThan(12 * 1000 * 1000));
       expect(measured.mimeType, 'image/jpeg');
+    });
+
+    test('a kept clip is checked as the MP4 it goes out as', () async {
+      Future<BridgeMediaRequest> sent(String brand, String mime) async =>
+          compressedMeasurement((
+            feature: BridgeFeature.video,
+            media: BridgeMediaRequest(
+              mimeType: mime,
+              sizeBytes: 3000000,
+              width: 1280,
+              height: 720,
+              durationSeconds: 20,
+            ),
+            layout: await Mp4Info.ofBytes(miniMp4(brand: brand)),
+          ), MediaProfile.standard);
+      for (final (brand, mime) in [
+        ('M4V ', 'video/x-m4v'),
+        ('3gp5', 'video/3gpp'),
+        ('isom', 'video/quicktime'),
+      ]) {
+        final media = await sent(brand, mime);
+        expect(media.mimeType, 'video/mp4', reason: mime);
+        expect(media.sizeBytes, 3000000, reason: 'kept, not encoded');
+      }
     });
 
     test('a small HEIC is checked as the JPEG that is sent', () {
@@ -487,6 +566,7 @@ void main() {
           width: 1000,
           height: 800,
         ),
+        layout: null,
       ), MediaProfile.standard);
       expect(measured.mimeType, 'image/jpeg');
       expect((measured.width, measured.height), (1000, 800));
@@ -503,6 +583,7 @@ void main() {
         compressedMeasurement((
           feature: BridgeFeature.video,
           media: media,
+          layout: null,
         ), MediaProfile.standard),
         same(media),
       );

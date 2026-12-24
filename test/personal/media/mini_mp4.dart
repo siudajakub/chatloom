@@ -17,6 +17,7 @@ Uint8List _track(
   String codec, {
   int sampleSize = 0,
   int offset = 0,
+  bool far = false,
 }) => mp4Box('trak', [
   ...mp4Box('mdia', [
     ...mp4Box('hdlr', [
@@ -44,14 +45,35 @@ Uint8List _track(
           ..._u32(1),
           ..._u32(1),
         ]),
-        ...mp4Box('stco', [..._u32(0), ..._u32(1), ..._u32(offset)]),
+        ...mp4Box(far ? 'co64' : 'stco', [
+          ..._u32(0),
+          ..._u32(1),
+          if (far) ..._u32(0),
+          ..._u32(offset),
+        ]),
       ]),
     ]),
   ]),
 ]);
 
-/// `ftyp`, `mdat` ([dataTrack]'s sample first, then [mediaBytes] of 7s),
-/// `moov`, then [trailing].
+/// The bytes of the first track's sample, found through its tables like a
+/// player finds them.
+Uint8List firstSample(Uint8List file) {
+  final text = String.fromCharCodes(file);
+  final data = ByteData.sublistView(file);
+  final size = data.getUint32(text.indexOf('stsz') + 8);
+  final far = text.indexOf('co64');
+  final offset = far < 0
+      ? data.getUint32(text.indexOf('stco') + 12)
+      : data.getUint32(far + 12) * 0x100000000 + data.getUint32(far + 16);
+  return Uint8List.sublistView(file, offset, offset + size);
+}
+
+/// `ftyp`, `mdat` ([dataTrack]'s sample first, then [mediaBytes] of 7s, the
+/// video's only sample), `moov`, then [trailing].
+///
+/// [moovFirst] puts the index before the media, as streaming files do;
+/// [farOffsets] uses `co64`, [wideMedia] a 64-bit `mdat` size.
 Uint8List miniMp4({
   String brand = 'isom',
   String video = 'avc1',
@@ -61,24 +83,67 @@ Uint8List miniMp4({
   String dataHandler = 'meta',
   int mediaBytes = 64,
   String trailing = '',
+  bool moovFirst = false,
+  bool farOffsets = false,
+  bool wideMedia = false,
 }) {
   final ftyp = mp4Box('ftyp', [...brand.codeUnits, ..._u32(0)]);
   final data = dataTrack?.codeUnits ?? const <int>[];
+  final media = [...data, ...List.filled(mediaBytes, 7)];
+  final header = wideMedia ? 16 : 8;
+  Uint8List moov(int mediaAt) => mp4Box('moov', [
+    ..._track(
+      'vide',
+      video,
+      sampleSize: mediaBytes,
+      offset: mediaAt + data.length,
+      far: farOffsets,
+    ),
+    if (audio != null) ..._track('soun', audio, far: farOffsets),
+    if (dataTrack != null)
+      ..._track(
+        dataHandler,
+        'mebx',
+        sampleSize: data.length,
+        offset: mediaAt,
+        far: farOffsets,
+      ),
+    if (location) ...locationBox(),
+  ]);
+  final before = moovFirst ? moov(0).length : 0;
+  final index = moov(ftyp.length + before + header);
   return Uint8List.fromList([
     ...ftyp,
-    ...mp4Box('mdat', [...data, ...List.filled(mediaBytes, 7)]),
-    ...mp4Box('moov', [
-      ..._track('vide', video),
-      if (audio != null) ..._track('soun', audio),
-      if (dataTrack != null)
-        ..._track(
-          dataHandler,
-          'mebx',
-          sampleSize: data.length,
-          offset: ftyp.length + 8,
-        ),
-      if (location) ...locationBox(),
-    ]),
+    if (moovFirst) ...index,
+    if (wideMedia) ...[
+      ..._u32(1),
+      ...'mdat'.codeUnits,
+      ..._u32(0),
+      ..._u32(16 + media.length),
+      ...media,
+    ] else
+      ...mp4Box('mdat', media),
+    if (!moovFirst) ...index,
     ...trailing.codeUnits,
   ]);
 }
+
+/// A fragmented file: an index without samples, then `moof` and `mdat`.
+Uint8List miniFragmentedMp4({bool location = false, String? dataTrack}) =>
+    Uint8List.fromList([
+      ...mp4Box('ftyp', [...'iso5'.codeUnits, ..._u32(0)]),
+      ...mp4Box('moov', [
+        ..._track('vide', 'avc1'),
+        if (dataTrack != null) ..._track('meta', 'mebx'),
+        ...mp4Box('mvex', mp4Box('trex', List.filled(24, 0))),
+        if (location) ...locationBox(),
+      ]),
+      ...mp4Box('moof', [
+        ...mp4Box('mfhd', List.filled(8, 0)),
+        ...mp4Box('traf', [
+          ...mp4Box('tfhd', List.filled(8, 0)),
+          ...mp4Box('trun', List.filled(12, 0)),
+        ]),
+      ]),
+      ...mp4Box('mdat', [...?dataTrack?.codeUnits, ...List.filled(64, 7)]),
+    ]);
