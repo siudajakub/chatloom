@@ -15,15 +15,15 @@ import 'package:test/test.dart';
 const _owner = '@synthetic:example.invalid';
 
 class _Device implements DeviceKeys {
-  _Device(this.deviceId, {this.verified = true, this.blocked = false});
+  _Device(this.deviceId);
   @override
   final String deviceId;
   @override
   String get curve25519Key => 'curve-$deviceId';
   @override
-  bool verified;
+  bool verified = true;
   @override
-  bool blocked;
+  bool blocked = false;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

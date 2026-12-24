@@ -497,8 +497,8 @@ class BackgroundPush {
     // Surfaces that only need the shared instance (e.g. settings) must not
     // drop the error callback registered by MatrixState.
     if (onFcmError != null) instance.onFcmError = onFcmError;
+    if (attached) unawaited(instance._openLaunchNotification());
     if (attached) {
-      unawaited(instance._openLaunchNotification());
       OutageAlerts.attach(
         signedIn: () => instance.clients.any((client) => client.isLogged()),
         open: (route) => ChatLoomApp.router.go(route),

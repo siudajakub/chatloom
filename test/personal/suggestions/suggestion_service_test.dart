@@ -286,7 +286,8 @@ void main() {
         },
       ),
     );
-    expect((texts, fetched), (['Sure'], 1));
+    expect(texts, ['Sure']);
+    expect(fetched, 1);
   });
 
   test('an empty chat has nothing to answer', () async {

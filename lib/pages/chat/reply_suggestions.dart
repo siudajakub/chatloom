@@ -363,9 +363,7 @@ class _ReplySuggestionStripState extends State<ReplySuggestionStrip> {
                       ),
                     ],
                   ),
-                  AnimatedSize(
-                    duration: NotionMotion.of(context, NotionMotion.medium),
-                    curve: NotionMotion.standard,
+                  NotionAnimatedSize(
                     alignment: Alignment.topCenter,
                     child: NotionFadeThrough(
                       child: KeyedSubtree(

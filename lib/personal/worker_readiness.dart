@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import 'package:chatloom/personal/conversation_classification.dart'
-    show canonicalNetwork;
 
 /// Problems the worker reports: fixed words without content. The gateway's
 /// health status and `OutageWatch` (Android) use the same ones.
@@ -26,6 +24,7 @@ abstract final class WorkerIssueCodes {
   };
 
   static const _networkSignedOut = 'network_signed_out:';
+  static final _networkId = RegExp(r'^[a-z0-9_-]{1,32}$');
 
   /// Most codes one heartbeat may carry.
   static const limit = 16;
@@ -34,7 +33,7 @@ abstract final class WorkerIssueCodes {
   static String? networkOf(String code) {
     if (!code.startsWith(_networkSignedOut)) return null;
     final id = code.substring(_networkSignedOut.length);
-    return id != 'matrix' && canonicalNetwork(id) == id ? id : null;
+    return id != 'matrix' && _networkId.hasMatch(id) ? id : null;
   }
 
   /// Known codes of a payload's `issues`, each once, in their order.
