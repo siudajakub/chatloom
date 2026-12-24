@@ -704,7 +704,7 @@ class MediaPrefetcher with WidgetsBindingObserver {
     final cancellation = job.cancellation = MediaPrefetchCancellation(wanted);
     final scope = job.charged;
     final round = !job.picture && job.event.messageType == MessageTypes.Video;
-    var reserved = 0;
+    var reserved = 0, slack = 0;
     var attempted = false;
     var stored = false;
     try {
@@ -726,11 +726,21 @@ class MediaPrefetcher with WidgetsBindingObserver {
       final itemLimit = job.thumbnail
           ? (cellular ? cellularMaxThumbnailBytes : maxThumbnailBytes)
           : (cellular ? cellularMaxItemBytes : maxItemBytes);
-      if (job.size > itemLimit || scope._spent + job.size > budget) return;
+      // A photo counts what others will really use, not their caps: a voice
+      // note on its way reserves more than half of the budget.
+      final left = job.picture
+          ? math.min(
+              budget - (scope._spent - scope._slack),
+              total - scope._spent,
+            )
+          : budget - scope._spent;
+      if (job.size > itemLimit || job.size > left) return;
       // The remaining budget also caps a response whose advertised size lies.
-      final limit = math.min(itemLimit, budget - scope._spent);
+      final limit = math.min(itemLimit, left);
       reserved = limit;
+      slack = limit - job.size;
       scope._spent += reserved;
+      scope._slack += slack;
       attempted = true;
       final bytes = await ports.download(
         job.event,
@@ -755,6 +765,7 @@ class MediaPrefetcher with WidgetsBindingObserver {
     } finally {
       // Failed, capped, scanner-managed and cancelled bodies count as well.
       scope._spent += cancellation.receivedBytes - reserved;
+      scope._slack -= slack;
       if (attempted && !stored && !job.cancelled) {
         _retryAfter.remove(job.mxc.toString());
         _retryAfter[job.mxc.toString()] = DateTime.now().add(retryDelay);
@@ -777,6 +788,9 @@ class RoomPrefetchScope {
   bool _flushAgain = false;
   int _windowRevision = 0;
   int _spent = 0;
+
+  /// The part of [_spent] held only as a cap above the advertised sizes.
+  int _slack = 0;
   int? _min, _max;
   Timer? _timer;
   final _clock = Stopwatch()..start();

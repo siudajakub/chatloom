@@ -84,6 +84,7 @@ Future<void> _settleNetwork(WidgetTester tester) async {
 /// Lets a fixture response through without passing a retry delay.
 Future<void> _pumps(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
+    await tester.runAsync(pumpEventQueue);
     await tester.pump(const Duration(milliseconds: 1));
   }
 }
