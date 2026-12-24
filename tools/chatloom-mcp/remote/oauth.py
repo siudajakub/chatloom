@@ -293,6 +293,8 @@ class OAuth:
             raise OAuthError("invalid_request", "already decided")
         grant_id, code, now = "g_" + secrets.token_urlsafe(12), new_secret(), self.store.clock()
         with self.store.tx() as db:
+            if db.execute("SELECT 1 FROM clients WHERE id=?", (params["client_id"],)).fetchone() is None:
+                raise OAuthError("invalid_request", "this connection request is no longer valid; start again from the agent")
             db.execute("INSERT INTO grants(id,client_id,client_name,scopes,networks,resource,created,expires) "
                        "VALUES(?,?,?,?,?,?,?,?)",
                        (grant_id, params["client_id"], params["client_name"], " ".join(scopes),
@@ -405,11 +407,11 @@ class OAuth:
                              (digest(token),)).fetchone()
             if row is None or row["client_id"] != client["id"] or row["expires"] <= now:
                 raise OAuthError("invalid_grant", "the refresh token is not valid")
-            scope = self._narrowed(form.get("scope"), row["granted"])
             successor = self._successor(token)
             used = row["rotated"] is not None and (now - row["rotated"] > ROTATION_GRACE or db.execute(
                 "SELECT 1 FROM tokens WHERE hash=? AND rotated IS NOT NULL", (digest(successor),)).fetchone())
-            if not used:
+            if not used:  # reuse is judged first: a bad scope must not hide it
+                scope = self._narrowed(form.get("scope"), row["granted"])
                 db.execute("UPDATE tokens SET rotated=coalesce(rotated,?) WHERE hash=?", (now, row["hash"]))
                 db.execute("UPDATE clients SET last_used=? WHERE id=?", (now, client["id"]))
                 return self._issue(db, row["grant_id"], successor, scope)
@@ -440,4 +442,6 @@ class OAuth:
         if (row["last_used"] or 0) < now - 60:
             with self.store.lock:
                 self.store.db.execute("UPDATE grants SET last_used=? WHERE id=?", (now, row["id"]))
-        return {**dict(row), "scopes": row["narrowed"] or row["scopes"]}
+        # a scope the operator switched off ends at once, also for agents connected earlier
+        scopes = [s for s in (row["narrowed"] or row["scopes"]).split() if s in self.scopes]
+        return {**dict(row), "scopes": " ".join(scopes)}

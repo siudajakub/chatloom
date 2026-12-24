@@ -73,6 +73,8 @@ class Protocol:
             if (claimed is not None or header in MODERN) \
                     and (header != (claimed or header) or headers.get("Mcp-Method") != method):
                 return Reply(400, error(None, HEADER_MISMATCH, "headers do not match the notification"))
+            if claimed is not None and claimed not in MODERN:
+                return Reply(400, error(None, UNSUPPORTED_VERSION, "Unsupported protocol version"))
             return Reply(202)
         try:
             if claimed is not None or header in MODERN:

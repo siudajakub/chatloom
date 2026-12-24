@@ -374,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
         detail = " · ".join(html.escape(str(x)) for x in (to.get("network"), "Group" if group else "", people) if x)
         names = "" if not to.get("names") or to["names"] == [to["title"]] \
             else f"<div class='muted small'>{html.escape(', '.join(to['names']))}{' and others' if group else ''}</div>"
+        if not to.get("handle"):  # nothing else tells two chats with one name apart
+            names += f"<div class='muted small'>Chat ID: <span class=host>{html.escape(to['chat_id'])}</span></div>"
         if to.get("same_name"):
             names += (f"<p class='warn small'>You have {to['same_name'] + 1} chats with this name on this network. "
                       "Check that this is the right one.</p>")
@@ -386,7 +388,7 @@ class Handler(BaseHTTPRequestHandler):
                 f"{self.app.when(item['created'])}.</p>"
                 f"<div class=card><div class='muted small'>To</div><div class=to>{html.escape(to['title'])}</div>"
                 f"<div class='muted small'>{detail}</div>{names}</div>"
-                f"<div class=card>{quote}<pre class=message>{html.escape(s['text'])}</pre></div>")
+                f"<div class=card>{quote}<pre class=message>\n{html.escape(s['text'])}</pre></div>")
 
     def approval(self, approval_id: str) -> None:
         item = next((i for i in self.app.tools.approvals.pending() if i["id"] == approval_id), None)
@@ -457,8 +459,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_login(self, body: dict) -> None:
         app = self.app
-        app.passkeys.verify(body.get("assertion"), "login", "owner")
+        passkey = app.passkeys.verify(body.get("assertion"), "login", "owner")
         value = app.store.put_once("sessions", SESSION_TTL)
+        if app.store.one("SELECT 1 FROM passkeys WHERE id=?", passkey) is None:  # removed while signing in
+            app.store.take("sessions", value)
+            raise Refuse(401, "This passkey was removed.")
         app.store.audit("login")
         self.json(200, {}, [self.set_cookie(SESSION, value, SESSION_TTL)])
 

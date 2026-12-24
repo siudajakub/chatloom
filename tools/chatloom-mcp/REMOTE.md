@@ -22,6 +22,8 @@ agent ── HTTPS ──> nginx ──> remote/app.py ── Unix socket ──
 
 When you connect an agent you choose its permissions, its networks and when the
 access ends (7, 30 or 90 days). Only reading is ticked at first and no network is.
+Main/Aside and move down act on a merged person as a whole, so they need access to
+the networks of all of that person's chats.
 
 ## Sending
 
@@ -63,8 +65,9 @@ worker or nginx, so nothing is public yet.
 4. In the agent, add a remote MCP server with the URL `https://mcp.example.com/mcp`.
 
 The ChatLoom tools (`chatloom_inbox`, `list_people`, transcripts, summaries,
-reminders) also need the worker's local API, see `worker/README.md`. Without it they
-answer `chatloom_unavailable` and everything else works.
+reminders) also need the worker's local API (`localApiSocket`, see "Local API" in
+`worker/README.md`), which is released with the worker and not by this script. Without
+it they answer `chatloom_unavailable` and everything else works.
 
 ## Operate
 
@@ -102,8 +105,9 @@ Claude, ChatGPT, Grok, Cursor and Meta Muse). If a client is refused with
 - **Isolation.** The public process has its own user, no Beeper token and no access to
   home folders. The gateway accepts only that user (checked by the kernel) and only an
   allowlist of operations. If the public process were taken over, the attacker could
-  use those operations, including sending, until you stop it: approvals are enforced
-  there and not in the gateway.
+  use those operations until you stop it, including up to 60 sends, edits and reactions
+  an hour: approvals are enforced there, while the gateway only knows that hard limit,
+  which survives restarts.
 - **Standards.** MCP 2026-07-28 and the handshake revisions 2025-03-26 to 2025-11-25,
   stateless; OAuth 2.1 with PKCE S256; RFC 7591, 7009, 8414, 8707, 9207, 9728.
 

@@ -410,6 +410,17 @@ WORKER_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,48}$")
 
 def worker(op: str, body: dict):
     """One typed call to the personal worker. Its databases are never opened from here."""
+    for pause in (0.2, 0.5, 1.0):
+        try:
+            return worker_once(op, body)
+        except GatewayError as e:
+            if e.code != "chatloom_busy":  # it takes four connections at a time; "busy" means not executed
+                raise
+        time.sleep(pause)
+    return worker_once(op, body)
+
+
+def worker_once(op: str, body: dict):
     conn = WorkerConnection(WORKER_SOCKET, 15)
     try:
         conn.request("POST", f"/v1/{op}", body=json.dumps({k: v for k, v in body.items() if v is not None}),
@@ -574,10 +585,10 @@ class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, path: str, allow_uid: int):
-        self.allow_uid = allow_uid
+    def __init__(self, path: str, allow_uid: int, state: str | None = None):
+        self.allow_uid, self.state = allow_uid, state
         self.slots = threading.BoundedSemaphore(16)
-        self.outbound: list[float] = []
+        self.outbound = self.load()
         self.lock = threading.Lock()
         try:
             if stat.S_ISSOCK(os.lstat(path).st_mode):
@@ -587,14 +598,30 @@ class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         super().__init__(path, DaemonHandler)
         os.chmod(path, 0o660)
 
+    def load(self) -> list[float]:
+        try:
+            with open(self.state or "", encoding="utf-8") as f:
+                return [float(t) for t in json.load(f)]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError):  # unreadable: assume the worst for one hour
+            return [time.time()] * MAX_OUTBOUND_PER_HOUR
+
     def may_send(self) -> bool:
-        """A backstop that holds even if the public service is taken over."""
-        now = time.monotonic()
+        """A backstop that holds even if the public service is taken over, and across restarts."""
+        now = time.time()
         with self.lock:
-            self.outbound = [t for t in self.outbound if t > now - 3600]
+            self.outbound = [min(t, now) for t in self.outbound if t > now - 3600]
             if len(self.outbound) >= MAX_OUTBOUND_PER_HOUR:
                 return False
             self.outbound.append(now)
+            if self.state:
+                try:
+                    with open(self.state + ".new", "w", encoding="utf-8") as f:
+                        json.dump(self.outbound, f)
+                    os.replace(self.state + ".new", self.state)
+                except OSError:
+                    return False
             return True
 
     def verify_request(self, request, client_address):
@@ -620,7 +647,7 @@ class DaemonHandler(socketserver.StreamRequestHandler):
             except (ValueError, AttributeError, RecursionError):
                 mode = op = None
             if mode == "write" and op in ("send", "edit", "react", "unreact") and not self.server.may_send():
-                self.reply({"ok": False, "error": "rate_limit"})
+                self.reply({"ok": False, "error": "outbound_limit"})
                 return
             self.reply(answer("write" if mode == "write" else "read", raw)[0])
         finally:
@@ -631,8 +658,8 @@ class DaemonHandler(socketserver.StreamRequestHandler):
         self.wfile.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
 
 
-def serve(path: str, allow_uid: int) -> int:
-    server = Daemon(path, allow_uid)
+def serve(path: str, allow_uid: int, state: str | None = None) -> int:
+    server = Daemon(path, allow_uid, state)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     server.serve_forever(poll_interval=0.5)
     server.server_close()
@@ -652,7 +679,7 @@ def main(argv: list[str]) -> int:
         if not path.startswith("/") or not uid.isdigit():
             print("usage: gateway.py --serve /run/.../gateway.sock --allow-uid UID", file=sys.stderr)
             return 2
-        return serve(path, int(uid))
+        return serve(path, int(uid), option(argv, "--state") or None)
     mode = "read"
     if "--mode" in argv:
         idx = argv.index("--mode")

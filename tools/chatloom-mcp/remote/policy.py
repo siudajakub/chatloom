@@ -6,7 +6,7 @@ buggy tool cannot widen a grant.
 """
 from __future__ import annotations
 
-import threading
+import contextvars
 
 WRITE_OPS_BY_SCOPE = {
     "chats.manage": {"mark_read", "mark_unread", "archive", "reminder_set", "reminder_clear",
@@ -63,6 +63,11 @@ class Policy:
                     self._need(chat_id)
             elif args.get("chat_id") is not None:
                 self._need(args["chat_id"])
+                if op in ("chatloom_set_placement", "chatloom_move_down"):  # moves every chat of a merged person
+                    person = (self.raw("chatloom_conversation", {"chat_id": args["chat_id"]}) or {}).get("person") or {}
+                    if not all(self.allowed(r) for r in person.get("roomIds") or []):
+                        raise self.error("this person also has chats on a network this connection cannot access",
+                                         "forbidden")
             elif op == "chatloom_reminder_cancel":
                 known = (self.raw("chatloom_reminders") or {}).get("reminders") or []
                 if not any(r.get("id") == args.get("id") and self.allowed(r.get("roomId")) for r in known):
@@ -109,6 +114,20 @@ class Policy:
         return {**person, "roomIds": rooms, "defaultRoomId": default if default in rooms else None}
 
 
-class Current(threading.local):
-    """The policy of the request handled by this thread; without one, nothing is allowed."""
-    policy = None
+CURRENT = contextvars.ContextVar("chatloom_request", default=(None, None))
+
+
+class Current:
+    """Policy and grant of the running request; without one, nothing is allowed. A tool that works
+    in several threads hands them a copy of its context."""
+
+    policy = property(lambda self: CURRENT.get()[0])
+    grant = property(lambda self: CURRENT.get()[1])
+
+    @staticmethod
+    def set(policy, grant):
+        return CURRENT.set((policy, grant))
+
+    @staticmethod
+    def reset(token) -> None:
+        CURRENT.reset(token)

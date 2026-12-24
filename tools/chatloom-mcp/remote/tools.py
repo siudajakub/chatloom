@@ -36,6 +36,7 @@ class RemoteTools:
     def __init__(self, core, store, public_url: str, transcribe: bool, approvals_config: dict | None = None):
         self.core, self.store, self.public_url = core, store, public_url
         self.raw = core.gateway
+        core.FFMPEG_TIMEOUT, core.STT_TIMEOUT = 60, 150  # together below the proxy's read timeout
         self.current = Current()
         self.cache: dict = {}
         self.slots = threading.BoundedSemaphore(8)
@@ -55,7 +56,17 @@ class RemoteTools:
             "For voice and video use list_transcripts.", shared["get_attachment"][0]["inputSchema"]["properties"],
             ["message_id"]), self.t_attachment)
         if transcribe:
-            self.table["transcribe_voice"] = (TRANSCRIBE, *shared["transcribe_voice"])
+            spec, fn = shared["transcribe_voice"]
+            busy = threading.Lock()
+
+            def one_at_a_time(args):  # a client that gave up and retries must not pay twice
+                if not busy.acquire(blocking=False):
+                    raise core.ToolError("a transcription is running; ask again in a minute", "busy")
+                try:
+                    return fn(args)
+                finally:
+                    busy.release()
+            self.table["transcribe_voice"] = (TRANSCRIBE, spec, one_at_a_time)
         for name in MANAGE_TOOLS:
             self.table[name] = (MANAGE, *shared[name])
         self._write_tools()
@@ -95,9 +106,15 @@ class RemoteTools:
         policy = self.current.policy
         if policy is None:
             raise self.core.ToolError("no active grant", "forbidden")
-        if not self.store.grant_live(self.current.grant["id"]):  # it may have ended while this call waited
-            raise self.core.ToolError("this connection was ended", "forbidden")
         return policy(op, args, write=write, timeout=min(timeout, 50))
+
+    def _live(self, grant_id: str):
+        """The transport of one grant: access may end at any moment, so every single request checks."""
+        def call(op, args=None, write=False, timeout=60):
+            if not self.store.grant_live(grant_id):
+                raise self.core.ToolError("this connection was ended", "forbidden")
+            return self.raw(op, args, write=write, timeout=timeout)
+        return call
 
     def catalog(self, scopes) -> list[dict]:
         return [spec for scope, spec, _ in self.table.values() if scope in scopes]
@@ -130,8 +147,8 @@ class RemoteTools:
         if not waits and not self.slots.acquire(timeout=5):
             return self.failure("busy", "too many calls at once; try again in a moment")
         networks = None if grant["networks"] is None else frozenset(json.loads(grant["networks"]))
-        policy = Policy(self.raw, core.ToolError, grant["scopes"].split(), networks, self.cache)
-        self.current.policy, self.current.grant = policy, grant
+        policy = Policy(self._live(grant["id"]), core.ToolError, grant["scopes"].split(), networks, self.cache)
+        token = self.current.set(policy, grant)
         started = self.store.clock()
         code = "ok"
         try:
@@ -150,7 +167,7 @@ class RemoteTools:
             code = "internal"
             return self.failure("internal", type(e).__name__)
         finally:
-            self.current.policy = self.current.grant = None
+            self.current.reset(token)
             if not waits:
                 self.slots.release()
             self.store.audit("tool", grant["id"], tool=name, code=str(code)[:60],
@@ -207,7 +224,7 @@ class RemoteTools:
             if slim.get("type") == "single" and others else None
         title = clean(slim.get("title") or "(no title)")
         found = self.core.gateway("chats_search", {"query": title, "account_ids": [chat.get("accountID")],
-                                                   "include_muted": True, "limit": 50}) or {}
+                                                   "include_muted": True, "limit": 200}) or {}
         twins = [c for c in found.get("items") or [] if isinstance(c, dict) and c.get("id") != chat.get("id")
                  and clean(c.get("title") or "").casefold() == title.casefold()]
         return {"chat_id": chat_id, "title": title, "handle": clean(handle) if handle else None,

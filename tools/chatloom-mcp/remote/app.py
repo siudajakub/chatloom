@@ -45,8 +45,8 @@ def load_config(path: str) -> dict:
     url = urllib.parse.urlsplit(cfg["public_url"])
     dev = url.scheme == "http" and url.hostname == "localhost"
     if (url.scheme != "https" and not dev) or not url.hostname or url.path or url.query or url.fragment \
-            or cfg["public_url"] != cfg["public_url"].lower():
-        raise SystemExit("public_url must be a lower-case https origin without a path")
+            or (url.port is not None and not dev) or url.username is not None or cfg["public_url"] != cfg["public_url"].lower():
+        raise SystemExit("public_url must be a lower-case https origin without a port or path")
     host, _, port = cfg.get("listen", "127.0.0.1:8790").rpartition(":")
     if host != "127.0.0.1":
         raise SystemExit("listen must be on 127.0.0.1; a TLS reverse proxy goes in front")
@@ -57,6 +57,8 @@ def load_config(path: str) -> dict:
     scopes = cfg.setdefault("scopes", [s for s in SCOPES if s != "chats.transcribe" or cfg.get("openrouter_key_file")])
     if not set(scopes) <= set(SCOPES):
         raise SystemExit("unknown scope in config")
+    if "chats.read" not in scopes:
+        raise SystemExit("scopes must include chats.read")
     return cfg
 
 

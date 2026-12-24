@@ -31,12 +31,11 @@ install)
     useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin chatloom-mcp
   fi
   uid=$(id -u chatloom-mcp 2>/dev/null || { [ -n "$R" ] && echo 990; })
-  files=(server.py gateway.py remote/*.py remote/static/*)
   id=$(cd "$SRC" && sha256sum server.py gateway.py remote/*.py remote/static/* | sha256sum | cut -c1-12)
   release=$APP/releases/$id
   if [ ! -d "$release" ]; then
     install -d -m 755 "$release.tmp/remote/static"
-    (cd "$SRC" && for f in "${files[@]}"; do install -m 644 "$f" "$release.tmp/$f"; done)
+    (cd "$SRC" && for f in server.py gateway.py remote/*.py remote/static/*; do install -m 644 "$f" "$release.tmp/$f"; done)
     mv "$release.tmp" "$release"
   fi
   if [ -L "$APP/current" ] && [ "$(readlink "$APP/current")" != "releases/$id" ]; then

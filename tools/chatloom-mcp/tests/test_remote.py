@@ -4,9 +4,12 @@ Synthetic data only; Beeper and the worker are fakes. Run:
 ``python3 -m unittest discover -s tools/chatloom-mcp/tests -p 'test_remote.py'``
 """
 import base64
+import getpass
 import json
+import os
 import random
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -18,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from remote_support import CLAUDE, Service, SoftPasskey, remote_app
 
 import cimd
+import gateway
 from approvals import hidden_characters
 
 WA, IG, TG, RO = "!wa1:beeper.local", "!ig1:beeper.local", "!tg1:beeper.local", "!ro:beeper.local"
@@ -420,6 +424,14 @@ class ToolTests(Base):
         self.assertEqual(s.tool(t, "list_people", query="ann")["people"][0]["person_id"], "p1")
         self.assertEqual(s.tool(t, "list_transcripts", chat_id=WA)["transcripts"][0]["gist"], "Prosi o telefon")
         self.assertIn("switched off", s.tool(t, "list_reminders")["warning"])
+        ania = s.worker.answers["organization"]["items"][1]
+        self.assertEqual(s.tool(t, "chatloom_inbox", view="moved_down")["conversations"], [])  # a message came since
+        ania["movedDownUntil"] = 4000000000000
+        self.assertEqual(s.tool(t, "chatloom_inbox", view="moved_down")["conversations"][0]["name"], "Ania")
+        ania.update(archived=True, archivedAt=1000000000001)
+        self.assertEqual(s.tool(t, "chatloom_inbox", view="archived")["conversations"], [])
+        ania["archivedAt"] = 4000000000000
+        self.assertEqual(s.tool(t, "chatloom_inbox", view="archived")["conversations"][0]["name"], "Ania")
         self.assertEqual(s.tool(t, "get_chat", chat_id=WA)["chatloom"]["merged_person"]["name"], "Anna")
 
     def test_worker_missing_is_a_clear_error(self):
@@ -438,6 +450,11 @@ class ToolTests(Base):
         self.assertEqual(len(writes), 2)
         self.assertEqual(writes[0], writes[1])  # same opId, so the worker can deduplicate
         self.assertEqual(writes[0]["placement"], "aside")
+        for undo in (False, True):
+            self.assertEqual(s.tool(t, "move_down", chat_id=WA, undo=undo)["moved_down"], not undo)
+        down, up = [b["until"] for op, b in s.worker.calls if op == "move_down"]
+        self.assertLess(abs(down - time.time() * 1000), 60000)  # the worker refuses a time ahead
+        self.assertEqual(up, 0)
         self.assertTrue(s.tool(t, "archive_chat", chat_id=WA)["ok"])
         made = s.tool(t, "create_chatloom_reminder", chat_id=WA, remind_at="2030-01-01T10:00:00+01:00")
         self.assertEqual([b for op, b in s.worker.calls if op == "reminder_create"][0]["id"], made["reminder_id"])
@@ -849,6 +866,182 @@ class ReviewFindingTests(Base):
         self.assertEqual(s.rpc(t, "notifications/cancelled", raw=note).status, 202)
         for headers in ({"Mcp-Method": None}, {"Mcp-Method": "tools/call"}):
             self.assertEqual(s.rpc(t, "notifications/cancelled", raw=note, headers=headers).status, 400)
+
+
+class SecondReviewTests(Base):
+    """One test per confirmed finding of the second review."""
+
+    def test_reuse_is_judged_before_the_scope(self):
+        s = self.s.ready()
+        t = s.connect()
+        form = {"grant_type": "refresh_token", "client_id": t.client_id}
+        new = s.form("/oauth/token", refresh_token=t.refresh_token, **form).data
+        s.clock.offset += 31
+        s.form("/oauth/token", refresh_token=t.refresh_token, scope="nonsense", **form)
+        self.assertEqual(s.rpc(new["access_token"], "tools/list").status, 401)
+
+    def test_removing_a_passkey_beats_a_login_in_progress(self):
+        s = self.s
+        s.enrol()
+        assertion, put_once = s.sign("login"), s.store.put_once
+
+        def removed_first(table, ttl, **cols):
+            s.store.db.execute("DELETE FROM passkeys")
+            return put_once(table, ttl, **cols)
+        s.store.put_once = removed_first
+        self.assertEqual(s.api("/api/login", {"assertion": assertion}).status, 401)
+        self.assertEqual(s.store.all("SELECT * FROM sessions"), [])
+
+    def test_a_scope_switched_off_ends_at_once(self):
+        s = self.s.ready()
+        t = s.connect(ALL).access_token
+        self.assertTrue(s.tool(t, "archive_chat", chat_id=WA)["ok"])
+        s.server.app.oauth.scopes = ("chats.read",)
+        self.assertEqual(s.rpc(t, "tools/call", {"name": "archive_chat", "arguments": {"chat_id": WA}}).status, 403)
+        names = {x["name"] for x in s.rpc(t, "tools/list").data["result"]["tools"]}
+        self.assertFalse(names & {"archive_chat", "send_message"})
+
+    def test_a_merged_person_moves_only_with_access_to_all_chats(self):
+        s = self.s.ready()
+        one = s.connect(ALL, networks=("acc-wa",)).access_token
+        for name, args in (("set_placement", {"placement": "aside"}), ("move_down", {})):
+            self.assertIn("[forbidden]", s.tool(one, name, chat_id=WA, **args))
+        self.assertFalse({"set_placement", "move_down"} & {op for op, _ in s.worker.calls})
+        both = s.connect(ALL, networks=("acc-wa", "acc-ig")).access_token
+        self.assertTrue(s.tool(both, "set_placement", chat_id=WA, placement="aside")["ok"])
+
+    def test_access_is_checked_before_every_gateway_request(self):
+        s = self.s.ready()
+        t = s.connect(ALL, networks=("acc-wa",)).access_token
+        tools = s.server.app.tools
+        raw, seen = tools.raw, []
+
+        def ends_during_lookup(op, *a, **kw):
+            seen.append(op)
+            s.store.revoke_grant(s.store.one("SELECT id FROM grants")["id"], "owner")
+            return raw(op, *a, **kw)
+        tools.raw = ends_during_lookup
+        rid = s.worker.answers["reminders"]["reminders"][0]["id"]
+        self.assertIn("]", s.tool(t, "cancel_chatloom_reminder", reminder_id=rid))
+        self.assertEqual(seen, ["chatloom_reminders"])
+
+    def test_unread_and_order_are_judged_per_person(self):
+        s = self.s.ready()
+        t = s.connect().access_token
+        chats, org = s.beeper.state["chats"], s.worker.answers["organization"]["items"]
+        chats[IG]["lastActivity"], chats[WA]["lastActivity"] = "2026-12-20T10:00:00Z", "2026-12-19T10:00:00Z"
+        rows = s.tool(t, "chatloom_inbox", unread_only=True)["conversations"]
+        self.assertEqual([c["chat_id"] for c in rows[0]["chats"]], [IG, WA])  # the read chat is still listed
+        self.assertEqual([r["name"] for r in rows], ["Ania"])
+        org[0]["placement"], org[1]["movedDownUntil"] = "inbox", 4000000000000
+        chats[TG]["lastActivity"] = "2026-12-01T10:00:00Z"
+        rows = s.tool(t, "chatloom_inbox")["conversations"]
+        self.assertEqual(rows[-1]["name"], "Ania")  # moved down, although it is the most recent
+        self.assertGreater(len(rows), 1)
+
+    def test_a_shortened_page_has_no_cursor(self):
+        s = self.s.ready()
+        t = s.connect().access_token
+        row = {**s.worker.answers["transcripts"]["transcripts"][0], "text": "x" * 7900}
+        s.worker.answers["transcripts"] = {"transcripts": [row] * 40, "before": "7"}
+        out = s.tool(t, "list_transcripts", chat_id=WA, limit=40)
+        self.assertIn("smaller limit", out["truncated"])
+        self.assertNotIn("next_cursor", out)
+        s.worker.answers["transcripts"] = {"transcripts": [row], "before": "7"}
+        self.assertEqual(s.tool(t, "list_transcripts", chat_id=WA)["next_cursor"], "7")
+
+    def test_the_digest_keeps_the_limits_in_its_threads(self):
+        s = self.s.ready()
+        t = s.connect(networks=("acc-wa",)).access_token
+        chats = s.tool(t, "unread_digest")["unread_chats"]
+        self.assertEqual([c["chat"]["chat_id"] for c in chats], [WA])
+        self.assertTrue(chats[0]["latest"])
+
+    def test_the_outbound_cap_survives_restarts_and_counts_as_not_sent(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in range(gateway.MAX_OUTBOUND_PER_HOUR):
+                if n % 20 == 0:  # a restart
+                    daemon = gateway.Daemon(f"{d}/s", 0, f"{d}/state")
+                    daemon.server_close()
+                self.assertTrue(daemon.may_send())
+            for content in (None, "broken"):
+                if content:
+                    with open(f"{d}/state", "w") as f:
+                        f.write(content)
+                daemon = gateway.Daemon(f"{d}/s", 0, f"{d}/state")
+                daemon.server_close()
+                self.assertFalse(daemon.may_send())
+        s = self.s.ready()
+        p = s.tool(s.connect(ALL).access_token, "send_message", chat_id=WA, text="x")
+        tools = s.server.app.tools
+
+        def refused(*a, **kw):
+            raise tools.core.ToolError("limit", "outbound_limit")
+        page = s.http("GET", f"/approve/{p['approval_id']}", cookies=True)
+        body = {"approval": p["approval_id"], "digest": s.page_data(page)["digest"]}
+        assertion, tools.raw = s.sign("approve", body), refused
+        self.assertEqual(s.api("/api/approve", {**body, "assertion": assertion}).data["state"], "failed")
+
+    def test_groups_show_their_id_and_the_text_is_shown_as_it_is(self):
+        s = self.s.ready()
+        p = s.tool(s.connect(ALL).access_token, "send_message", chat_id=TG, text="\n\nHej")
+        page = s.http("GET", f"/approve/{p['approval_id']}", cookies=True).text
+        self.assertIn(TG, page)
+        self.assertIn("<pre class=message>\n\n\nHej</pre>", page)  # HTML drops the first line break
+
+    def test_a_client_that_vanished_gets_no_access(self):
+        s = self.s.ready()
+        page = s.authorize(s.register().data["client_id"])
+        s.store.db.execute("DELETE FROM clients")
+        self.assertEqual(s.consent(page).status, 400)
+        self.assertEqual(s.store.all("SELECT * FROM grants"), [])
+
+    def test_a_busy_worker_is_asked_again(self):
+        s = self.s.ready()
+        t = s.connect(ALL).access_token
+        s.worker.fail["set_placement"] = ["busy", "busy"]
+        self.assertTrue(s.tool(t, "set_placement", chat_id=WA, placement="aside")["ok"])
+        s.worker.fail["set_placement"] = ["conflict"]
+        self.assertIn("[chatloom_conflict]", s.tool(t, "set_placement", chat_id=WA, placement="main"))
+        bodies = [b for op, b in s.worker.calls if op == "set_placement"]
+        self.assertEqual((len(bodies), bodies[0]["opId"]), (4, bodies[2]["opId"]))
+
+    def test_unknown_revision_in_a_notification(self):
+        s = self.s.ready()
+        t = s.connect().access_token
+        note = {"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2031-01-01"}}}
+        self.assertEqual(s.rpc(t, "notifications/cancelled", raw=json.dumps(note),
+                               headers={"MCP-Protocol-Version": "2031-01-01"}).status, 400)
+
+
+class SetupTests(unittest.TestCase):
+    def test_config(self):
+        def load(**extra):
+            with tempfile.NamedTemporaryFile("w", suffix=".json") as f:
+                json.dump({"public_url": "https://mcp.example.com", "state_dir": "/x", "gateway_socket": "/y", **extra}, f)
+                f.flush()
+                return remote_app.load_config(f.name)
+        self.assertIn("chats.read", load()["scopes"])
+        for bad in ({"public_url": "https://mcp.example.com:8443"}, {"public_url": "https://a@mcp.example.com"},
+                    {"public_url": "http://mcp.example.com"}, {"scopes": ["chats.manage"]}, {"listen": "0.0.0.0:1"}):
+            with self.assertRaises(SystemExit):
+                load(**bad)
+
+    def test_installer_from_any_folder(self):
+        script = os.path.join(os.path.dirname(remote_app.HERE), "deploy", "install.sh")
+        with tempfile.TemporaryDirectory() as d:
+            def run(*args):
+                return subprocess.run(["bash", script, *args], cwd="/", capture_output=True, text=True,
+                                      env={"PATH": os.environ["PATH"], "CHATLOOM_ROOT": d})
+            out = run("install", getpass.getuser(), "https://mcp.example.com")
+            self.assertEqual(out.returncode, 0, out.stderr)
+            for name in ("server.py", "gateway.py", "remote/app.py", "remote/static/app.js"):
+                self.assertTrue(os.path.isfile(f"{d}/opt/chatloom-mcp/current/{name}"), name)
+            with open(f"{d}/etc/systemd/system/chatloom-mcp-gateway.service") as f:
+                self.assertNotIn("@", f.read().replace("@system-service", ""))
+            self.assertNotEqual(run("rollback").returncode, 0)  # there is no earlier release
+            self.assertEqual(run("uninstall").returncode, 0)
 
 
 class DecoderTests(unittest.TestCase):

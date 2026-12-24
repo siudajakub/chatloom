@@ -17,6 +17,8 @@ Pure standard library, Python 3.10+. Run with ``python3 -I server.py``.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
+import contextvars
 import datetime as dt
 import fcntl
 import hashlib
@@ -82,6 +84,7 @@ FFMPEG = _env("CHATLOOM_MCP_FFMPEG", "ffmpeg")
 FFPROBE = _env("CHATLOOM_MCP_FFPROBE", "ffprobe")
 MAX_TEXT_OUT = 4000
 MAX_RESULT_CHARS = 120_000
+FFMPEG_TIMEOUT, STT_TIMEOUT = 300, 240
 MAX_SEND_TEXT = 10_000
 MAX_ATTACH = 25 * 1024 * 1024
 INLINE_IMAGE = 3_500_000
@@ -449,7 +452,9 @@ def bounded(result: dict, list_key: str | None = None) -> dict:
     items = result[list_key]
     while items and len(json.dumps(result, ensure_ascii=False)) > MAX_RESULT_CHARS:
         items.pop()
-    result["truncated"] = "result size limit reached; page with a smaller limit or the cursor"
+    for cursor in ("next_cursor", "older_cursor"):  # it points past items that were dropped here
+        result.pop(cursor, None)
+    result["truncated"] = "result size limit reached; ask again with a smaller limit"
     return result
 
 
@@ -542,7 +547,7 @@ def t_get_chat(args):
     out = {"chat": slim_chat(chat, participants=True)}
     try:
         state = gateway("chatloom_conversation", {"chat_id": chat_id}) or {}
-        out["chatloom"] = {**slim_org(state), "merged_person": slim_person(state.get("person"))}
+        out["chatloom"] = {**slim_org(state, activity_ms(chat)), "merged_person": slim_person(state.get("person"))}
         out["chatloom"] = {k: v for k, v in out["chatloom"].items() if v is not None}
     except ToolError:
         pass  # the Beeper view is still useful when the worker API is off
@@ -558,16 +563,26 @@ def ms_iso(ms) -> str | None:
     return dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def slim_org(o: dict) -> dict:
-    until = o.get("movedDownUntil")
-    down = isinstance(until, (int, float)) and until > now() * 1000
+def slim_org(o: dict, last_activity: float | None = None) -> dict:
+    """ChatLoom's own state. Archived and moved-down chats come back with the next message, as in the apps."""
+    def still(until) -> bool:
+        return not isinstance(until, (int, float)) or last_activity is None or last_activity <= until
+
+    down = isinstance(o.get("movedDownUntil"), (int, float)) and o["movedDownUntil"] > 0
     placement = {"inbox": "main"}.get(o.get("placement"), o.get("placement")) or "main"
     return {k: v for k, v in {
         "placement": placement, "nickname": o.get("nickname"),
-        "archived": o.get("archived") or None, "pinned": o.get("pinned") or None,
+        "archived": (o.get("archived") and still(o.get("archivedAt"))) or None, "pinned": o.get("pinned") or None,
         "muted": o.get("muted") or None, "low_priority": o.get("lowPriority") or None,
-        "moved_down_until": local_time(ms_iso(until)) if down else None,
+        "moved_down": (down and still(o["movedDownUntil"])) or None,
     }.items() if v is not None}
+
+
+def activity_ms(c: dict) -> float | None:
+    try:
+        return parse_iso(c["lastActivity"]).timestamp() * 1000
+    except (KeyError, TypeError, ValueError, AttributeError, ToolError):
+        return None
 
 
 def slim_person(p) -> dict | None:
@@ -597,17 +612,19 @@ def t_chatloom_inbox(args):
     state = {o.get("entity"): o for o in worker_pages("chatloom_organization", "items")}
     people = worker_pages("chatloom_people", "people")
     person_of = {room: p for p in people for room in p.get("roomIds") or []}
-    data = gateway("chats_search", {"include_muted": True, "limit": 200,
-                                    "unread_only": a_bool(args, "unread_only") or None}) or {}
+    unread_only = a_bool(args, "unread_only")
+    found = {}
+    for extra in ({}, {"unread_only": True}) if unread_only else ({},):
+        for c in (gateway("chats_search", {"include_muted": True, "limit": 200, **extra}) or {}).get("items") or []:
+            if isinstance(c, dict) and c.get("id"):
+                found[c["id"]] = c
     rows: dict[str, dict] = {}
-    for c in data.get("items") or []:
-        if not isinstance(c, dict) or not c.get("id"):
-            continue
+    for c in sorted(found.values(), key=lambda c: activity_ms(c) or 0, reverse=True):
         person = person_of.get(c["id"])
         entity = f"person:{person['id']}" if person else c["id"]
         row = rows.get(entity)
-        if row is None:
-            org = slim_org(state.get(entity) or {})
+        if row is None:  # the newest chat comes first, so this is the person's latest activity
+            org = slim_org(state.get(entity) or {}, activity_ms(c))
             row = rows[entity] = {"name": org.pop("nickname", None) or (person or {}).get("name") or c.get("title"),
                                   "unread": 0, "last_activity_local": local_time(c.get("lastActivity")),
                                   **org, "chats": []}
@@ -615,17 +632,19 @@ def t_chatloom_inbox(args):
         row["chats"].append({"chat_id": c["id"], "network": c.get("network"), "title": c.get("title")})
 
     def shown(row):
+        if unread_only and not row["unread"]:  # counted over all chats of a merged person
+            return False
         if view == "archived":
             return row.get("archived")
         if row.get("archived"):
             return False
         if view == "moved_down":
-            return row.get("moved_down_until")
+            return row.get("moved_down")
         if view == "pinned":
             return row.get("pinned")
         return row["placement"] == view
 
-    picked = [r for r in rows.values() if shown(r)]
+    picked = sorted((r for r in rows.values() if shown(r)), key=lambda r: bool(r.get("moved_down")))
     out = {"view": view, "conversations": picked[:limit],
            "note": "Built from the 200 most recently active chats. Merged people are one entry."}
     if len(picked) > limit:
@@ -647,11 +666,11 @@ def t_list_transcripts(args):
     for t in data.get("transcripts") or []:
         text, cut = clip(t.get("text"), 8000)
         rows.append({k: v for k, v in {
-            "sent_at_local": local_time(ms_iso(t.get("sentAt"))), "state": t.get("state"), "gist": clip(t.get("gist"))[0],
+            "event_id": t.get("eventId"), "sent_at_local": local_time(ms_iso(t.get("sentAt"))), "state": t.get("state"), "gist": clip(t.get("gist"))[0],
             "text": text, "text_truncated": (cut or t.get("truncated")) or None, "language": t.get("language"),
             "duration_s": round(t["durationMs"] / 1000, 1) if isinstance(t.get("durationMs"), (int, float)) else None,
         }.items() if v not in (None, "")})
-    out = {"chat_id": chat_id, "transcripts": rows}
+    out = {"chat_id": chat_id, "order": "newest_first", "transcripts": rows}
     if data.get("before"):
         out["next_cursor"] = data["before"]
     return bounded(out, "transcripts")
@@ -704,12 +723,9 @@ def t_set_placement(args):
 
 def t_move_down(args):
     chat_id, _ = resolve_chat(args, write=True)
-    until = a_str(args, "until", limit=40)
-    when = parse_iso(until) if until else None
-    if when and when.timestamp() < now() + 60:
-        raise ToolError("until must be in the future; omit it to move the chat back up", "bad_args")
-    worker_write("chatloom_move_down", {"chat_id": chat_id, "until": int(when.timestamp() * 1000) if when else 0})
-    return {"ok": True, "chat_id": chat_id, "moved_down": bool(when)}
+    down = not a_bool(args, "undo")
+    worker_write("chatloom_move_down", {"chat_id": chat_id, "until": int(now() * 1000) if down else 0})
+    return {"ok": True, "chat_id": chat_id, "moved_down": down}
 
 
 def t_create_chatloom_reminder(args):
@@ -892,17 +908,21 @@ def t_unread_digest(args):
         params["account_ids"] = accounts_by_network(network)
     data = gateway("chats_search", params) or {}
     chats = [c for c in data.get("items") or [] if isinstance(c, dict) and (c.get("unreadCount") or 0) > 0]
-    digest = []
-    for c in chats[:chats_limit]:
+
+    def latest(c):
         want = max(1, min(per_chat, int(c.get("unreadCount") or 1)))
         try:
             msgs, _ = fetch_messages(c["id"], want, max_pages=3)
         except ToolError as e:
-            digest.append({"chat": slim_chat(c), "error": str(e)})
-            continue
+            return {"chat": slim_chat(c), "error": str(e)}
         msgs = [m for m in msgs if not m.get("isDeleted")][:want]
         shaped = [slim_message(m, c["id"]) for m in reversed(msgs)]
-        digest.append({"chat": slim_chat(c), "latest": shaped})
+        return {"chat": slim_chat(c), "latest": shaped}
+
+    # one chat after another takes over 20 s; each thread keeps the caller's access limits
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        jobs = [pool.submit(contextvars.copy_context().run, latest, c) for c in chats[:chats_limit]]
+        digest = [j.result() for j in jobs]
     return bounded({"note": "Nothing was marked as read.", "unread_chats": digest}, "unread_chats")
 
 
@@ -992,7 +1012,7 @@ def to_mp3(src: str, dst: str) -> None:
     try:
         proc = subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", *SAFE_INPUT, "-i", src, "-vn", "-ac", "1",
                                "-ar", "16000", "-b:a", "48k", "-t", str(STT_MAX_MINUTES * 60), dst],
-                              capture_output=True, timeout=300)
+                              capture_output=True, timeout=FFMPEG_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ToolError(f"ffmpeg failed: {type(e).__name__}", "media_error")
     if proc.returncode != 0 or not os.path.exists(dst):
@@ -1027,7 +1047,7 @@ def call_stt(mp3: bytes, language: str | None) -> str:
         "Content-Type": "application/json",
     })
     try:
-        with urllib.request.urlopen(req, timeout=240) as resp:
+        with urllib.request.urlopen(req, timeout=STT_TIMEOUT) as resp:
             payload = json.loads(resp.read(5 * 1024 * 1024) or b"{}")
     except urllib.error.HTTPError as e:
         if e.code in (408, 429) or e.code >= 500:
@@ -1237,7 +1257,7 @@ def ledger(op: str, chat_id: str, outcome: str, **extra) -> None:
 # Upstream answers that prove nothing was sent. 408/409/425/429 and 5xx can follow acceptance.
 DEFINITE_FAILURES = re.compile(
     r"^(bad_args|op_not_allowed|http_(400|401|403|404|405|413|415|422)|token_not_found|token_invalid|gateway_down|busy"
-    r"|server_json_unreadable)$")
+    r"|server_json_unreadable|outbound_limit)$")
 
 
 def check_draft(drafts: dict, draft_id: str, chat_id: str, text: str) -> dict:
@@ -1628,9 +1648,9 @@ WRITE_TOOLS = [
           "Move a conversation to Aside or back to Main in ChatLoom, on all of J's devices. A merged person moves "
           "as a whole.", {**CHAT_REF, "placement": {"type": "string", "enum": ["main", "aside"]}}, ["placement"],
           {**WRITE, "openWorldHint": False, "idempotentHint": True}), t_set_placement),
-    (tool("move_down", "Move down", "Keep a conversation at the bottom of the ChatLoom inbox until a time; without "
-          "'until' it goes back up.",
-          {**CHAT_REF, "until": {"type": "string", "description": "ISO date-time; local time if no offset."}},
+    (tool("move_down", "Move down",
+          "Put a conversation at the bottom of the ChatLoom inbox until its next message, or back with undo.",
+          {**CHAT_REF, "undo": {"type": "boolean", "default": False}},
           annotations={**WRITE, "openWorldHint": False, "idempotentHint": True}), t_move_down),
     (tool("create_chatloom_reminder", "Create ChatLoom reminder",
           "Remind J in ChatLoom about a conversation. Prefer this over set_reminder (Beeper's own reminder).",

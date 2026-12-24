@@ -20,6 +20,7 @@ from types import SimpleNamespace
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path[:0] = [os.path.join(ROOT, "remote"), HERE]
+sys.path.append(ROOT)  # gateway.py
 
 import app as remote_app  # noqa: E402
 import mock_beeper  # noqa: E402
@@ -76,7 +77,7 @@ class FakeWorker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.calls, self.fail, self.answers = [], {}, {
             "organization": {"items": [{"entity": "!tg1:beeper.local", "placement": "aside"},
                                        {"entity": "person:p1", "placement": "inbox", "nickname": "Ania",
-                                        "movedDownUntil": 4000000000000}], "after": None},
+                                        "movedDownUntil": 1000000000001}], "after": None},
             "people": {"people": [{"id": "p1", "name": "Anna", "defaultRoomId": "!wa1:beeper.local",
                                    "roomIds": ["!wa1:beeper.local", "!ig1:beeper.local"]}], "after": None},
             "conversation": {"entity": "person:p1", "placement": "inbox", "person": {

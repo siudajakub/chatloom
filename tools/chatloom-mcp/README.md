@@ -44,7 +44,7 @@ without it these tools answer `chatloom_unavailable`):
 | `list_people` | merged people and their chats on each network |
 | `list_transcripts`, `list_summaries` | transcripts with gists and summaries ChatLoom already made; free |
 | `list_reminders` | ChatLoom reminders and scheduled messages |
-| `set_placement`, `move_down` | move a conversation to Aside or Main, or to the bottom until a time (write) |
+| `set_placement`, `move_down` | move a conversation to Aside or Main, or to the bottom until its next message (write) |
 | `create_chatloom_reminder`, `cancel_chatloom_reminder` | reminders shown by the ChatLoom apps (write) |
 
 Write (separate SSH key and gateway mode):
