@@ -19,6 +19,9 @@ jobs:
         runner: [macos-15]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: app
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: '2'
     steps:
@@ -111,6 +114,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ChatLoom-macos-${{ runner.arch }}-${{ github.sha }}
-          path: artifacts/macos/*
+          path: app/artifacts/macos/*
           if-no-files-found: error
           retention-days: 7

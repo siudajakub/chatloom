@@ -180,7 +180,7 @@ ChatLoom, what the app lock means for them, and the quick replies.
 flutter test test/personal/wear test/personal/outbox_action_test.dart \
   test/personal/send_permission_test.dart test/utils/app_deep_link_test.dart \
   test/notion/watch_settings_test.dart
-cd wear && ./gradlew :app:testDebugUnitTest
+(cd wear && ./gradlew :app:testDebugUnitTest)
 ```
 
 They run offline on fictional data. The real Data Layer, Play services and a

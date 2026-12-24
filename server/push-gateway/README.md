@@ -27,16 +27,16 @@ Problemy pojedynczego urządzenia nie blokują kolejki homeservera (aktualizacja
 
 ## Konfiguracja Firebase
 
-Użyj własnego projektu Firebase z aplikacją Android `pl.personal.chat` i włączonym FCM API. Do wysyłki wystarcza dedykowane konto serwisowe z jedynym uprawnieniem `cloudmessaging.messages.create`. Konfigurację Androida (`google-services.json`) i klucz serwerowy trzymaj w prywatnym katalogu (np. `~/.config/personal-chat/firebase/`, uprawnienia 700/600); ignorowany `android/app/google-services.json` może być dowiązaniem do tego pliku. Klient używa przypiętego `fcm_shared_isolate` 3.0.0 i natywnego `FcmPushService`; FCM jest włączany tylko na Androidzie.
+Użyj własnego projektu Firebase z aplikacją Android `pl.personal.chat` i włączonym FCM API. Do wysyłki wystarcza dedykowane konto serwisowe z jedynym uprawnieniem `cloudmessaging.messages.create`. Konfigurację Androida (`google-services.json`) i klucz serwerowy trzymaj w prywatnym katalogu (np. `~/.config/personal-chat/firebase/`, uprawnienia 700/600); ignorowany `app/android/app/google-services.json` może być dowiązaniem do tego pliku. Klient używa przypiętego `fcm_shared_isolate` 3.0.0 i natywnego `FcmPushService`; FCM jest włączany tylko na Androidzie.
 
 Typowe wdrożenie: Nginx publikuje przez HTTPS wyłącznie `/_matrix/push/v1/notify` i `/_personal/push/v1/register`, systemd uruchamia gateway jako osobny użytkownik na loopback 8088, a `prepare_credentials.py` kopiuje chronione credentials systemd do prywatnej kopii runtime. Origin tej bramy podaj klientowi przy buildzie przez `--dart-define=CHATLOOM_PUSH_GATEWAY=https://push.example.org`.
 
 ### Build bez Firebase = brak push
 
-APK zbudowane bez `android/app/google-services.json` nie zawierają zasobów Firebase (`google_app_id`, `gcm_defaultSenderId`), więc nie otrzymają tokena FCM.
+APK zbudowane bez `app/android/app/google-services.json` nie zawierają zasobów Firebase (`google_app_id`, `gcm_defaultSenderId`), więc nie otrzymają tokena FCM.
 
-- Gradle (`android/app/build.gradle.kts`) ostrzega przy każdym buildzie bez pliku i **przerywa build release** (`preReleaseBuild`), chyba że świadomie podano `-Pchatloom.allowNoFirebase=true`.
-- `scripts/build-personal-release.py` odrzuca APK bez `string/google_app_id` w `aapt2 dump resources`.
+- Gradle (`app/android/app/build.gradle.kts`) ostrzega przy każdym buildzie bez pliku i **przerywa build release** (`preReleaseBuild`), chyba że świadomie podano `-Pchatloom.allowNoFirebase=true`.
+- `app/scripts/build-personal-release.py` odrzuca APK bez `string/google_app_id` w `aapt2 dump resources`.
 - Ręczna kontrola APK: `aapt2 dump resources APK | grep -E 'string/(google_app_id|gcm_defaultSenderId)'` musi zwrócić obie linie.
 - Na telefonie: Settings → Notifications → Notification diagnostics pokazuje krok 1 „App build” jako Problem; po instalacji poprawnego APK „Re-register this device” rejestruje token, bramę i pusher jednym dotknięciem.
 
@@ -46,7 +46,7 @@ APK zbudowane bez `android/app/google-services.json` nie zawierają zasobów Fir
 |---|---|---|
 | 1. Własny projekt | W Firebase Console wybierz własny projekt i dodaj Android app o package **`pl.personal.chat`**. Nie używaj projektu upstream ani konfiguracji oficjalnego Beepera. | `google-services.json` zawiera ten package i wybrany `project_id`. |
 | 2. Konfiguracja Android | Zachowaj plik poza repo, np. `~/.config/personal-chat/firebase/google-services.json`, z mode `600`. Uruchom `setup.py check-android --file ABSOLUTE_PATH --project-id OWN_PROJECT_ID`. | Helper wypisuje tylko potwierdzenie zgodności, bez kluczy. |
-| 3. Build z FCM | W katalogu klienta podłącz własny, ignorowany `android/app/google-services.json`; włącz przypięty `fcm_shared_isolate` 3.0.0 i natywny `FcmPushService`, następnie zbuduj własny release APK. FCM jest już podłączony w kodzie; upstreamowy skrypt `add-firebase-messaging.sh` usunięto (wave 6). | Test manifestu APK, własny podpis i runtime `firebaseEnabled`; faktyczny token telefonu, bez drukowania w logach. |
+| 3. Build z FCM | W katalogu klienta podłącz własny, ignorowany `app/android/app/google-services.json`; włącz przypięty `fcm_shared_isolate` 3.0.0 i natywny `FcmPushService`, następnie zbuduj własny release APK. FCM jest już podłączony w kodzie; upstreamowy skrypt `add-firebase-messaging.sh` usunięto (wave 6). | Test manifestu APK, własny podpis i runtime `firebaseEnabled`; faktyczny token telefonu, bez drukowania w logach. |
 | 4. Klucz serwerowy | W tym samym projekcie włącz Firebase Cloud Messaging API. Utwórz dedykowane service account tylko dla tego projektu, z uprawnieniem `cloudmessaging.messages.create` (custom role) albo projektową rolą `roles/firebasecloudmessaging.admin`. Zapisz JSON jako `/etc/personal-push/fcm-service-account.json`, root `600`. | Plik ma `type=service_account`, ten sam `project_id` i Google OAuth token URI; gateway blokuje inny projekt/endpoint. |
 | 5. Lokalna usługa | Utwórz osobnego system user `personalpush`, katalog `/opt/personal-push-gateway`, Python 3.10+ oraz lokalny venv. `pip install -r requirements.txt` instaluje przypięte `google-auth`. Kopię `config.example.json` zapisz poza repo jako `/etc/personal-push/config.json`, root `600`; zmień tylko własny project ID i świadomie wybrane limity. | `--check` sprawdza pliki bez wywołania Google. Systemd `LoadCredential` udostępnia chronione wejścia; preparer zapisuje prywatne kopie `600` w RuntimeDirectory, także gdy systemd wystawia wejścia `0440`. |
 | 6. Telefon | Uzyskaj token FCM i dokładny własny pusher app ID z własnej aplikacji przez prywatny ekran konfiguracji, bez wklejania ich do czatu ani logów. Użyj `setup.py register --config PRIVATE_CONFIG --app-id OWN_PUSHER_APP_ID --nonce-file NEW_PRIVATE_PATH`; token i opcjonalny nonce wpiszesz w ukrytych promptach. | Rejestracja pojawia się tylko w prywatnym config; helper nie wywołuje żadnego API. |

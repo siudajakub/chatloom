@@ -138,8 +138,8 @@ ChatLoom is built from source for now; there are no store releases.
 | You want to | Read |
 |---|---|
 | Set up the toolchain, build and run the tests | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
-| Build and sign the Android app | [android/README.personal.md](android/README.personal.md) |
-| Build the macOS app (Apple silicon) | [macos/README.personal.md](macos/README.personal.md) · [docs/macos-client.md](docs/macos-client.md) |
+| Build and sign the Android app | [android/README.personal.md](app/android/README.personal.md) |
+| Build the macOS app (Apple silicon) | [macos/README.personal.md](app/macos/README.personal.md) · [docs/macos-client.md](docs/macos-client.md) |
 | Run the bridges on your own server | [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md) |
 | Run the companion worker (sync, transcription, reminders, send later) | [server/worker/README.md](server/worker/README.md) |
 | Get Android notifications through your own push gateway | [server/push-gateway/README.md](server/push-gateway/README.md) |
@@ -151,8 +151,8 @@ Security and privacy: [SECURITY.md](.github/SECURITY.md) · [PRIVACY.md](docs/PR
 
 ## Credits and license
 
-ChatLoom is licensed under the [AGPL-3.0-or-later](LICENSE). It includes code
-from [FluffyChat](https://github.com/krille-chan/fluffychat); see
+ChatLoom is licensed under the [AGPL-3.0-or-later](LICENSE). It is a
+modified version of an earlier AGPL client; origin, authors and changes are in
 [NOTICE.md](NOTICE.md). It uses the
 [Matrix Dart SDK](https://github.com/famedly/matrix-dart-sdk) and talks to
 your networks through [Beeper](https://www.beeper.com/)'s bridges. ChatLoom is

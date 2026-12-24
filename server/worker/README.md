@@ -6,7 +6,7 @@ This is a separate, silent Matrix device. Android/macOS keep their own Matrix tr
 
 Use Dart 3.13.3 and Rust 1.99.0 (isolated toolchains work), a C compiler, and ffmpeg (optional ffprobe). From `server/worker/`, run `bash scripts/build-native.sh`, `dart test`, then `bash scripts/native-spike.sh`. The build uses `dart build cli`, since `dart compile exe` does not bundle SQLCipher native assets.
 
-Matrix SDK is the adjacent `packages/matrix` vendor, upstream commit `355bf1d2d471ef2ab578d83a14a684cea7c07a1c` with the parent application's central diagnostic sanitizer. Vodozemac Dart 0.8.0 uses Rust bindings tag 0.8.0, peeled commit `1902d5ded6a3d8c2fc120168f0e08d60d71f58b5`, locked Cargo dependencies. The bundle contains SQLCipher and the Vodozemac native library. No account is needed for the native spike.
+Matrix SDK is the adjacent `app/packages/matrix` vendor, upstream commit `355bf1d2d471ef2ab578d83a14a684cea7c07a1c` with the parent application's central diagnostic sanitizer. Vodozemac Dart 0.8.0 uses Rust bindings tag 0.8.0, peeled commit `1902d5ded6a3d8c2fc120168f0e08d60d71f58b5`, locked Cargo dependencies. The bundle contains SQLCipher and the Vodozemac native library. No account is needed for the native spike.
 
 ## Media runtime without system packages
 
@@ -340,7 +340,7 @@ manifest expires after 15 minutes; a manifest still waiting for input also
 fails after 15 minutes. These operations do not erase encrypted Matrix journal
 history or recall data already downloaded by another authorised device.
 
-Synthetic coverage is in `packages/personal_core/test/conversation_summary_test.dart`
+Synthetic coverage is in `app/packages/personal_core/test/conversation_summary_test.dart`
 and `server/worker/test/conversation_summary_test.dart`. Provider calls use mock HTTP
 responses only. Model availability, ZDR routing, real-account history decryption
 and paid output quality still need a separately authorised live check; a local

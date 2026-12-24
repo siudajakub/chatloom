@@ -574,7 +574,7 @@ Set<String> reminderBotSenders(Room room) => {
 };
 
 /// Owner identity incl. own bridge ghosts, from already-loaded room state
-/// (same snapshot rules as the app's `lib/personal/own_sender.dart`): only
+/// (same snapshot rules as the app's `app/lib/personal/own_sender.dart`): only
 /// joined rooms, each declaration with its sender and the declared bot's
 /// membership, so personal_core ignores declarations not sent by a joined
 /// bridge bot.

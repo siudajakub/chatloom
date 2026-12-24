@@ -7,19 +7,20 @@ version = 1
 
 [[annotations]]
 path = [
-    "pubspec.lock",
-    "*.json",
-    "lib/l10n/**",
-    "assets/vodozemac/**",
+    "app/pubspec.lock",
+    "app/*.json",
+    "app/lib/l10n/**",
+    "app/assets/vodozemac/**",
     ".github/**",
     ".gitignore",
-    ".metadata",
-    "android/**",
-    "macos/**",
-    "integration_test/.gitignore",
-    "integration_test/data/**",
-    "integration_test/synapse/**",
-    "web/**"
+    "app/.gitignore",
+    "app/.metadata",
+    "app/android/**",
+    "app/macos/**",
+    "app/integration_test/.gitignore",
+    "app/integration_test/data/**",
+    "app/integration_test/synapse/**",
+    "app/web/**"
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2019-Present Christian Kußowski"
@@ -27,37 +28,37 @@ SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 [[annotations]]
 path = [
-    "assets/sounds/**"
+    "app/assets/sounds/**"
 ]
 SPDX-FileCopyrightText = "Pixabay"
 SPDX-License-Identifier = "CC-BY-4.0"
 
 [[annotations]]
 path = [
-    "assets/sas-emoji.json"
+    "app/assets/sas-emoji.json"
 ]
 SPDX-FileCopyrightText = "Matrix Foundation"
 SPDX-License-Identifier = "Apache-2.0"
 
-# App Logo (ChatLoom, rendered from docs/brand/ by scripts/brand/generate-icons.py)
+# App Logo (ChatLoom, rendered from docs/brand/ by app/scripts/brand/generate-icons.py)
 [[annotations]]
 path = [
-    "assets/logo/**",
-    "android/app/src/main/res/mipmap**/**",
-    "android/app/src/main/res/drawable**/*.png",
-    "macos/Runner/Assets.xcassets/AppIcon.appiconset/**",
-    "web/favicon.png",
-    "web/icons/**"
+    "app/assets/logo/**",
+    "app/android/app/src/main/res/mipmap**/**",
+    "app/android/app/src/main/res/drawable**/*.png",
+    "app/macos/Runner/Assets.xcassets/AppIcon.appiconset/**",
+    "app/web/favicon.png",
+    "app/web/icons/**"
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026-Present ChatLoom authors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
-# Bundled Roboto font (Apache-2.0, licence text in assets/notion/fonts/Roboto_LICENSE.txt)
+# Bundled Roboto font (Apache-2.0, licence text in app/assets/notion/fonts/Roboto_LICENSE.txt)
 [[annotations]]
 path = [
-    "assets/notion/fonts/Roboto-*.ttf",
-    "assets/notion/fonts/Roboto_LICENSE.txt"
+    "app/assets/notion/fonts/Roboto-*.ttf",
+    "app/assets/notion/fonts/Roboto_LICENSE.txt"
 ]
 SPDX-FileCopyrightText = "2011 Google Inc."
 SPDX-License-Identifier = "Apache-2.0"
@@ -66,12 +67,12 @@ SPDX-License-Identifier = "Apache-2.0"
 # with their own SPDX header keep it (closest precedence).
 [[annotations]]
 path = [
-    "assets/notion/pinned/**",
+    "app/assets/notion/pinned/**",
     "docs/**",
     "server/worker/**",
     "server/push-gateway/**",
-    "packages/personal_core/**",
-    "test/**/goldens/**",
+    "app/packages/personal_core/**",
+    "app/test/**/goldens/**",
     "NOTICE.md"
 ]
 precedence = "closest"

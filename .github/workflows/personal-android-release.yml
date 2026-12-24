@@ -2,7 +2,7 @@ name: Personal Android release (unsigned)
 # Builds the arm64 release APK on a hosted runner so the small devbox does not
 # have to. The release key never leaves the owner's machines: the runner signs with a
 # throwaway key, encrypts the APK to the devbox's public key and uploads it for
-# one day; scripts/android/sign-ci-apk.py downloads it, re-signs it with the
+# one day; app/scripts/android/sign-ci-apk.py downloads it, re-signs it with the
 # real key and checks the certificate.
 on:
   workflow_dispatch:
@@ -18,6 +18,9 @@ jobs:
   apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
     env:
       PERSONAL_ANDROID_NDK: '28.2.13676358'
       GRADLE_OPTS: '-Dorg.gradle.daemon=false'
@@ -52,7 +55,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             ~/.pub-cache
-          key: android-release-${{ hashFiles('pubspec.lock', 'android/**/*.gradle.kts', 'android/gradle.properties') }}
+          key: android-release-${{ hashFiles('app/pubspec.lock', 'app/android/**/*.gradle.kts', 'app/android/gradle.properties') }}
           restore-keys: android-release-
       - name: Resolve pinned dependencies
         run: flutter pub get --enforce-lockfile

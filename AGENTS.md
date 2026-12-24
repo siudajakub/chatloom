@@ -2,12 +2,16 @@
 
 Najpierw przeczytaj `docs/DEVELOPMENT.md` (izolowany toolchain, jedna operacja Flutter naraz). Bez commitów, wdrożeń i prawdziwych wiadomości bez zlecenia.
 
+## Układ
+
+Aplikacja Flutter jest w `app/`, usługi w `server/`, dokumentacja w `docs/`. Komendy aplikacji uruchamiaj z `app/`; ścieżki `lib/`, `test/`, `scripts/`, `android/`, `macos/`, `packages/` w tym pliku i w `docs/` liczą się od `app/`.
+
 ## Platformy i gałąź
 
 Android i macOS rozwijamy razem na `main`. Wspólna aplikacja pozostaje w `lib/`
 i `packages/`; projekty natywne w `android/` oraz `macos/`. Skrypty wydania są
 w `scripts/android/` i `scripts/macos/`, natywne testy macOS w `integration_test/macos/`.
-Mapa i komendy: `docs/README.personal.md`, `android/README.personal.md`, `macos/README.personal.md`.
+Mapa i komendy: `docs/README.personal.md`, `app/android/README.personal.md`, `app/macos/README.personal.md`.
 Nie twórz osobnych trwałych gałęzi ani kopii wspólnego klienta dla platform.
 
 ## UI
@@ -35,6 +39,7 @@ Pełne API i przykłady: sekcja "Motion" w [`docs/DESIGN.md`](docs/DESIGN.md).
 ## Przed oddaniem zmiany UI
 
 ```sh
+cd app
 rtk python3 scripts/check-design-tokens.py
 rtk python3 scripts/flutter-queue.py analyze lib
 rtk python3 scripts/verify-notion-ui.py --capture-dir /tmp/notion-captures

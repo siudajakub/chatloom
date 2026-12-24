@@ -10,7 +10,7 @@ Kod natywny i narzędzia budowania mają osobne katalogi:
 
 | Zakres | Android | macOS |
 |---|---|---|
-| Projekt natywny i konfiguracja | [`android/`](../android/README.personal.md) | [`macos/`](../macos/README.personal.md) |
+| Projekt natywny i konfiguracja | [`android/`](../app/android/README.personal.md) | [`macos/`](../app/macos/README.personal.md) |
 | Budowanie i kontrola artefaktów | `scripts/android/build.py` | `scripts/macos/build.py` |
 | Natywne narzędzia pomocnicze | `scripts/android/` | `scripts/macos/` |
 | Testy natywne macOS | — | `integration_test/macos/` |
@@ -35,7 +35,7 @@ Klient Matrix dla Androida i macOS. Licencje kodu zewnętrznego są w `NOTICE.md
 
 ## Uruchomienie
 
-Flutter 3.47.4 / Dart3.13.3. `flutter pub get`, następnie build według instrukcji [Androida](../android/README.personal.md) lub [macOS](../macos/README.personal.md). Własne application/bundle ID: `pl.personal.chat`. SDK vendored w `packages/matrix`, pin i poprawki w `UPSTREAM-PIN.md`; nie aktualizować do `main` bez ponowienia bramek E2EE/storage/read/send.
+Flutter 3.47.4 / Dart3.13.3. `flutter pub get`, następnie build według instrukcji [Androida](../app/android/README.personal.md) lub [macOS](../app/macos/README.personal.md). Własne application/bundle ID: `pl.personal.chat`. SDK vendored w `packages/matrix`, pin i poprawki w `UPSTREAM-PIN.md`; nie aktualizować do `main` bez ponowienia bramek E2EE/storage/read/send.
 
 Android release ma własny podpis, bez upstream dummykeystore. Klucz i hasło są poza Git (zob. [środowisko deweloperskie](DEVELOPMENT.md)); lokalny `android/key.properties` jest ignorowany. Zrób niezależny prywatny backup klucza przed regularnym użyciem; utrata klucza uniemożliwi upgrade tej instalacji. APKdebug i release są podpisane różnymi kluczami. Nie usuwać instalacji z danymi w celu obejścia signaturemismatch.
 
@@ -81,7 +81,7 @@ macOS po Quit nie ma aktywnego Matrixsync; APNsbackground po Quit nie jest zaimp
 
 Notion: `rtk python3 scripts/verify-notion-ui.py --flutter /pełna/ścieżka/flutter`; kółeczka: `rtk python3 scripts/verify-round-widgets.py --flutter /pełna/ścieżka/flutter` i `rtk python3 scripts/verify-round-player.py --flutter /pełna/ścieżka/flutter`. Harnessy kopiują i sprawdzają hashe produkcyjnych źródeł, używając fikcyjnych danych. Są dowodem testów komponentów, nie odbioru telefonu ani konta.
 
-Regresje kwalifikacji powiadomień oraz kontekstu harmonogramu korzystają z konfiguracji pakietów pure Dart workera: `rtk /pełna/ścieżka/dart --packages=server/worker/.dart_tool/package_config.json test/personal/integration/notification_eligibility_test.dart` oraz analogicznie `scheduled_composer_test.dart`. Najpierw rozwiąż zależności workera z jego lockfile. Testy nie pobierają historii ani nie wysyłają wiadomości.
+Regresje kwalifikacji powiadomień oraz kontekstu harmonogramu korzystają z konfiguracji pakietów pure Dart workera: `rtk /pełna/ścieżka/dart --packages=../server/worker/.dart_tool/package_config.json test/personal/integration/notification_eligibility_test.dart` oraz analogicznie `scheduled_composer_test.dart`. Najpierw rozwiąż zależności workera z jego lockfile. Testy nie pobierają historii ani nie wysyłają wiadomości.
 
 Każda sieć/platforma osobno; czytelna historia nie dowodzi push/send/media/receipts.
 

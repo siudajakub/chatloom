@@ -4,6 +4,13 @@ This is the generic setup for building and testing ChatLoom. Paths and hosts
 are placeholders; keep your own machine names, signing material and service
 credentials outside the repository.
 
+## Layout
+
+The Flutter app is in `app/`, the self-hosted services are in `server/`. Unless
+a path starts with `app/`, `docs/` or `server/`, the documentation gives it
+relative to `app/` (`lib/`, `test/`, `scripts/`, `android/` and so on); run the
+app's commands from there.
+
 ## Toolchain
 
 - Flutter 3.47.4 / Dart 3.13 (pinned; `pubspec.lock` is enforced). Install it
@@ -16,6 +23,7 @@ credentials outside the repository.
 ```sh
 export PERSONAL_CHAT_ROOT=/path/to/project          # contains spikes/toolchains/
 export PERSONAL_CHAT_RUNTIME=/path/to/runtime-cache  # SDKs, caches, build temp
+cd app
 source scripts/devbox-env.sh
 flutter pub get --enforce-lockfile
 flutter analyze lib

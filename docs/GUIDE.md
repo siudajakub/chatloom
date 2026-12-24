@@ -161,6 +161,7 @@ ChatLoom pins Flutter 3.47.4. For Android you supply your own Firebase config
 and signing key. The push gateway address is set at build time:
 
 ```sh
+cd app
 flutter pub get --enforce-lockfile
 flutter build apk --release --target-platform android-arm64 \
   --dart-define=CHATLOOM_PUSH_GATEWAY=https://push.example.org

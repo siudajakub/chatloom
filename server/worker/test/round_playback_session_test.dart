@@ -4,9 +4,9 @@ import 'package:test/test.dart';
 
 // Import actual Dart-only app sources without the Flutter plugin build graph.
 // ignore: avoid_relative_lib_imports
-import '../../../lib/personal/round_video/round_playback_coordinator.dart';
+import '../../../app/lib/personal/round_video/round_playback_coordinator.dart';
 // ignore: avoid_relative_lib_imports
-import '../../../lib/personal/round_video/round_playback_queue.dart';
+import '../../../app/lib/personal/round_video/round_playback_queue.dart';
 
 class _UnusedDatabase implements DatabaseApi {
   @override

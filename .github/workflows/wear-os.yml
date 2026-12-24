@@ -1,12 +1,12 @@
 name: Wear OS checks
-# Watch app (wear/), the phone's half of the bridge and the client code both
+# Watch app (app/wear/), the phone's half of the bridge and the client code both
 # share. No secrets: the emulator has no phone, no account and an invented inbox.
 on:
   workflow_dispatch:
   push:
     branches: [wear-os]
   pull_request:
-    paths: ['wear/**', 'android/**', 'lib/personal/wear/**', '.github/workflows/wear-os.yml']
+    paths: ['app/wear/**', 'app/android/**', 'app/lib/personal/wear/**', '.github/workflows/wear-os.yml']
 
 concurrency:
   # Pushes run side by side; a pull request keeps only its newest state.
@@ -20,7 +20,7 @@ jobs:
   watch-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    defaults: { run: { working-directory: wear } }
+    defaults: { run: { working-directory: app/wear } }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -30,7 +30,7 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: robolectric-${{ hashFiles('wear/app/build.gradle.kts') }}
+          key: robolectric-${{ hashFiles('app/wear/app/build.gradle.kts') }}
           restore-keys: robolectric-
       - run: ../scripts/wear/gradle-retry.sh :app:testDebugUnitTest --continue -Proborazzi.test.record=true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -38,16 +38,16 @@ jobs:
         with:
           name: watch-tests
           path: |
-            wear/app/src/test/screenshots/
-            wear/app/build/surfaces/
-            wear/app/build/reports/tests/
-            wear/app/build/test-results/
+            app/wear/app/src/test/screenshots/
+            app/wear/app/build/surfaces/
+            app/wear/app/build/reports/tests/
+            app/wear/app/build/test-results/
           retention-days: 3
 
   watch-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    defaults: { run: { working-directory: wear } }
+    defaults: { run: { working-directory: app/wear } }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -60,9 +60,9 @@ jobs:
         with:
           name: watch-release
           path: |
-            wear/app/build/reports/lint-results-debug.html
-            wear/app/build/reports/lint-results-debug.txt
-            wear/app/build/outputs/apk/release/
+            app/wear/app/build/reports/lint-results-debug.html
+            app/wear/app/build/reports/lint-results-debug.txt
+            app/wear/app/build/outputs/apk/release/
           retention-days: 3
 
   emulator:
@@ -85,7 +85,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - run: ../scripts/wear/gradle-retry.sh :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
-        working-directory: wear
+        working-directory: app/wear
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: ${{ matrix.api }}
@@ -95,6 +95,7 @@ jobs:
           ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim -camera-back none
+          working-directory: app
           script: bash scripts/wear/emulator-checks.sh "$GITHUB_WORKSPACE/emulator-out"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -102,12 +103,13 @@ jobs:
           name: wear-emulator-${{ matrix.api }}
           path: |
             emulator-out/
-            wear/app/build/reports/androidTests/
+            app/wear/app/build/reports/androidTests/
           retention-days: 3
 
   phone-analyze:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
@@ -134,6 +136,7 @@ jobs:
   phone-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    defaults: { run: { working-directory: app } }
     strategy:
       fail-fast: false
       matrix:
@@ -151,13 +154,14 @@ jobs:
         with:
           name: phone-tests-${{ matrix.shard }}
           path: |
-            test-results.json
-            test/**/failures/
+            app/test-results.json
+            app/test/**/failures/
           retention-days: 3
 
   phone-apk:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Free disk space on the hosted runner
@@ -170,4 +174,4 @@ jobs:
       - run: flutter build apk --debug --target-platform android-arm64
       - name: Kotlin unit tests of the phone app
         run: ./gradlew :app:testDebugUnitTest
-        working-directory: android
+        working-directory: app/android

@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2019-Present Christian Kußowski
+// SPDX-FileCopyrightText: 2019-Present Contributors to FluffyChat
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import 'package:chatloom/config/themes.dart';
+import 'package:chatloom/l10n/l10n.dart';
+import 'package:chatloom/ui/notion/notion.dart';
+import 'package:chatloom/utils/platform_infos.dart';
+import 'package:material_ui/material_ui.dart';
+
+class LoginScaffold extends StatelessWidget {
+  final Widget body;
+  final AppBar? appBar;
+  final Widget? bottomNavigationBar;
+
+  const LoginScaffold({
+    super.key,
+    required this.body,
+    this.appBar,
+    this.bottomNavigationBar,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isMobileMode = !ChatLoomThemes.isColumnModeByWidth(
+          constraints.maxWidth,
+        );
+        if (isMobileMode) {
+          return Scaffold(
+            key: const Key('LoginScaffold'),
+            appBar: appBar,
+            body: SafeArea(child: body),
+            bottomNavigationBar: bottomNavigationBar,
+          );
+        }
+        // Column mode (a Mac window): the page colour, no gradient or
+        // particles, and the steps in one opaque card with the glass
+        // hairline and dialog corners (DESIGN.md "Don't: gradients,
+        // shadows"). Opaque, because the card's scaffold would hide a blur.
+        final colors = context.notion.colors;
+        return ColoredBox(
+          color: colors.background,
+          child: Column(
+            children: [
+              const SizedBox(height: NotionSpace.md),
+              Expanded(
+                child: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: NotionSpace.md,
+                    ),
+                    // The card settles in once; its pages animate inside.
+                    child: NotionEntrance(
+                      afterRoute: false,
+                      rise: NotionMotion.riseSheet,
+                      scale: NotionMotion.dialogFrom,
+                      duration: NotionMotion.long,
+                      child: Material(
+                        color: colors.background,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: NotionGlass.dialogRadius,
+                          side: BorderSide(color: context.notion.glass.border),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxWidth: 480,
+                            maxHeight: 640,
+                          ),
+                          child: Scaffold(
+                            key: const Key('LoginScaffold'),
+                            appBar: appBar,
+                            body: SafeArea(child: body),
+                            bottomNavigationBar: bottomNavigationBar,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const _PrivacyButtons(mainAxisAlignment: .center),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PrivacyButtons extends StatelessWidget {
+  final MainAxisAlignment mainAxisAlignment;
+  const _PrivacyButtons({required this.mainAxisAlignment});
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 64,
+      child: Padding(
+        padding: const EdgeInsets.all(NotionSpace.xs),
+        child: Row(
+          mainAxisAlignment: mainAxisAlignment,
+          children: [
+            // ChatLoom has no website, help desk or privacy page of its own.
+            NotionButton.ghost(
+              label: L10n.of(context).about,
+              onPressed: () => PlatformInfos.showDialog(context),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shakes [child] each time a new, non-null [error] arrives (a rejected
+/// password, a wrong recovery key); clearing the error does not shake.
+class ErrorShake extends StatefulWidget {
+  final Object? error;
+  final Widget child;
+  const ErrorShake({super.key, required this.error, required this.child});
+
+  @override
+  State<ErrorShake> createState() => _ErrorShakeState();
+}
+
+class _ErrorShakeState extends State<ErrorShake> {
+  int _errors = 0;
+
+  @override
+  void didUpdateWidget(ErrorShake oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.error != null && widget.error != oldWidget.error) _errors++;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      NotionShake(trigger: _errors, child: widget.child);
+}

@@ -6,36 +6,32 @@ on:
   pull_request:
     paths:
       - '.github/workflows/personal-checks.yml'
-      - 'scripts/**'
-      - 'lib/**'
-      - 'web/**'
-      - 'android/**'
-      - 'pubspec.yaml'
-      - 'pubspec.lock'
-      - 'packages/**'
+      - 'app/**'
       - 'server/worker/**'
       - 'server/push-gateway/**'
-      - 'test/**'
 permissions:
   contents: read
 
 jobs:
   synthetic:
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: app
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
         with:
           sdk: 3.13.3
       - run: dart pub get
-        working-directory: packages/personal_core
+        working-directory: app/packages/personal_core
       # Includes copied production media sources in independent processes under
       # umask 0022/0000/0077 and failed-permission setup under umask 0777.
       - run: python3 scripts/verify-personal.py
       - run: python3 scripts/verify-push-readiness.py --dart dart
       # Runners use UTC, which has no clock changes to get wrong.
       - name: Dates in messages, in a zone with clock changes
-        working-directory: packages/personal_core
+        working-directory: app/packages/personal_core
         env:
           TZ: Europe/Warsaw
         run: dart test test/message_dates_test.dart
@@ -57,8 +53,8 @@ jobs:
         run: node --test scripts/browser_acceptance/test_transport_guard.mjs
       - name: UI driver guard freshness and process generation regressions
         run: python3 -W error -m unittest discover -s scripts/browser_acceptance -p test_ui_driver.py -v
-      - run: python3 -m pip install -r server/push-gateway/requirements.txt
-      - run: python3 -W error::ResourceWarning -m unittest discover -s server/push-gateway/tests -v
+      - run: python3 -m pip install -r ../server/push-gateway/requirements.txt
+      - run: python3 -W error::ResourceWarning -m unittest discover -s ../server/push-gateway/tests -v
 
   worker:
     runs-on: ubuntu-24.04
@@ -93,16 +89,19 @@ jobs:
           sdk: 3.13.3
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev
       - run: dart pub get --no-example
-        working-directory: packages/matrix
+        working-directory: app/packages/matrix
       # The vendored SDK's storage; its other tests are upstream's.
       - run: dart test test/box_test.dart test/matrix_database_test.dart
-        working-directory: packages/matrix
+        working-directory: app/packages/matrix
 
   android_compile:
     # Heavy builds are release gates, explicitly requested through Run workflow.
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
     env:
       # Bounded to the Flutter 3.47.4 default, not every preinstalled NDK.
       PERSONAL_ANDROID_NDK: '28.2.13676358'
@@ -211,6 +210,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2

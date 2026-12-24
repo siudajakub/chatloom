@@ -20,10 +20,10 @@ Capture the new run ID from the dispatch response when available. Otherwise use 
 
 ## Android
 
-The CI artifact contains an encrypted APK with a temporary signature. Use the configured signing host to produce the installable APK. On Linux, load the project and runtime paths before sourcing `scripts/devbox-env.sh`, as described in `docs/DEVELOPMENT.md`. Use the run ID and a fresh private artifact directory on the project volume.
+The CI artifact contains an encrypted APK with a temporary signature. Use the configured signing host to produce the installable APK. On Linux, load the project and runtime paths before sourcing `app/scripts/devbox-env.sh`, as described in `docs/DEVELOPMENT.md`. Use the run ID and a fresh private artifact directory on the project volume.
 
 ```sh
-python3 scripts/android/sign-ci-apk.py --run-id "$ANDROID_RUN" --out "$APK_DIR"
+python3 app/scripts/android/sign-ci-apk.py --run-id "$ANDROID_RUN" --out "$APK_DIR"
 (cd "$APK_DIR" && sha256sum -c SHA256SUMS)
 ```
 
