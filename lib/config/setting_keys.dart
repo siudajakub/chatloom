@@ -113,7 +113,7 @@ enum AppSettings<T> {
   personalVoiceBluetoothMic<bool>('pl.personal.voice.bluetooth_mic', false),
 
   /// Voice note playback speed, remembered across notes (Telegram).
-  personalVoicePlaybackSpeed<double>('pl.personal.voice.playback_speed', 1.0),
+  personalVoicePlaybackSpeed<double>('pl.personal.voice.playback_speed', 1.25),
 
   /// The full-screen players show a finished transcript in time with
   /// playback (Apple Music lyrics); the toggle is remembered here.

@@ -334,6 +334,7 @@ const _kindLabels = <String, String>{
 const _noise = {
   'updatedAt',
   'version',
+  'limits',
   'enabledAt',
   'savedAt',
   'entityId',

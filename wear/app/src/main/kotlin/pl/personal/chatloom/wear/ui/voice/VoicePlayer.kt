@@ -43,6 +43,20 @@ interface PlayerEngine {
     fun volume(): Volume?
     /** One step louder or quieter. */
     fun turnVolume(louder: Boolean)
+
+    /** Of what plays now, with the pitch unchanged. False when this output cannot. */
+    fun setSpeed(speed: Float): Boolean
+    /** What the user chose last, kept across restarts; null before the first choice. */
+    var chosenSpeed: Float?
+}
+
+object VoiceSpeed {
+    val All = listOf(1f, 1.25f, 1.5f, 1.75f)
+    const val Default = 1.25f
+
+    fun next(current: Float) = All[(All.indexOf(current) + 1) % All.size]
+    fun of(chosen: Float?) = chosen?.takeIf { it in All } ?: Default
+    fun label(speed: Float) = "${if (speed % 1f == 0f) speed.toInt() else speed}×"
 }
 
 data class Volume(val level: Int, val max: Int) {
@@ -51,9 +65,12 @@ data class Volume(val level: Int, val max: Int) {
 
 enum class PlayPhase { Idle, Loading, Playing, Paused }
 
-data class Playback(val id: String? = null, val phase: PlayPhase = PlayPhase.Idle, val positionMs: Long = 0, val durationMs: Long = 0) {
+data class Playback(val id: String? = null, val phase: PlayPhase = PlayPhase.Idle, val positionMs: Long = 0, val durationMs: Long = 0, val speed: Float = 1f) {
     fun of(id: String): Playback = if (this.id == id) this else Playback()
     val progress get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+
+    /** The time the user still has to listen, of a note as long as [total]. */
+    fun leftMs(total: Long): Long = ((total - positionMs).coerceAtLeast(0) / speed).toLong()
 }
 
 /** Plays one voice note at a time, wherever its row is. */
@@ -77,10 +94,11 @@ class VoicePlayer(
         watched.value = value
     }
 
-    fun toggle(id: String, source: suspend () -> Outcome<VoiceAudio>) {
+    /** [plain]: at its own speed, as a recording that is checked before it goes out. */
+    fun toggle(id: String, plain: Boolean = false, source: suspend () -> Outcome<VoiceAudio>) {
         val now = _state.value
         when {
-            now.id != id || now.phase == PlayPhase.Idle -> load(id, source)
+            now.id != id || now.phase == PlayPhase.Idle -> load(id, plain, source)
             now.phase == PlayPhase.Playing -> pause()
             now.phase == PlayPhase.Paused -> resume()
             // Loading: a second tap cancels.
@@ -88,7 +106,7 @@ class VoicePlayer(
         }
     }
 
-    private fun load(id: String, source: suspend () -> Outcome<VoiceAudio>) {
+    private fun load(id: String, plain: Boolean, source: suspend () -> Outcome<VoiceAudio>) {
         stop()
         if (!engine.hasOutput()) {
             onError("Connect headphones to listen")
@@ -114,14 +132,15 @@ class VoicePlayer(
                 return@launch fail("Couldn't play this message")
             }
             ensureActive()
-            _state.value = Playback(id, PlayPhase.Paused, 0, duration)
+            _state.value = Playback(id, PlayPhase.Paused, 0, duration, if (plain) 1f else VoiceSpeed.of(engine.chosenSpeed))
             resume()
         }
     }
 
     private fun resume() {
         if (!engine.start()) return fail("Something else is using the sound")
-        _state.value = _state.value.copy(phase = PlayPhase.Playing)
+        val wanted = _state.value.speed
+        _state.value = _state.value.copy(phase = PlayPhase.Playing, speed = if (engine.setSpeed(wanted)) wanted else 1f)
         _volume.value = engine.volume()
         job = scope.launch {
             watched.collectLatest { seen ->
@@ -151,10 +170,22 @@ class VoicePlayer(
         _state.value = Playback()
     }
 
-    fun turnVolume(louder: Boolean) {
-        if (_volume.value == null) return
+    /** False when nothing changed: at the end of the scale, or while nothing plays. */
+    fun turnVolume(louder: Boolean): Boolean {
+        val before = _volume.value ?: return false
         engine.turnVolume(louder)
-        _volume.value = engine.volume()
+        return engine.volume().also { _volume.value = it } != before
+    }
+
+    /** The next speed, for this note and all later ones. */
+    fun nextSpeed() {
+        val now = _state.value
+        if (now.phase != PlayPhase.Playing && now.phase != PlayPhase.Paused) return
+        val next = VoiceSpeed.next(now.speed)
+        // A paused player would start by itself; it takes the speed when it goes on.
+        if (now.phase == PlayPhase.Playing && !engine.setSpeed(next)) return
+        engine.chosenSpeed = next
+        _state.value = now.copy(positionMs = engine.positionMs, speed = next)
     }
 
     private fun fail(text: String) {
@@ -195,6 +226,11 @@ class AndroidPlayer(private val context: Context) : PlayerEngine {
     private var focus: AudioFocusRequest? = null
     private var interrupted: () -> Unit = {}
     private var unplugged: BroadcastReceiver? = null
+    private val kept = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+
+    override var chosenSpeed: Float?
+        get() = if (kept.contains(SpeedKey)) kept.getFloat(SpeedKey, VoiceSpeed.Default) else null
+        set(value) = kept.edit().apply { if (value == null) remove(SpeedKey) else putFloat(SpeedKey, value) }.apply()
 
     override fun hasOutput(): Boolean = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
         it.type in setOf(
@@ -261,10 +297,25 @@ class AndroidPlayer(private val context: Context) : PlayerEngine {
         }
     }
 
+    override fun setSpeed(speed: Float): Boolean {
+        val current = player ?: return false
+        return try {
+            if (current.playbackParams.speed != speed) current.playbackParams = current.playbackParams.setSpeed(speed).setPitch(1f)
+            true
+        } catch (_: RuntimeException) {
+            // Some outputs take no other speed; the note goes on as it was recorded.
+            false
+        }
+    }
+
     private fun quiet() {
         unplugged?.let(context::unregisterReceiver)
         unplugged = null
         focus?.let(audio::abandonAudioFocusRequest)
         focus = null
+    }
+
+    private companion object {
+        const val SpeedKey = "speed"
     }
 }

@@ -128,7 +128,7 @@ void main() {
       expect(policy.outgoing, isTrue, reason: 'J: own messages too');
       expect(policy.enabledAt, isNull);
       expect(policy.defaultLanguage, isNull);
-      expect(policy.maxSeconds, 300);
+      expect(policy.maxSeconds, 480);
       expect(policy.dailyBudgetUsd, 1.0);
       expect(policy.networkEnabled('telegram'), isTrue);
       expect(policy.networkEnabled('unknown'), isTrue);
@@ -185,6 +185,16 @@ void main() {
       expect(clamped.dailyBudgetUsd, 0);
       expect(clamped.defaultLanguage, isNull);
       expect(clamped.networks, {'signal': false});
+    });
+
+    test('the old default length follows the new one, a choice stays', () {
+      int seconds(Map<String, dynamic> json) =>
+          TranscriptionPolicy.fromValue({'version': 1, ...json}).maxSeconds;
+      expect(seconds({'auto': true, 'maxSeconds': 300}), 480);
+      expect(seconds({'auto': true, 'maxSeconds': 180}), 180);
+      expect(seconds({'auto': true, 'maxSeconds': 600}), 600);
+      final chosen = TranscriptionPolicy.defaults.copyWith(maxSeconds: 300);
+      expect(seconds(chosen.toJson()), 300);
     });
 
     test('turning auto on restarts the window; staying on keeps it', () {

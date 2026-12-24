@@ -99,6 +99,7 @@ import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.components.roundRow
 import pl.personal.chatloom.wear.ui.components.rowHeight
 import pl.personal.chatloom.wear.ui.reply.EmojiButton
+import pl.personal.chatloom.wear.ui.components.step
 import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.Blocked
 import pl.personal.chatloom.wear.ui.state.BlockedScreen
@@ -226,7 +227,7 @@ fun MessageScreen(
                 }
             }
             if (message.canReact && !message.unsent && reactions.isNotEmpty()) {
-                item(key = "react") { ReactionBar(reactions, message, roundRow(spec), { app.toggleReaction(chatId, message, it) }, onMoreReactions) }
+                item(key = "react") { ReactionBar(reactions, message, roundRow(spec), { haptics.step(); app.toggleReaction(chatId, message, it) }, onMoreReactions) }
             }
             if (message.canReply && canSend && !message.unsent) {
                 item(key = "reply") {

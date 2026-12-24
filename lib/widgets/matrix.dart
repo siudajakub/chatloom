@@ -204,7 +204,7 @@ class MatrixState extends State<Matrix> {
         AppSettings.personalVoicePlaybackSpeed.value,
       );
     } catch (_) {
-      return 1;
+      return VoicePlayback.defaultSpeed;
     }
   }
 

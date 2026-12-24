@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.rotary.onPreRotaryScrollEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,6 +47,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.components.lowerEdge
+import pl.personal.chatloom.wear.ui.components.step
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 
@@ -81,12 +83,13 @@ internal class VolumeDial(private val stepPx: Float) {
 fun Modifier.bezelVolume(player: VoicePlayer): Modifier {
     val step = with(LocalDensity.current) { 24.dp.toPx() }
     val dial = remember(step) { VolumeDial(step) }
+    val haptics = LocalHapticFeedback.current
     return onPreRotaryScrollEvent { event ->
         if (player.volume.value == null) {
             dial.stillTurning(event.uptimeMillis)
         } else {
             val turned = dial.turn(event.verticalScrollPixels, event.uptimeMillis)
-            if (turned != 0) player.turnVolume(louder = turned > 0)
+            if (turned != 0 && player.turnVolume(louder = turned > 0)) haptics.step()
             true
         }
     }
@@ -129,12 +132,16 @@ fun VolumeBar(volume: Volume, modifier: Modifier = Modifier) {
     val app = LocalApp.current
     val screen = LocalConfiguration.current.screenHeightDp.dp
     val accent = LocalPalette.current.accent
+    val haptics = LocalHapticFeedback.current
+    fun turn(louder: Boolean) {
+        if (app.player.turnVolume(louder)) haptics.step()
+    }
     Row(
         modifier.size(screen * .78f, 52.dp).lowerEdge(Ink.Selected, screen)
             .semantics { stateDescription = "Volume ${(volume.share * 100).roundToInt()} percent" },
         Arrangement.SpaceBetween, Alignment.CenterVertically,
     ) {
-        Step(Icons.Outlined.Remove, "Quieter", volume.level > 0, Alignment.CenterEnd) { app.player.turnVolume(louder = false) }
+        Step(Icons.Outlined.Remove, "Quieter", volume.level > 0, Alignment.CenterEnd) { turn(louder = false) }
         Box(Modifier.padding(bottom = 4.dp).size(38.dp, 32.dp), Alignment.TopCenter) {
             Icon(if (volume.level > 0) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff, null, Modifier.size(20.dp), tint = Ink.TextSecondary)
             Box(
@@ -145,7 +152,7 @@ fun VolumeBar(volume: Volume, modifier: Modifier = Modifier) {
                 },
             )
         }
-        Step(Icons.Outlined.Add, "Louder", volume.level < volume.max, Alignment.CenterStart) { app.player.turnVolume(louder = true) }
+        Step(Icons.Outlined.Add, "Louder", volume.level < volume.max, Alignment.CenterStart) { turn(louder = true) }
     }
 }
 

@@ -39,6 +39,9 @@ class VoicePlayerTest {
         var level: Int? = 3
         override fun volume() = level?.let { Volume(it, 4) }
         override fun turnVolume(louder: Boolean) { level = (level!! + if (louder) 1 else -1).coerceIn(0, 4) }
+        var takesSpeed = true
+        override fun setSpeed(speed: Float) = takesSpeed.also { calls += "speed $speed" }
+        override var chosenSpeed: Float? = null
     }
 
     private val engine = Engine()
@@ -112,6 +115,62 @@ class VoicePlayerTest {
         player.turnVolume(louder = true)
         assertEquals(PlayPhase.Playing, player.state.value.phase)
         assertEquals(null, player.volume.value)
+    }
+
+    @Test
+    fun aNoteStartsAtTheUsualSpeedAndTheNextOneIsRemembered() = runTest {
+        val player = player()
+        player.toggle("a") { sound }
+        runCurrent()
+        assertEquals(1.25f, player.state.value.speed)
+        assertEquals(null, engine.chosenSpeed)
+        val heard = (1..4).map { player.nextSpeed(); player.state.value.speed }
+        assertEquals(listOf(1.5f, 1.75f, 1f, 1.25f), heard)
+        repeat(3) { player.nextSpeed() }
+        player.stop()
+        // The user's own choice, plain speed too, is kept.
+        assertEquals(1f, engine.chosenSpeed)
+        player.toggle("b") { sound }
+        runCurrent()
+        assertEquals(1f, player.state.value.speed)
+    }
+
+    @Test
+    fun aPausedNoteDoesNotGoOnByItselfWhenItsSpeedChanges() = runTest {
+        val player = player()
+        player.toggle("a") { sound }
+        runCurrent()
+        player.pause()
+        engine.calls.clear()
+        player.nextSpeed()
+        assertEquals(PlayPhase.Paused to 1.5f, player.state.value.phase to player.state.value.speed)
+        assertTrue(engine.calls.isEmpty())
+        player.toggle("a") { sound }
+        runCurrent()
+        assertEquals(listOf("start", "speed 1.5"), engine.calls)
+    }
+
+    @Test
+    fun anOwnRecordingAndAnOutputWithOneSpeedPlayPlain() = runTest {
+        val player = player()
+        player.toggle("draft", plain = true) { sound }
+        runCurrent()
+        assertEquals(1f, player.state.value.speed)
+        engine.takesSpeed = false
+        player.toggle("a") { sound }
+        runCurrent()
+        assertEquals(PlayPhase.Playing to 1f, player.state.value.phase to player.state.value.speed)
+        player.nextSpeed()
+        assertEquals(1f, player.state.value.speed)
+        assertEquals(null, engine.chosenSpeed)
+    }
+
+    @Test
+    fun whatIsLeftIsTheTimeToListen() {
+        assertEquals(8_000L, Playback("a", PlayPhase.Playing, 4_000, 14_000, 1.25f).leftMs(14_000))
+        assertEquals(0L, Playback("a", PlayPhase.Playing, 15_000, 14_000, 1.5f).leftMs(14_000))
+        assertEquals(listOf("1×", "1.25×", "1.5×", "1.75×"), VoiceSpeed.All.map(VoiceSpeed::label))
+        assertEquals(1.25f, VoiceSpeed.of(2f))
     }
 
     @Test

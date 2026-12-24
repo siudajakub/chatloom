@@ -3,6 +3,7 @@ package pl.personal.chatloom.wear.ui
 
 import android.Manifest
 import android.app.Application
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,11 +20,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
@@ -893,5 +896,51 @@ class BehaviourTest {
         text("Reply").assertExists()
         turnBezel(-136f)
         assertEquals(7, ui.player.level)
+    }
+
+    // --- Speed and haptics
+
+    @Test fun `a tap changes the speed and the time that is left`() {
+        ui.show(rule, DemoScreen.MessageVoice)
+        play()
+        said("Speed 1.25×").performClick()
+        assertEquals(1.5f, ui.player.speed)
+        assertEquals(1.5f, ui.player.chosenSpeed)
+        said("Speed 1.5×").assertIsDisplayed()
+        assertEquals(listOf(HapticFeedbackType.TextHandleMove), ui.haptics.felt)
+    }
+
+    @Test fun `every step of the volume ticks and the end of the scale is silent`() {
+        ui.show(rule, DemoScreen.ChatPlaying)
+        rule.waitUntil(10_000) { ui.app.player.state.value.phase == PlayPhase.Playing }
+        rule.waitForIdle()
+        ui.player.level = 14
+        rule.runOnIdle { ui.app.player.turnVolume(louder = false) }
+        turnBezel(136f)
+        turnBezel(136f)
+        assertEquals(2, ui.haptics.felt.size)
+        turnBezel(136f)
+        assertEquals(2, ui.haptics.felt.size)
+    }
+
+    @Test fun `a swipe back ticks once and a screen that closes by itself does not`() {
+        ui.show(rule, DemoScreen.Reply)
+        rule.onRoot().performTouchInput { swipeRight(startX = 5f, endX = 380f, durationMillis = 200) }
+        rule.waitForIdle()
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+        assertEquals(listOf(HapticFeedbackType.GestureEnd), ui.haptics.felt)
+        // What the library does for a swipe since Wear OS 6.
+        rule.runOnIdle { ui.navigation.popBackStack() }
+        rule.waitForIdle()
+        assertEquals(2, ui.haptics.felt.size)
+    }
+
+    @Test fun `a sent reply is confirmed without a second buzz for its screen`() {
+        ui.show(rule, DemoScreen.Reply)
+        scrollTo("Send: On my way")
+        said("Send: On my way").performClick()
+        rule.waitForIdle()
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+        assertEquals(listOf(HapticFeedbackType.Confirm), ui.haptics.felt)
     }
 }

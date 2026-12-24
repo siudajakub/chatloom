@@ -54,9 +54,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +81,7 @@ import pl.personal.chatloom.wear.ui.components.Picture
 import pl.personal.chatloom.wear.ui.components.Spinner
 import pl.personal.chatloom.wear.ui.components.networkName
 import pl.personal.chatloom.wear.ui.components.rememberPicture
+import pl.personal.chatloom.wear.ui.components.step
 import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
@@ -85,6 +89,7 @@ import pl.personal.chatloom.wear.ui.theme.Radius
 import pl.personal.chatloom.wear.ui.theme.Type
 import pl.personal.chatloom.wear.ui.voice.PlayPhase
 import pl.personal.chatloom.wear.ui.voice.Playback
+import pl.personal.chatloom.wear.ui.voice.VoiceSpeed
 
 /** 18 dp corners, 4 dp where a bubble joins its group on the sender's side. */
 private fun bubbleShape(own: Boolean, joinsAbove: Boolean, joinsBelow: Boolean): Shape {
@@ -234,6 +239,7 @@ private fun LabelContent(icon: ImageVector, message: Message, modifier: Modifier
 @Composable
 fun VoiceContent(message: Message, chatId: String, transcriptLines: Int = 3) {
     val app = LocalApp.current
+    val haptics = LocalHapticFeedback.current
     val id = message.id
     val phase by app.player.state.select(id) { it.of(id).phase }
     // Read where it is drawn: a moving position must not compose the bubble again.
@@ -244,7 +250,15 @@ fun VoiceContent(message: Message, chatId: String, transcriptLines: Int = 3) {
             PlayButton(phase, message.media?.playable == true, message.own) {
                 app.player.toggle(id) { app.repository.voiceAudio(chatId, id) }
             }
-            VoiceBars({ progress.value }, message.quietInk, message.ink)
+            if (phase == PlayPhase.Playing || phase == PlayPhase.Paused) {
+                val speed by app.player.state.select(id) { it.of(id).speed }
+                SpeedPill(speed, { progress.value }, message.quietInk, message.ink) {
+                    app.player.nextSpeed()
+                    haptics.step()
+                }
+            } else {
+                VoiceBars({ progress.value }, message.quietInk, message.ink)
+            }
             Spacer(Modifier.width(8.dp))
             VoiceTime(playback, id, message.media?.durationMs ?: 0, message.quietInk)
         }
@@ -266,10 +280,32 @@ private fun VoiceTime(playback: State<Playback>, id: String, total: Long, color:
     val text by remember(playback, id, total) {
         derivedStateOf {
             val now = playback.value.of(id)
-            Times.duration(if (now.phase == PlayPhase.Playing || now.phase == PlayPhase.Paused) total - now.positionMs else total)
+            Times.duration(if (now.phase == PlayPhase.Playing || now.phase == PlayPhase.Paused) now.leftMs(total) else total)
         }
     }
     Text(text, style = Type.Meta, color = color, maxLines = 1)
+}
+
+/** In the place of the bars while the note is open: a tap changes the speed, the fill shows how far it is. */
+@Composable
+private fun SpeedPill(speed: Float, progress: () -> Float, rest: Color, played: Color, onClick: () -> Unit) {
+    val label = VoiceSpeed.label(speed)
+    Box(
+        Modifier.size(44.dp, 48.dp).clickable(role = Role.Button, onClickLabel = "Change speed", onClick = onClick)
+            .semantics { contentDescription = "Speed $label" },
+        Alignment.Center,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(26.dp).clip(Radius.Pill).drawBehind {
+                drawRect(rest.copy(alpha = rest.alpha * .25f))
+                drawRect(rest.copy(alpha = rest.alpha * .35f), size = Size(size.width * progress(), size.height))
+            },
+            Alignment.Center,
+        ) {
+            // As wide as the bars it replaces, whatever the font size of the watch.
+            Text(label, Modifier.clearAndSetSemantics { }, style = TextStyle(fontSize = with(LocalDensity.current) { 13.dp.toSp() }, fontWeight = FontWeight.Medium), color = played, maxLines = 1)
+        }
+    }
 }
 
 /** The sign for "voice", not a waveform: the phone sends none. Fills while it plays. */

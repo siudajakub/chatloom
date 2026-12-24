@@ -31,7 +31,7 @@ const transcriptionPolicyVersion = 1;
 const autoTranscriptionMaxAge = Duration(hours: 24);
 
 /// Choices offered by Settings; the policy accepts any value in its bounds.
-const transcriptionMaxSecondsChoices = <int>[60, 180, 300, 600];
+const transcriptionMaxSecondsChoices = <int>[60, 180, 300, 480, 600];
 const transcriptionDailyBudgetChoices = <double>[0.25, 0.5, 1.0, 2.0, 5.0];
 
 /// Deterministic journal entity of a source message's transcript. The app and
@@ -49,7 +49,13 @@ String transcriptEntityId(SourceEventRef source) =>
 /// switch before it scans local sources or accepts automatic requests
 /// (double opt-in).
 class TranscriptionPolicy {
-  static const defaultMaxSeconds = 300;
+  /// Long voice notes too (J, 2026-12-24); 300 until then.
+  static const defaultMaxSeconds = 480;
+
+  /// Marks a policy saved since the default changed. A saved policy always
+  /// carries its length, so without the mark 300 is the old default and
+  /// follows the new one; with it 300 is a choice and stays.
+  static const limitsRevision = 2;
   static const defaultDailyBudgetUsd = 1.0;
   static const minMaxSeconds = 10;
   static const maxMaxSeconds = 3600;
@@ -147,7 +153,7 @@ class TranscriptionPolicy {
         for (final entry in switches(json['kinds']).entries)
           if (_kindNames.contains(entry.key)) entry.key: entry.value,
       }),
-      maxSeconds: seconds is int
+      maxSeconds: seconds is int && !(seconds == 300 && json['limits'] == null)
           ? seconds.clamp(minMaxSeconds, maxMaxSeconds)
           : defaultMaxSeconds,
       dailyBudgetUsd: budget is num && budget.isFinite
@@ -171,6 +177,7 @@ class TranscriptionPolicy {
     },
     'kinds': {for (final key in kinds.keys.toList()..sort()) key: kinds[key]},
     'maxSeconds': maxSeconds,
+    'limits': limitsRevision,
     'dailyBudgetUsd': dailyBudgetUsd,
   };
 
