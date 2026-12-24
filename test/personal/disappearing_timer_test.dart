@@ -35,8 +35,7 @@ class _Client extends ConversationClient {
 
 class _Room extends ConversationRoom {
   final lookup = <String, Event>{};
-  _Room(super.client, super.id, {super.network, List<int>? timers = _whatsApp})
-    : super() {
+  _Room(super.client, super.id, {List<int>? timers = _whatsApp}) : super() {
     state('m.bridge', {
       'protocol': {'id': 'whatsapp'},
       'bridgebot': _bot,

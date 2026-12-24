@@ -378,7 +378,7 @@ Iterable<({String text, int start, int end})> _unfold(
   void append(String part) {
     final room = ContactCard._maxLine - line!.length;
     if (room > 0) {
-      line!.write(part.length > room ? part.substring(0, room) : part);
+      line.write(part.length > room ? part.substring(0, room) : part);
     }
   }
 

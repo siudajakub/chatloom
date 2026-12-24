@@ -4,6 +4,8 @@ import 'package:chatloom/pages/chat/message_deletion.dart'
 import 'package:chatloom/personal/disappearing_label.dart';
 import 'package:chatloom/personal/disappearing_timer.dart';
 import 'package:chatloom/personal/matrix_error_text.dart';
+import 'package:chatloom/personal/ui/notion_chat_details_page.dart'
+    show NotionValueTag;
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
