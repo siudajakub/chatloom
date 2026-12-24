@@ -26,6 +26,9 @@ picture() { # file
   [ "$(head -c 4 "$1" | tail -c 3)" = PNG ] || fail "Not a picture: $1"
 }
 running() { adb shell pidof "$app" | tr -d '\r'; }
+# Some time after its start the system covers whatever is open with its charging
+# screen, once. An emulator always charges; off the charger there is no such screen.
+adb shell dumpsys battery unplug || fail 'Still on the charger'
 (cd wear && ./gradlew :app:connectedDebugAndroidTest) || failed=1
 alive || gone
 adb logcat -d > "$out/logcat-tests.txt" || fail 'No log of the tests'
