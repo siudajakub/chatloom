@@ -253,6 +253,7 @@ class ConversationTimeline extends Timeline {
     required super.room,
     required super.chunk,
     super.onUpdate,
+    super.onInsert,
   });
   @override
   bool get canRequestHistory => false;

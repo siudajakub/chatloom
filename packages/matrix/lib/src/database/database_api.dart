@@ -122,6 +122,9 @@ abstract class DatabaseApi {
 
   Future storeSyncFilterId(String syncFilterId);
 
+  /// Fork: what the stored filter ID stands for (see `Client.syncFilter`).
+  Future storeSyncFilterDefinition(String definition);
+
   Future storeAccountData(String type, Map<String, Object?> content);
 
   Future storeRoomAccountData(String roomId, BasicEvent event);

@@ -99,6 +99,33 @@ class _ChatEventListState extends State<ChatEventList>
 
   bool _futureCheckScheduled = false;
 
+  /// Older messages load this many screens before the reader gets there, so
+  /// scrolling up does not run into the end of what is loaded.
+  static const double _historyAheadScreens = 2.5;
+  bool _historyCheckScheduled = false;
+
+  void _checkHistoryAhead(ScrollMetrics metrics) {
+    if (_held ||
+        _historyCheckScheduled ||
+        metrics.extentAfter >
+            _historyAheadScreens * metrics.viewportDimension ||
+        !controller.canLoadHistory ||
+        !controller.autoLoadHistory) {
+      return;
+    }
+    _historyCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _historyCheckScheduled = false;
+      if (!mounted ||
+          _held ||
+          !controller.canLoadHistory ||
+          !controller.autoLoadHistory) {
+        return;
+      }
+      controller.requestHistory();
+    });
+  }
+
   void _checkFutureAtBottom() {
     if (_held || _futureCheckScheduled || !controller.autoLoadFuture) return;
     _futureCheckScheduled = true;
@@ -243,6 +270,11 @@ class _ChatEventListState extends State<ChatEventList>
   bool _onScroll(ScrollNotification notification) {
     if (notification.depth != 0) return false;
     if (notification.metrics.extentBefore <= 1) _checkFutureAtBottom();
+    // Towards older messages only (the list is reversed).
+    if (notification is ScrollUpdateNotification &&
+        (notification.scrollDelta ?? 0) > 0) {
+      _checkHistoryAhead(notification.metrics);
+    }
     if (notification is UserScrollNotification) {
       if (notification.direction == ScrollDirection.idle) {
         _hidePill();

@@ -12,6 +12,7 @@ import 'package:chatloom/pages/chat/chat.dart';
 import 'package:chatloom/pages/chat/conversation_navigation.dart';
 import 'package:chatloom/personal/merged_chat_page.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
 import 'package:chatloom/widgets/matrix.dart';
@@ -29,11 +30,17 @@ import '../notion/conversation_test_support.dart';
 class _Timeline extends ConversationTimeline {
   int historyRequests = 0, futureRequests = 0;
   final Future<void>? historyGate;
+  final List<Event> historyPage;
+  bool pageable = false;
+  @override
+  bool get canRequestHistory => pageable;
   _Timeline({
     required super.room,
     required super.chunk,
     super.onUpdate,
+    super.onInsert,
     this.historyGate,
+    this.historyPage = const [],
   });
 
   @override
@@ -45,6 +52,8 @@ class _Timeline extends ConversationTimeline {
     if (historyGate != null) {
       onUpdate?.call();
       await historyGate;
+      events.addAll(historyPage);
+      onUpdate?.call();
     }
   }
 
@@ -58,13 +67,16 @@ class _Timeline extends ConversationTimeline {
 /// The live timeline holds the newest [live] messages; the context around
 /// the read marker holds the marker and everything after it.
 class _BusyRoom extends ConversationRoom {
-  final int live = 30;
+  final int live;
+  bool pageable = false;
   Object? contextFailure;
+  Completer<void>? contextGate;
   Future<void>? historyGate;
+  List<Event> historyPage = const [];
   final loads = <String?>[];
   final readMarkers = <String?>[];
-  _Timeline? timeline;
-  _BusyRoom(super.client, super.id);
+  _Timeline? timeline, liveTimeline;
+  _BusyRoom(super.client, super.id, {this.live = 30});
 
   @override
   Future<Timeline> getTimeline({
@@ -80,6 +92,7 @@ class _BusyRoom extends ConversationRoom {
     if (eventContextId != null) {
       final failure = contextFailure;
       if (failure != null) throw failure;
+      await contextGate?.future;
       final at = sourceEvents.indexWhere((e) => e.eventId == eventContextId);
       final context = _Timeline(
         room: this,
@@ -93,12 +106,14 @@ class _BusyRoom extends ConversationRoom {
       )..allowNewEvent = false;
       return timeline = context;
     }
-    return timeline = _Timeline(
+    return timeline = liveTimeline = _Timeline(
       room: this,
       chunk: TimelineChunk(events: sourceEvents.sublist(0, live)),
       onUpdate: onUpdate,
+      onInsert: onInsert,
       historyGate: historyGate,
-    );
+      historyPage: historyPage,
+    )..pageable = pageable;
   }
 
   @override
@@ -236,7 +251,8 @@ void main() {
         find.byType(ChatPageWithRoom),
       );
       expect(room.timeline!.historyRequests, 1);
-      expect(controller.timelineHold.value, isFalse);
+      // One view: nothing is shown before the position is known.
+      expect(controller.timelineHold.value, isTrue);
       expect(room.readMarkers, isEmpty);
       expect(controller.personalSeenEventId, isNull);
 
@@ -245,6 +261,192 @@ void main() {
       expect(room.loads, [null, r'$busy-9']);
       expect(find.text('50 unread messages'), findsOneWidget);
       expect(room.readMarkers, isEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('far unread goes straight to the read marker', (tester) async {
+      room.notificationCount = 50;
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      expect(room.loads, [null, r'$busy-9']);
+      expect(room.liveTimeline!.historyRequests, 0);
+      expect(find.text('50 unread messages'), findsOneWidget);
+      await _unmount(tester);
+    });
+
+    testWidgets('a slow search shows the newest messages and never jumps', (
+      tester,
+    ) async {
+      room.notificationCount = 50;
+      room.contextGate = Completer<void>();
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      final controller = tester.state<ChatController>(
+        find.byType(ChatPageWithRoom),
+      );
+      final live = controller.timeline;
+      expect(room.loads, [null, r'$busy-9']);
+      await tester.pump(ChatController.markerSearchLimit);
+      await tester.pumpAndSettle();
+      expect(controller.timelineHold.value, isFalse);
+      expect(controller.scrollUpBannerEventId, r'$busy-9');
+      expect(find.text('Fictional message 59'), findsOneWidget);
+
+      // The late answer is dropped.
+      room.contextGate!.complete();
+      await tester.pumpAndSettle();
+      expect(controller.timeline, same(live));
+      expect(controller.scrollController.position.pixels, 0);
+      await _unmount(tester);
+    });
+
+    /// Opens the chat with receipts on and lets the marker search run out.
+    Future<ChatController> giveUp(WidgetTester tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.binding.setSurfaceSize(const Size(400, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await AppSettings.personalIncognito.setItem(false);
+      addTearDown(() => AppSettings.personalIncognito.setItem(true));
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      await tester.pump(ChatController.markerSearchLimit);
+      await tester.pumpAndSettle();
+      final controller = tester.state<ChatController>(
+        find.byType(ChatPageWithRoom),
+      );
+      expect(controller.timelineHold.value, isFalse);
+      expect(controller.scrollUpBannerEventId, r'$busy-9');
+      return controller;
+    }
+
+    testWidgets('a given-up search marks nothing read until the user scrolls', (
+      tester,
+    ) async {
+      room.notificationCount = 50;
+      room.contextGate = Completer<void>();
+      final controller = await giveUp(tester);
+      // An arrival, coming back to the app and the late answer change nothing.
+      controller.updateView();
+      await tester.pumpAndSettle();
+      controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      room.contextGate!.complete();
+      await tester.pumpAndSettle();
+      expect(room.readMarkers, isEmpty);
+      expect(controller.personalSeenEventId, isNull);
+
+      await tester.drag(find.byType(ListView).first, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(room.readMarkers, isEmpty);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -3000));
+      await tester.pumpAndSettle();
+      expect(controller.scrollController.position.pixels, 0);
+      expect(room.readMarkers, contains(r'$busy-59'));
+      await _unmount(tester);
+    });
+
+    testWidgets('sending after a given-up search marks read again', (
+      tester,
+    ) async {
+      room.notificationCount = 50;
+      room.contextGate = Completer<void>();
+      final controller = await giveUp(tester);
+      expect(room.readMarkers, isEmpty);
+      final echo = room.message(
+        'fictional-transaction',
+        'Fictional reply',
+        outgoing: true,
+        minute: 60,
+        status: EventStatus.sending,
+      );
+      final live = controller.timeline!;
+      live.events.insert(0, echo);
+      live.onInsert!(0);
+      live.onUpdate!();
+      // Not pumpAndSettle: a message being sent may keep animating.
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(room.readMarkers, isNotEmpty);
+      room.contextGate!.complete();
+      await _unmount(tester);
+    });
+
+    testWidgets('a given-up search records no seen position in incognito', (
+      tester,
+    ) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      room.notificationCount = 50;
+      room.contextGate = Completer<void>();
+      expect(AppSettings.personalIncognito.value, isTrue);
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      await tester.pump(ChatController.markerSearchLimit);
+      await tester.pumpAndSettle();
+      tester.state<ChatController>(find.byType(ChatPageWithRoom)).updateView();
+      await tester.pumpAndSettle();
+      await _unmount(tester);
+
+      // Reopened, it still starts at the first unread message.
+      room.contextGate!.complete();
+      await _mount(tester, client, ChatPage(roomId: room.id));
+      expect(find.text('50 unread messages'), findsOneWidget);
+      await _unmount(tester);
+    });
+
+    testWidgets('"First unread" uses the late answer of the search', (
+      tester,
+    ) async {
+      final history = Completer<void>();
+      room
+        ..historyGate = history.future
+        ..historyPage = room.sourceEvents.sublist(30);
+      final controller = await giveUp(tester);
+      final live = controller.timeline;
+      history.complete();
+      await tester.pumpAndSettle();
+      expect(controller.scrollController.position.pixels, 0);
+      expect(room.readMarkers, isEmpty);
+
+      await tester.tap(find.byKey(const ValueKey('conversation-first-unread')));
+      await tester.pumpAndSettle();
+      expect(find.text('Fictional message 9'), findsOneWidget);
+      expect(controller.timeline, same(live));
+      expect(room.loads, [null]);
+      expect(room.readMarkers, isEmpty);
+      await _unmount(tester);
+    });
+
+    testWidgets('older messages load before the reader reaches the end', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(400, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final long = _BusyRoom(client, '!long:example.invalid', live: 200)
+        ..pageable = true;
+      for (var i = 0; i < 200; i++) {
+        long.message('\$long-$i', 'Fictional message $i', minute: i);
+      }
+      await _mount(tester, client, ChatPage(roomId: long.id));
+      final scroll = tester
+          .state<ChatController>(find.byType(ChatPageWithRoom))
+          .scrollController;
+      expect(long.timeline!.historyRequests, 0);
+      final screen = scroll.position.viewportDimension;
+      var ahead = double.infinity;
+      while (long.timeline!.historyRequests == 0 &&
+          scroll.position.extentAfter > 0) {
+        ahead = scroll.position.extentAfter;
+        scroll.jumpTo(
+          (scroll.offset + screen / 4).clamp(
+            0.0,
+            scroll.position.maxScrollExtent,
+          ),
+        );
+        await tester.pump();
+      }
+      expect(long.timeline!.historyRequests, 1);
+      expect(ahead, greaterThan(2 * screen));
+      await tester.pumpAndSettle();
+      // The fixture brought nothing: no request on every scroll frame.
+      scroll.jumpTo(scroll.offset + 10);
+      await tester.pumpAndSettle();
+      expect(long.timeline!.historyRequests, 1);
       await _unmount(tester);
     });
 
@@ -395,8 +597,8 @@ void main() {
       final controller = tester.state<ChatController>(
         find.byType(ChatPageWithRoom),
       );
-      // The context was tried, then the live timeline loaded again.
-      expect(owner.loads, [null, r'$own-9', null]);
+      // The context was tried beside the live timeline, which stayed.
+      expect(owner.loads, [null, r'$own-9']);
       expect(controller.timeline!.allowNewEvent, isTrue);
       expect(controller.jumpButtonVisible.value, isFalse);
       expect(controller.timelineHold.value, isFalse);
@@ -477,6 +679,48 @@ void main() {
       expect(find.text('30'), findsOneWidget);
       await _unmount(tester);
     });
+  });
+
+  testWidgets('a merged chat reads nothing while it is being positioned', (
+    tester,
+  ) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.binding.setSurfaceSize(const Size(400, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final a = ConversationRoom(client, '!position-a:example.invalid');
+    final b = ConversationRoom(
+      client,
+      '!position-b:example.invalid',
+      network: 'messenger',
+    );
+    for (var i = 0; i < 40; i++) {
+      a.message('\$a-$i', 'Fictional merged $i', minute: i);
+    }
+    b.message(r'$b-0', 'Messenger fictional', minute: 0);
+    a.lastEvent = a.sourceEvents.first;
+    a.roomAccountData['m.fully_read'] = BasicEvent(
+      type: 'm.fully_read',
+      content: {'event_id': r'$a-9'},
+    );
+    await _mount(
+      tester,
+      client,
+      MergedChatPage(
+        personal: personal,
+        group: PersonGroup(
+          id: 'positioned-person',
+          name: 'Anna',
+          members: [personal.ref(a), personal.ref(b)],
+          defaultRoomId: a.id,
+        ),
+      ),
+    );
+    expect(find.text('30 unread messages'), findsOneWidget);
+    expect(find.text('Fictional merged 39'), findsNothing);
+    // The newest message was laid out, invisible, before the list moved up.
+    expect(PersonalPrivacy.frozenReadCutoff(a), isNotNull);
+    expect(PersonalPrivacy.frozenReadCutoff(a), isNot(r'$a-39'));
+    await _unmount(tester);
   });
 
   group('FX-11 unread mentions', () {

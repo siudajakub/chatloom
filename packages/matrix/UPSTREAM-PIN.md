@@ -341,3 +341,21 @@ timelines change, and nothing is read without a hook.
 `RedactionCapture.live` is true only for a redaction of the forward sync (the
 app keeps the others but does not announce them). Regression:
 `test/redaction_capture_test.dart` (history redaction, redacted server copy).
+
+### 2026-12-24 — paging never leaves a silent gap; sync filter renewal
+
+- `Room.requestHistory` drops a page when the room's `prev_batch` moved while
+  it was on its way (limited sync, another reader) and calls `onSuperseded`;
+  upstream stored it behind newer history. A failed transaction restores the
+  in-memory cursor.
+- `Timeline`: the older page continues from the stored history of now after
+  such a change; a page stored by another reader is appended only when it is
+  next, otherwise it stays in the database until paged; a limited sync keeps
+  messages not accepted yet. Senders are looked up once, for the new page.
+  New `requestStoredHistory` (local database only).
+- `Client.renewChangedSyncFilter` (off by default): a stored session whose
+  `syncFilter` changed gets a new filter ID after a successful sync. Offline
+  or refused, the old ID stays and the next attempt waits an hour. The
+  definition is stored as `sync_filter_definition` in the client box.
+
+Regression: `test/personal/sdk_history_integrity_test.dart` (application).

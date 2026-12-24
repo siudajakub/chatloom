@@ -53,8 +53,14 @@ class _Plugin implements FlutterLocalNotificationsPlugin {
 
 class _Page extends StatefulWidget {
   final List<Room> rooms;
+  final List<Room> held;
   final ValueNotifier<bool> atBottom;
-  const _Page({required this.rooms, required this.atBottom, super.key});
+  const _Page({
+    required this.rooms,
+    required this.atBottom,
+    this.held = const [],
+    super.key,
+  });
   @override
   State<_Page> createState() => _PageState();
 }
@@ -64,6 +70,7 @@ class _PageState extends State<_Page> {
   void report() => SeenChatNotifications.seen(
     context,
     widget.rooms,
+    held: widget.held.map((room) => room.id),
     atBottom: () => widget.atBottom.value,
   );
 
@@ -135,10 +142,14 @@ void main() {
     }
   }
 
-  Future<void> open(WidgetTester tester, List<Room> rooms) async {
+  Future<void> open(
+    WidgetTester tester,
+    List<Room> rooms, {
+    List<Room> held = const [],
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
-        home: _Page(key: key, rooms: rooms, atBottom: bottom),
+        home: _Page(key: key, rooms: rooms, held: held, atBottom: bottom),
       ),
     );
     key.currentState!.report();
@@ -290,6 +301,20 @@ void main() {
       await open(tester, [first]);
       expect(plugin.cancelled, [idOf(first)]);
       expect(plugin.active.map((n) => n.id), contains(personId));
+    });
+
+    testWidgets('a network with messages held back is open, but neither its '
+        'own nor the shared notification is cleared', (tester) async {
+      await open(tester, [first, second], held: [second]);
+      expect(
+        SeenChatNotifications.isOpen(client.clientName, second.id),
+        isTrue,
+      );
+      expect(plugin.cancelled, [idOf(first)]);
+      expect(
+        plugin.active.map((n) => n.id),
+        containsAll([personId, idOf(second)]),
+      );
     });
 
     testWidgets('a network that left does not keep the shared notification '

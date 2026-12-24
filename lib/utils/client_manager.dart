@@ -6,6 +6,7 @@
 import 'package:chatloom/config/app_config.dart';
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/l10n/l10n.dart';
+import 'package:chatloom/personal/catch_up_refill.dart';
 import 'package:chatloom/personal/composer_commands.dart';
 import 'package:chatloom/personal/conversation_activity.dart';
 import 'package:chatloom/personal/diagnostics.dart';
@@ -108,6 +109,18 @@ abstract class ClientManager {
           vodozemacInit: _initVodozemacOnce,
         );
 
+  /// Newest events a sync brings per chat. Without a limit the server picks
+  /// one (10 on Synapse), so a busy chat came back from some hours away with
+  /// a few messages and loaded the rest after opening.
+  static const int syncTimelineLimit = 30;
+
+  static Filter get syncFilter => Filter(
+    room: RoomFilter(
+      state: StateFilter(lazyLoadMembers: true),
+      timeline: StateFilter(limit: syncTimelineLimit),
+    ),
+  );
+
   static Future<Client> createClient(
     String clientName,
     SharedPreferences store,
@@ -144,6 +157,7 @@ abstract class ClientManager {
           ? customImageResizer
           : null,
       logLevel: Level.warning,
+      syncFilter: syncFilter,
       database: await flutterMatrixSdkDatabaseBuilder(clientName),
       supportedLoginTypes: {
         AuthenticationTypes.password,
@@ -162,6 +176,8 @@ abstract class ClientManager {
         seconds: AppSettings.sendTimelineEventTimeout.value,
       ),
     );
+    // Installs from before [syncTimelineLimit] keep their session.
+    client.renewChangedSyncFilter = true;
     client.syncErrorMaxTimeoutSec = 60;
     // A retry after a failed sync gets an immediate answer, so recovery is
     // known (and the "Connecting…" line gone) at once, not after an empty
@@ -170,6 +186,8 @@ abstract class ClientManager {
     // No typed `/logout`, `/leave`, `/clearcache`…: formatting commands only.
     restrictComposerCommands(client);
     ClientPerformanceProbe.watch(client);
+    // Acts only while the loop runs on screen, never for a push wake.
+    CatchUpRefill.attach(client);
     // Own presence is always offline (`PrivacyPolicy.allowOnlinePresence`);
     // `PrivacyHttpClient` also rewrites every sync to `set_presence=offline`.
     client.syncPresence = PresenceType.offline;

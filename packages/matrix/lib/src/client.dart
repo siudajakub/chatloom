@@ -146,6 +146,22 @@ class Client extends MatrixApi {
 
   String? get syncFilterId => _syncFilterId;
 
+  /// Fork: the definition [_syncFilterId] was created from. Null for an ID
+  /// stored before definitions were: it stands for [_defaultSyncFilter].
+  String? _syncFilterDefinition;
+  late final String _wantedSyncFilter = jsonEncode(syncFilter.toJson());
+  static final String _defaultSyncFilter = jsonEncode(
+    Filter(
+      room: RoomFilter(state: StateFilter(lazyLoadMembers: true)),
+    ).toJson(),
+  );
+
+  /// Fork: whether a stored session whose [syncFilter] changed since its
+  /// filter ID was defined gets a new ID by itself ([_renewSyncFilter]).
+  bool renewChangedSyncFilter = false;
+  bool _renewingSyncFilter = false;
+  DateTime? _syncFilterRetryAt;
+
   final bool convertLinebreaksInFormatting;
 
   final bool enableLatexMarkdown;
@@ -2168,6 +2184,7 @@ class Client extends MatrixApi {
         _deviceID = account['device_id'];
         _deviceName = account['device_name'];
         _syncFilterId = account['sync_filter_id'];
+        _syncFilterDefinition = account['sync_filter_definition'];
         _prevBatch = account['prev_batch'];
         olmAccount = account['olm_account'];
       }
@@ -2392,6 +2409,8 @@ class Client extends MatrixApi {
 
     _id = accessToken = _syncFilterId = homeserver = _userID = _deviceID =
         _deviceName = _prevBatch = _trackedUserIds = null;
+    _syncFilterDefinition = null;
+    _syncFilterRetryAt = null;
     _rooms = [];
     _eventsPendingDecryption.clear();
     await encryption?.dispose();
@@ -2565,8 +2584,46 @@ class Client extends MatrixApi {
         syncFilter,
       );
       await database.storeSyncFilterId(syncFilterId);
+      _syncFilterDefinition = _wantedSyncFilter;
+      await database.storeSyncFilterDefinition(_wantedSyncFilter);
     }
     return;
+  }
+
+  /// Fork: gives an existing session the current [syncFilter]. Runs beside
+  /// the loop after a sync that worked, so it never delays or fails one: the
+  /// old ID stays in use while the server is unreachable or refuses, and the
+  /// next attempt waits an hour. The since token does not depend on it.
+  Future<void> _renewSyncFilter() async {
+    final userID = this.userID;
+    final current = _syncFilterId;
+    final retryAt = _syncFilterRetryAt;
+    if (!renewChangedSyncFilter ||
+        userID == null ||
+        current == null ||
+        _renewingSyncFilter ||
+        (_syncFilterDefinition ?? _defaultSyncFilter) == _wantedSyncFilter ||
+        (retryAt != null && DateTime.now().isBefore(retryAt))) {
+      return;
+    }
+    _renewingSyncFilter = true;
+    try {
+      final renewed = await defineFilter(userID, syncFilter);
+      // Logged out or in again meanwhile: the ID belongs to another session.
+      if (_disposed || this.userID != userID || _syncFilterId != current) {
+        return;
+      }
+      _syncFilterId = renewed;
+      _syncFilterDefinition = _wantedSyncFilter;
+      // The ID first: without its definition it is only renewed once more.
+      await database.storeSyncFilterId(renewed);
+      await database.storeSyncFilterDefinition(_wantedSyncFilter);
+    } catch (e) {
+      _syncFilterRetryAt = DateTime.now().add(const Duration(hours: 1));
+      Logs().w('Could not renew the sync filter, keeping the old one', e);
+    } finally {
+      _renewingSyncFilter = false;
+    }
   }
 
   Future<void>? _handleSoftLogoutFuture;
@@ -2749,6 +2806,8 @@ class Client extends MatrixApi {
       await _boundedSyncStep('to-device queue', _flushToDeviceQueueOnce());
       if (detached()) return;
 
+      if (_backgroundSync) unawaited(_renewSyncFilter());
+
       _syncFailures = 0;
       phase(SyncLoopPhase.idle);
       onSyncStatus.add(SyncStatusUpdate(SyncStatus.finished));
@@ -2840,14 +2899,13 @@ class Client extends MatrixApi {
     return flush;
   }
 
-  Future<void> _boundedSyncStep(String name, Future<void> step) =>
-      step.timeout(
-        syncStepTimeout,
-        onTimeout: () => Logs().w(
-          'Sync clean-up step "$name" exceeded ${syncStepTimeout.inSeconds} s; '
-          'continuing the sync loop while it finishes in the background',
-        ),
-      );
+  Future<void> _boundedSyncStep(String name, Future<void> step) => step.timeout(
+    syncStepTimeout,
+    onTimeout: () => Logs().w(
+      'Sync clean-up step "$name" exceeded ${syncStepTimeout.inSeconds} s; '
+      'continuing the sync loop while it finishes in the background',
+    ),
+  );
 
   /// Use this method only for testing utilities!
   Future<void> handleSync(SyncUpdate sync, {Direction? direction}) async {
