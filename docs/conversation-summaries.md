@@ -19,6 +19,19 @@ currently available linked chats in merged timeline order. The sheet and
 result show how many linked chats the selection covers. A change in which
 chats belong to the conversation invalidates the open request.
 
+**Catch up** tells what happened since the messages were last read, in
+ordinary and merged conversations. It is offered under the "N unread messages"
+divider and in the long-press or right-click menu of an inbox row, for at least 25
+unread readable messages of other people (or three with 2,500 characters
+together, transcripts included), never in a disappearing chat and only when
+the worker supports it. The range starts at the read position at the moment
+the chat, or the menu entry, is opened; the open chat moving its read marker
+does not change it. From the inbox the chat stays closed and unread unless
+**Mark as read** in the sheet is chosen. The tap starts the request at once.
+What others want from the user comes first, then decisions, dates and the
+rest; a line opens the message it comes from. A finished result is kept in memory until the
+next one, so reopening the same range costs nothing.
+
 The result is selectable and can be copied. It is never posted to the group.
 Changing the range starts a new explicit request. Closing or stopping the
 sheet cancels the operation; a provider request already started may still
@@ -43,6 +56,15 @@ output tokens under the same retention rules. In an evaluation of 30 questions
 the old setup (100 messages, no information about who asks) answered 10
 correctly; 500 messages with the requester marked, reply quotes and local times
 answered all 30. Neither model has tools or browsing access.
+
+Catch up uses the same model, reasoning, price caps and single paid request as
+a question, and the ground rules of every prompt. The model returns JSON lines
+with references. A reference is the position of a message in the uploaded
+list; event and room IDs are never uploaded or shown to the model. The
+worker drops references that do not exist or name a message that was already
+read or is the user's own, and lines without any other reference. The device
+checks them again and alone knows which event a position is. An answer that is
+not the requested JSON fails without a second request.
 
 The app marks messages written by the requesting account, by sender ID and
 never by name, so that "me" in a question and "you" in a result are correct.
@@ -69,6 +91,13 @@ Deleted, hidden, protected and unavailable encrypted content is excluded.
 Disappearing conversations are refused. Existing completed private
 transcripts may be included; summarization never requests a transcription or
 downloads attachment contents.
+
+A catch-up reads each linked chat back to its own read position, at most 2,000
+new messages per chat, and up to ten already read messages as marked context.
+When one chat is longer or cannot be loaded that far, all start at the same
+later moment and the result is marked partial. A linked chat with new messages
+that has no known read position or cannot be loaded at all is left out, and
+the partial result says how many there are.
 
 “Whole conversation” means history available to this account, including
 pagination. A bridge may not have imported earlier messages. Results disclose

@@ -74,6 +74,7 @@ import 'package:chatloom/personal/round_video/telegram_round_service.dart';
 import 'package:chatloom/personal/scheduled_composer.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
 import 'package:chatloom/personal/send_warmup.dart';
+import 'package:chatloom/personal/summary/catch_up.dart';
 import 'package:chatloom/personal/summary/conversation_summary.dart';
 import 'package:chatloom/personal/text_split.dart';
 import 'package:chatloom/personal/ui/forward_sheet.dart';
@@ -283,6 +284,10 @@ class _MergedChatPageState extends State<_MergedChatView>
   final _seenRows = <String>{};
   DateTime? _latestSeen;
   bool _readMarkerResolved = false;
+
+  /// Each source's read position before this page marks anything read; also
+  /// of a source that cannot be loaded (Catch up).
+  ReadPositions? _readPositions;
   String? _pendingEvent;
 
   @override
@@ -865,6 +870,11 @@ class _MergedChatPageState extends State<_MergedChatView>
         // Cached rooms can still provide history; missing sources remain retryable.
       }
       if (!mounted) return;
+      _readPositions ??= catchUpPositions(
+        group.members
+            .map((member) => personal.client.getRoomById(member.roomId))
+            .nonNulls,
+      );
       final sources = InboxProjection.snapshot(personal).sourcesOf(group);
       for (final source in sources) {
         if (!source.sendable) _inactive.add(source.member.roomId);
@@ -3645,7 +3655,11 @@ class _MergedChatPageState extends State<_MergedChatView>
                       // subtree unless something the rows render changed.
                       _MergedListGate(
                         revision: (_listRevision, anyRoom.id, theme),
-                        child: ChatEventList(controller: this, hold: _hold),
+                        child: ChatEventList(
+                          controller: this,
+                          hold: _hold,
+                          readPositions: _readPositions ?? const {},
+                        ),
                       ),
                       // The send target's bridge (merged chats send per source).
                       ChatBridgeNotice(room: room),

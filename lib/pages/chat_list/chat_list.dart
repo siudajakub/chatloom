@@ -33,6 +33,7 @@ import 'package:chatloom/personal/personal_search_page.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/push_rule_mirror.dart';
 import 'package:chatloom/personal/share/share_intake.dart';
+import 'package:chatloom/personal/summary/catch_up.dart';
 import 'package:chatloom/personal/ui/chat_preferences_page.dart';
 import 'package:chatloom/personal/ui/forward_sheet.dart';
 import 'package:chatloom/personal/ui/merge_picker_sheet.dart';
@@ -71,6 +72,7 @@ export 'package:chatloom/personal/inbox_row_actions.dart';
 enum ActiveFilter { allChats, unread, groups, messages }
 
 /// The long-press menu of an inbox row, in order (Telegram, Messenger):
+/// Catch up (with [catchUp]: enough new messages to summarise),
 /// Mark as read/unread, Pin/Unpin, Move down/up (an unread chat only),
 /// Mute…/Unmute, Archive/Unarchive, Merge…
 /// (Unmerge on a merged person), Move to Aside/Inbox, Ignore/Restore.
@@ -82,6 +84,7 @@ List<ChatMenuItem<ChatMenuAction>> chatMenuItems(
   Room room, {
   required String pinLabel,
   required String unpinLabel,
+  bool catchUp = false,
 }) {
   final projection = InboxProjection(owner);
   final entity = projection.entityFor(room);
@@ -102,6 +105,12 @@ List<ChatMenuItem<ChatMenuAction>> chatMenuItems(
       owner.ready &&
       !owner.conflicts.containsKey(InboxProjection.movedDownKey(entity));
   return [
+    if (catchUp)
+      const ChatMenuItem(
+        ChatMenuAction.catchUp,
+        Icons.auto_awesome_outlined,
+        'Catch up',
+      ),
     unread
         ? ChatMenuItem(
             ChatMenuAction.read,
@@ -697,6 +706,9 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
     );
   }
 
+  /// True while [chatContextAction] checks what its menu offers.
+  bool _menuOpening = false;
+
   /// Long-press menu of an inbox row (see [chatMenuItems]). Every change
   /// applies at once without a loader; reversible ones offer Undo, a
   /// failure is explained in a snackbar. Leave, block, tags, spaces and low
@@ -707,6 +719,14 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
     final box = posContext.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize) return;
     final anchor = box.localToGlobal(Offset.zero) & box.size;
+    // One menu at a time: the check below may take a moment.
+    if (_menuOpening) return;
+    _menuOpening = true;
+    final catchUp = await offersInboxCatchUp(
+      owner,
+      room,
+    ).whenComplete(() => _menuOpening = false);
+    if (!mounted) return;
     final projection = InboxProjection(owner);
     final l10n = L10n.of(context);
     final title = projection.displayName(room);
@@ -717,7 +737,8 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
       size: NotionSize.avatarSm,
     );
     final action = await showChatActionsMenu(
-      posContext,
+      // The row may be gone by now; the menu opens where it was.
+      posContext.mounted ? posContext : context,
       anchor: anchor,
       title: title,
       avatar: avatar(),
@@ -726,6 +747,7 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
         room,
         pinLabel: l10n.pin,
         unpinLabel: l10n.unpin,
+        catchUp: catchUp,
       ),
     );
     if (action == null || !mounted) return;
@@ -735,6 +757,14 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
     String entity() => InboxProjection(owner).entityFor(room);
 
     switch (action) {
+      case ChatMenuAction.catchUp:
+        await showInboxCatchUp(
+          context,
+          owner,
+          room,
+          onOpenChat: () => onChatTap(room),
+        );
+        return;
       case ChatMenuAction.read:
       case ChatMenuAction.unread:
         applyRowAction(room, action, owner: owner, account: account);

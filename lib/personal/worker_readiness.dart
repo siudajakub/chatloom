@@ -51,6 +51,7 @@ class WorkerReadiness {
   final String? summary;
   final int? summaryVersion;
   final int? summaryQuestions;
+  final int? summaryCatchUp;
 
   /// Own device ids whose journal commands the worker ignores as untrusted
   /// (not pinned, not verified or blocked); empty for older workers.
@@ -75,6 +76,7 @@ class WorkerReadiness {
     this.summary,
     this.summaryVersion,
     this.summaryQuestions,
+    this.summaryCatchUp,
     this.untrustedDevices = const [],
   });
 
@@ -126,6 +128,7 @@ class WorkerReadiness {
       summary: allowed(payload['summary'], {'ready', 'not_configured'}),
       summaryVersion: count(payload['summaryVersion']),
       summaryQuestions: count(payload['summaryQuestions']),
+      summaryCatchUp: count(payload['summaryCatchUp']),
       untrustedDevices: switch (payload['untrustedDevices']) {
         final List<Object?> ids => List.unmodifiable(
           ids.whereType<String>().where((id) => id.length <= 255).take(64),
@@ -161,6 +164,7 @@ class WorkerReadiness {
       other.summary == summary &&
       other.summaryVersion == summaryVersion &&
       other.summaryQuestions == summaryQuestions &&
+      other.summaryCatchUp == summaryCatchUp &&
       _sameList(other.untrustedDevices, untrustedDevices);
 
   static bool _sameList(List<String> a, List<String> b) {
@@ -187,7 +191,7 @@ class WorkerReadiness {
     metadataResync,
     Object.hash(dictation, dictationVersion, summary, deviceApproval),
     summaryVersion,
-    summaryQuestions,
+    Object.hash(summaryQuestions, summaryCatchUp),
     Object.hashAll(untrustedDevices),
   );
 

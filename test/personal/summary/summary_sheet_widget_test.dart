@@ -56,7 +56,9 @@ Future<void> _open(
   Listenable? accessChanges,
   bool Function()? isCurrent,
   bool asking = false,
+  CatchUpActions? catchUp,
 }) async {
+  addTearDown(tester.view.reset);
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
   await tester.pumpWidget(
@@ -88,6 +90,7 @@ Future<void> _open(
                 accessChanges: accessChanges,
                 isCurrent: isCurrent,
                 asking: asking,
+                catchUp: catchUp,
               ),
             ),
           ),
@@ -98,6 +101,124 @@ Future<void> _open(
   await _advance(tester);
   await tester.tap(find.byKey(const ValueKey('summary-open')));
   await _advance(tester);
+}
+
+SummaryResult _caughtUp(List<CatchUpItem>? items) => SummaryResult(
+  text: 'Fictional plain text',
+  model: 'deepseek/deepseek-v4.1-flash',
+  messageCount: 42,
+  startedAt: DateTime.utc(2026, 11, 1, 8),
+  endedAt: DateTime.utc(2026, 11, 3, 12),
+  complete: true,
+  items: items,
+);
+
+void _catchUpTests() {
+  for (final platform in [TargetPlatform.android, TargetPlatform.macOS]) {
+    testWidgets('catch-up starts at once and links lines on $platform', (
+      tester,
+    ) async {
+      final sent = <SummaryRequest>[];
+      final opened = <int>[];
+      await _open(
+        tester,
+        platform: platform,
+        catchUp: CatchUpActions(onOpenMessage: opened.add),
+        runner: (request, _, _) async {
+          sent.add(request);
+          return _caughtUp([
+            CatchUpItem(
+              section: CatchUpSection.also,
+              text: 'Leo shared photos',
+              refs: const [9],
+            ),
+            CatchUpItem(
+              section: CatchUpSection.forYou,
+              text: 'Anna asks for the address',
+              refs: const [7, 8],
+            ),
+            CatchUpItem(
+              section: CatchUpSection.forYou,
+              text: 'A line without a message',
+            ),
+          ]);
+        },
+      );
+      expect(sent.single.purpose, SummaryPurpose.catchUp);
+      expect(find.byKey(const ValueKey('summary-edit')), findsNothing);
+      expect(find.textContaining('42 new messages'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('For you')).dy,
+        lessThan(tester.getTopLeft(find.text('Also')).dy),
+      );
+      await tester.tap(find.text('A line without a message'));
+      await _advance(tester);
+      expect(opened, isEmpty);
+      await tester.ensureVisible(find.text('Anna asks for the address'));
+      await tester.tap(find.text('Anna asks for the address'));
+      await _advance(tester);
+      expect(opened, [7]);
+      expect(find.byType(ConversationSummarySheet), findsNothing);
+      expect(sent, hasLength(1));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('catch-up from the inbox offers the chat and marks nothing', (
+    tester,
+  ) async {
+    var read = 0;
+    var chat = 0;
+    await _open(
+      tester,
+      catchUp: CatchUpActions(
+        onOpenMessage: (_) {},
+        onOpenChat: () => chat++,
+        onMarkRead: () => read++,
+      ),
+      runner: (_, _, _) async => _caughtUp(const []),
+    );
+    expect(find.text(catchUpNothingImportant), findsOneWidget);
+    expect((read, chat), (0, 0));
+    await _tap(tester, 'catch-up-mark-read');
+    expect((read, chat), (1, 0));
+    expect(find.byType(ConversationSummarySheet), findsNothing);
+  });
+
+  testWidgets('catch-up shows plain text of a worker without lines', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      catchUp: CatchUpActions(onOpenMessage: (_) {}),
+      runner: (_, _, _) async => _caughtUp(null),
+    );
+    final rendered = tester.widget<SelectableText>(find.byType(SelectableText));
+    expect(rendered.textSpan!.toPlainText(), contains('Fictional plain text'));
+    expect(find.text(catchUpNothingImportant), findsNothing);
+  });
+
+  testWidgets('a stopped catch-up starts again only when asked', (
+    tester,
+  ) async {
+    var runs = 0;
+    await _open(
+      tester,
+      catchUp: CatchUpActions(onOpenMessage: (_) {}),
+      runner: (_, _, _) {
+        runs++;
+        return Completer<SummaryResult>().future;
+      },
+    );
+    expect(runs, 1);
+    await _tap(tester, 'summary-stop');
+    expect(find.byKey(const ValueKey('catch-up-stopped')), findsOneWidget);
+    expect(find.byKey(const ValueKey('summary-scope-hours')), findsNothing);
+    expect(runs, 1);
+    await _tap(tester, 'summary-generate');
+    expect(runs, 2);
+    await _tap(tester, 'summary-close');
+  });
 }
 
 void _questionTests() {
@@ -217,6 +338,7 @@ Future<void> _capture(WidgetTester tester, String name) async {
 
 void main() {
   _questionTests();
+  _catchUpTests();
   _questionRangeTests();
   setUpAll(() async {
     final text = FontLoader('Roboto');

@@ -27,6 +27,22 @@ typedef SummaryRunner =
       SummaryCancellation cancellation,
     );
 
+/// What a catch-up can lead to. The sheet closes before each of them runs.
+class CatchUpActions {
+  const CatchUpActions({
+    required this.onOpenMessage,
+    this.onOpenChat,
+    this.onMarkRead,
+  });
+
+  /// Shows the message with this [CatchUpItem.refs] number.
+  final ValueChanged<int> onOpenMessage;
+
+  /// Only where the chat is not open yet.
+  final VoidCallback? onOpenChat;
+  final VoidCallback? onMarkRead;
+}
+
 /// A private reading surface opened from a group's conversation menu.
 /// Closing it cancels the current operation and invalidates late completions.
 Future<void> showConversationSummary(
@@ -36,16 +52,22 @@ Future<void> showConversationSummary(
   Listenable? accessChanges,
   bool Function()? isCurrent,
   bool asking = false,
+  CatchUpActions? catchUp,
   String? sourceDescription,
 }) => showNotionSheet<void>(
   context: context,
-  title: asking ? 'Ask about conversation' : 'Conversation summary',
+  title: catchUp != null
+      ? 'Catch up'
+      : asking
+      ? 'Ask about conversation'
+      : 'Conversation summary',
   builder: (context) => ConversationSummarySheet(
     chatName: chatName,
     summarize: summarize,
     accessChanges: accessChanges,
     isCurrent: isCurrent,
     asking: asking,
+    catchUp: catchUp,
     sourceDescription: sourceDescription,
   ),
 );
@@ -58,6 +80,10 @@ class ConversationSummarySheet extends StatefulWidget {
   final Listenable? accessChanges;
   final bool Function()? isCurrent;
   final bool asking;
+
+  /// Not null for a catch-up: it has no options and starts at once, because
+  /// the tap that opened the sheet asked for exactly this range.
+  final CatchUpActions? catchUp;
   final String? sourceDescription;
 
   const ConversationSummarySheet({
@@ -67,6 +93,7 @@ class ConversationSummarySheet extends StatefulWidget {
     this.accessChanges,
     this.isCurrent,
     this.asking = false,
+    this.catchUp,
     this.sourceDescription,
   });
 
@@ -108,6 +135,13 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
     super.initState();
     _amount.text = _amounts[_scope]!;
     widget.accessChanges?.addListener(_accessChanged);
+    if (widget.catchUp != null) {
+      _view = _SummaryView.running;
+      _progress = const SummaryUiProgress(stage: SummaryUiStage.checkingAccess);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _generate();
+      });
+    }
   }
 
   @override
@@ -204,7 +238,7 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
   }
 
   Future<void> _generate() async {
-    if (!_ensureAccess() || _view == _SummaryView.running || !_canSubmit) {
+    if (!_ensureAccess() || _cancellation != null || !_canSubmit) {
       return;
     }
     FocusScope.of(context).unfocus();
@@ -219,6 +253,9 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
       amount: _scope == SummaryScopeKind.all ? 1 : _number!,
       detail: _detail,
       language: _language,
+      purpose: widget.catchUp == null
+          ? SummaryPurpose.summary
+          : SummaryPurpose.catchUp,
       question: widget.asking
           ? SummaryQuestion(
               _question.text.trim(),
@@ -273,6 +310,7 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
         _retryAllowed = !{
           'timeout',
           'paid_request_unknown',
+          'catch_up_empty',
         }.contains(_summaryErrorCode(error));
         _view = _SummaryView.failure;
         _cancellation = null;
@@ -308,6 +346,13 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
       _question.clear();
       _notice = null;
     });
+  }
+
+  /// Closes the sheet, then runs [action] of a catch-up.
+  void _leaveFor(VoidCallback action) {
+    if (!_ensureAccess()) return;
+    Navigator.of(context).pop();
+    action();
   }
 
   Future<void> _copy() async {
@@ -364,7 +409,10 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
                 child: NotionFadeThrough(
                   alignment: Alignment.topCenter,
                   child: switch (_view) {
-                    _SummaryView.options => _options(context),
+                    _SummaryView.options =>
+                      widget.catchUp == null
+                          ? _options(context)
+                          : _stopped(context),
                     _SummaryView.running => _working(context),
                     _SummaryView.result => _output(context, _result!),
                     _SummaryView.failure => _error(context),
@@ -576,6 +624,19 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
     );
   }
 
+  /// A catch-up after Stop: nothing to choose, only to start again.
+  Widget _stopped(BuildContext context) => Padding(
+    key: const ValueKey('catch-up-stopped'),
+    padding: const EdgeInsets.symmetric(vertical: NotionSpace.lg),
+    child: Semantics(
+      liveRegion: true,
+      child: Text(
+        _notice ?? 'Reads the messages you have not read yet.',
+        style: context.notion.typography.calloutMuted,
+      ),
+    ),
+  );
+
   Widget _working(BuildContext context) {
     final tokens = context.notion;
     final stage = _progress.stage;
@@ -619,7 +680,9 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
           )
         else
           Text(
-            'Fetching the range you selected. You can stop at any time.',
+            widget.catchUp == null
+                ? 'Fetching the range you selected. You can stop at any time.'
+                : 'Fetching the messages you missed. You can stop at any time.',
             style: tokens.typography.footnoteMuted,
           ),
         const SizedBox(height: NotionSpace.xl),
@@ -628,6 +691,8 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
         Text(
           stage == SummaryUiStage.waitingWorker
               ? 'Keep this window open while the worker receives your request.'
+              : widget.catchUp != null
+              ? 'Text and available transcripts of these messages go to OpenRouter. Nothing is marked as read.'
               : 'Large conversations can take a little longer.',
           style: tokens.typography.footnoteMuted,
         ),
@@ -643,11 +708,18 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Your summary', style: tokens.typography.heading),
-        const SizedBox(height: NotionSpace.xxs),
+        if (widget.catchUp == null) ...[
+          Text('Your summary', style: tokens.typography.heading),
+          const SizedBox(height: NotionSpace.xxs),
+        ],
         _resultRange(context, result),
-        const SizedBox(height: NotionSpace.lg),
-        SummaryReadableText(text: result.text),
+        // Without items a worker that cannot catch up wrote a plain summary.
+        if (result.items case final items?)
+          ..._catchUpLines(context, items)
+        else ...[
+          const SizedBox(height: NotionSpace.lg),
+          SummaryReadableText(text: result.text),
+        ],
         const SizedBox(height: NotionSpace.lg),
         Text(
           'AI summaries can miss context. Check important decisions against the conversation.',
@@ -664,11 +736,40 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
     );
   }
 
+  /// The sections in their fixed order, what others want from the user first.
+  /// A line opens the message that it comes from.
+  List<Widget> _catchUpLines(BuildContext context, List<CatchUpItem> items) => [
+    if (items.isEmpty)
+      Padding(
+        padding: const EdgeInsets.only(top: NotionSpace.lg),
+        child: Text(
+          catchUpNothingImportant,
+          style: context.notion.typography.callout,
+        ),
+      ),
+    for (final section in CatchUpSection.values)
+      if (items.where((item) => item.section == section).toList()
+          case final lines when lines.isNotEmpty) ...[
+        _label(context, section.title),
+        for (final item in lines)
+          NotionListRow(
+            title: item.text,
+            onTap: item.refs.isEmpty
+                ? null
+                : () => _leaveFor(
+                    () => widget.catchUp!.onOpenMessage(item.refs.first),
+                  ),
+          ),
+      ],
+  ];
+
   Widget _resultRange(BuildContext context, SummaryResult result) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Text(
-        'Read ${result.messageCount} messages · ${_dateRange(context, result)}',
+        widget.catchUp == null
+            ? 'Read ${result.messageCount} messages · ${_dateRange(context, result)}'
+            : '${result.messageCount} new ${result.messageCount == 1 ? 'message' : 'messages'} · ${_dateRange(context, result)}',
         style: context.notion.typography.footnoteMuted,
       ),
       if (!result.complete || result.coverageNote != null) ...[
@@ -695,6 +796,8 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
         icon: Icons.error_outline,
         title: widget.asking
             ? 'Could not answer'
+            : widget.catchUp != null
+            ? 'Could not catch up'
             : 'Could not create the summary',
         message: _failure,
         tone: NotionCalloutTone.warning,
@@ -717,7 +820,11 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
         const SizedBox(height: NotionSpace.xs),
         NotionButton.primary(
           key: const ValueKey('summary-generate'),
-          label: widget.asking ? 'Ask' : 'Summarize',
+          label: widget.catchUp != null
+              ? 'Catch up'
+              : widget.asking
+              ? 'Ask'
+              : 'Summarize',
           expand: true,
           onPressed: _canSubmit ? _generate : null,
         ),
@@ -735,17 +842,31 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
       spacing: NotionSpace.xs,
       runSpacing: NotionSpace.xs,
       children: [
-        NotionButton.ghost(
-          key: const ValueKey('summary-edit'),
-          label: 'Change range',
-          onPressed: _edit,
-        ),
-        NotionButton.primary(
-          key: const ValueKey('summary-copy'),
-          label: _copied ? 'Copied' : 'Copy summary',
-          icon: _copied ? Icons.check : Icons.copy_outlined,
-          onPressed: _copy,
-        ),
+        if (widget.catchUp == null)
+          NotionButton.ghost(
+            key: const ValueKey('summary-edit'),
+            label: 'Change range',
+            onPressed: _edit,
+          ),
+        if (widget.catchUp?.onMarkRead case final markRead?)
+          NotionButton.ghost(
+            key: const ValueKey('catch-up-mark-read'),
+            label: 'Mark as read',
+            onPressed: () => _leaveFor(markRead),
+          ),
+        if (widget.catchUp?.onOpenChat case final openChat?)
+          NotionButton.primary(
+            key: const ValueKey('catch-up-open-chat'),
+            label: 'Open chat',
+            onPressed: () => _leaveFor(openChat),
+          )
+        else
+          NotionButton.primary(
+            key: const ValueKey('summary-copy'),
+            label: _copied ? 'Copied' : 'Copy summary',
+            icon: _copied ? Icons.check : Icons.copy_outlined,
+            onPressed: _copy,
+          ),
       ],
     ),
     _SummaryView.failure => Wrap(
@@ -753,11 +874,18 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
       spacing: NotionSpace.xs,
       runSpacing: NotionSpace.xs,
       children: [
-        NotionButton.ghost(
-          key: const ValueKey('summary-edit'),
-          label: widget.asking ? 'Back to questions' : 'Change range',
-          onPressed: _edit,
-        ),
+        if (widget.catchUp == null)
+          NotionButton.ghost(
+            key: const ValueKey('summary-edit'),
+            label: widget.asking ? 'Back to questions' : 'Change range',
+            onPressed: _edit,
+          )
+        else if (widget.catchUp?.onOpenChat case final openChat?)
+          NotionButton.ghost(
+            key: const ValueKey('catch-up-open-chat'),
+            label: 'Open chat',
+            onPressed: () => _leaveFor(openChat),
+          ),
         if (_retryAllowed)
           NotionButton.primary(
             key: const ValueKey('summary-retry'),
@@ -891,6 +1019,9 @@ String summaryFailureMessage(Object error) {
       'Approve this device in Private sync before starting a request.',
     'questions_not_supported' =>
       'Update the private worker to ask questions about this conversation.',
+    'catch_up_not_supported' =>
+      'Update the private worker to catch up on this conversation.',
+    'catch_up_empty' => 'There are no new readable messages from other people.',
     'rate_limited' => 'The service is busy. Wait a moment, then try again.',
     'budget_exceeded' || 'cost_limit' =>
       'This request exceeds the service’s cost limit. Choose a shorter range.',

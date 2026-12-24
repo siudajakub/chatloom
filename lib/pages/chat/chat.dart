@@ -67,6 +67,7 @@ import 'package:chatloom/personal/round_video/telegram_round_service.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
 import 'package:chatloom/personal/seen_positions.dart';
 import 'package:chatloom/personal/send_warmup.dart';
+import 'package:chatloom/personal/summary/catch_up.dart';
 import 'package:chatloom/personal/text_split.dart';
 import 'package:chatloom/personal/ui/forward_sheet.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -200,6 +201,11 @@ class ChatController extends State<ChatPageWithRoom>
 
   @override
   late String readMarkerEventId;
+
+  /// Where "Catch up" starts: always taken together with
+  /// [readMarkerEventId], before this page marks anything read. Unlike it,
+  /// never the root of a thread.
+  ReadPositions readPositions = const {};
 
   String get roomId => widget.room.id;
 
@@ -494,6 +500,17 @@ class ChatController extends State<ChatPageWithRoom>
       if (live != null) unawaited(_loadThread(live, eventId, root));
     }
     if (focusComposer) inputFocus.requestFocus();
+  }
+
+  /// A jump from another page. A reply that has no row in the channel opens
+  /// its thread.
+  Future<void> _jumpToEvent(Event event) async {
+    final rootId = event.threadOnlyRootId;
+    if (rootId == null) return scrollToEventId(event.eventId);
+    enterThread(rootId);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || activeThreadId != rootId) return;
+    await scrollToEventId(event.eventId, loadContextIfMissing: false);
   }
 
   void closeThread() {
@@ -992,7 +1009,7 @@ class ChatController extends State<ChatPageWithRoom>
       this,
       covers: (room) =>
           room.id == roomId && identical(room.client, this.room.client),
-      jump: (event) => scrollToEventId(event.eventId),
+      jump: _jumpToEvent,
     );
     _loadDraft();
     // "Remove for you" (FX-16): refilter the rows when it changes.
@@ -1042,6 +1059,7 @@ class ChatController extends State<ChatPageWithRoom>
 
     SeenPositions.instance.load(widget.room.client);
     readMarkerEventId = _openingMarker();
+    readPositions = catchUpPositions([room]);
     WidgetsBinding.instance.addObserver(this);
     final preload = widget.timeline == null
         ? ChatTimelinePreload.take(widget.room)
@@ -1121,6 +1139,7 @@ class ChatController extends State<ChatPageWithRoom>
     timelineHold.value = true;
     setTimelineState(() {
       readMarkerEventId = _openingMarker(live: live);
+      readPositions = catchUpPositions([room]);
       _unreadJumpEventId = null;
       newBelow.value = 0;
       _scrolledUp = false;
@@ -1258,6 +1277,7 @@ class ChatController extends State<ChatPageWithRoom>
       // read marker, as Telegram does, instead of at the newest message.
       if (readMarkerEventId.isNotEmpty && readMarkerEventIndex == -1) {
         readMarkerEventId = _openingMarker();
+        readPositions = catchUpPositions([room]);
         readMarkerEventIndex = _rowIndexFor(readMarkerEventId);
         if (!_userNavigated &&
             readMarkerEventId.isNotEmpty &&

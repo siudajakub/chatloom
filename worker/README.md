@@ -201,7 +201,13 @@ worker heartbeat advertises `summary: ready|not_configured` and
 `summaryVersion: 1`. Questions additionally require `summaryQuestions: 1`. A
 question, up to four preceding questions and their answers (each cut to 1,500
 characters) travel with the encrypted source parts.
-The job manifest carries only a question flag. Both tasks require an explicit
+The job manifest carries only a question flag. A catch-up additionally requires
+`summaryCatchUp: 1`. It is a `summary.request` whose request carries
+`purpose: catchUp`; `context: true` marks messages that were already read and
+`requesterNames` (at most three) the user's display names. The result adds
+`items`: `{section, text, refs}`, where a ref is a message's position in the
+uploaded list, counted from 1. An older worker ignores the purpose and writes an
+ordinary summary, which the app shows as text. All three tasks require an explicit
 request from the user.
 
 The app sends selected text and participant display names in authenticated,

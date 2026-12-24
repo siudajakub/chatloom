@@ -18,7 +18,7 @@ class SummaryJournal {
     this.timeout = const Duration(minutes: 5),
   });
 
-  void validate({bool asking = false}) {
+  void validate({bool asking = false, bool catchingUp = false}) {
     if (!isCurrent()) throw const SummaryCancelledException();
     if (!personal.ready) throw const SummaryException('private_sync_required');
     final heartbeat = personal.workerReadiness;
@@ -37,6 +37,9 @@ class SummaryJournal {
     if (asking && (heartbeat.summaryQuestions ?? 0) < 1) {
       throw const SummaryException('summary_questions_not_supported');
     }
+    if (catchingUp && (heartbeat.summaryCatchUp ?? 0) < 1) {
+      throw const SummaryException('summary_catch_up_not_supported');
+    }
   }
 
   Future<SummaryResult> generate({
@@ -48,7 +51,8 @@ class SummaryJournal {
   }) async {
     cancellation.throwIfCancelled();
     final asking = request.question != null;
-    validate(asking: asking);
+    final catchingUp = request.purpose == SummaryPurpose.catchUp;
+    validate(asking: asking, catchingUp: catchingUp);
     final id = 'summary:${const Uuid().v4()}';
     final upload = SummaryUpload.create(
       id: id,
@@ -61,13 +65,13 @@ class SummaryJournal {
     try {
       for (var i = 0; i < upload.parts.length; i++) {
         cancellation.throwIfCancelled();
-        validate(asking: asking);
+        validate(asking: asking, catchingUp: catchingUp);
         final entity = upload.partEntity(i);
         await personal.put(entity, upload.parts[i]);
         stagedParts.add(entity);
       }
       cancellation.throwIfCancelled();
-      validate(asking: asking);
+      validate(asking: asking, catchingUp: catchingUp);
       // Freeze the commitment before awaiting storage: cancellation that
       // races publication must be recorded durably, not drop a local future.
       requested = true;

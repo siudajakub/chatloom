@@ -124,8 +124,9 @@ class SummaryJobs {
       throw const WorkerFailure('invalid_account_or_room');
     }
     if (asking &&
-        request.scope != SummaryScopeKind.all &&
-        request.scope != SummaryScopeKind.messages) {
+        (request.purpose != SummaryPurpose.summary ||
+            (request.scope != SummaryScopeKind.all &&
+                request.scope != SummaryScopeKind.messages))) {
       throw const WorkerFailure('invalid_summary_request');
     }
     final job = <String, dynamic>{
@@ -382,6 +383,7 @@ class SummaryJobs {
         'complete',
         'estimatedCostUsd',
         'coverageNote',
+        'items',
       ])
         if (job.containsKey(key)) key: job[key],
     };

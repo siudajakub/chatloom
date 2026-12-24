@@ -96,6 +96,7 @@ class ChatView extends StatelessWidget {
                     key: ValueKey(controller.activeThreadId),
                     controller: controller,
                     hold: controller.timelineHold,
+                    readPositions: controller.readPositions,
                   ),
           );
           return ChatRoomSignals(

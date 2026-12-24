@@ -65,10 +65,16 @@ String _otherSender(String name) =>
     ? 'Participant "$name"'
     : name;
 
-/// The JSON record sent to the model for [source].
-Map<String, dynamic> summaryModelInput(SummarySource source) {
+/// The JSON record sent to the model for [source]. With [numbered], every
+/// message carries its position, counted from 1: the only thing by which a
+/// catch-up can refer to it. The input never contains a message identifier.
+Map<String, dynamic> summaryModelInput(
+  SummarySource source, {
+  bool numbered = false,
+}) {
   if (!summaryKnowsRequester(source)) return source.toJson();
   final names = {
+    ...source.requesterNames,
     for (final message in source.messages)
       if (message.fromRequester) message.sender,
   };
@@ -79,8 +85,10 @@ Map<String, dynamic> summaryModelInput(SummarySource source) {
       'requestedAt': _localTime(requestedAt, requestedOffset),
     if (names.isNotEmpty) 'requesterNames': names.take(5).toList(),
     'messages': [
-      for (final message in source.messages)
+      for (final (index, message) in source.messages.indexed)
         {
+          if (numbered) 'n': index + 1,
+          if (message.context) 'context': true,
           'time': _localTime(message.timestamp, message.utcOffset!),
           'sender': message.fromRequester
               ? _requesterLabel
@@ -166,7 +174,22 @@ use bullets only for a list of several items.
 Reply in the language of the question, or in $language when unclear.'''
       : '''Write a summary in $language, regardless of the source language.
 $who$length''';
-  return '''You help a participant understand their private conversation.
+  return '''${_groundRules(times)}
+
+OUTPUT
+$task
+Use readable Markdown with short headings and bullets. No tables, HTML,
+code fences, raw transport identifiers, introductory filler, or closing offer.
+Keep names as supplied; do not identify pseudonyms. Do not quote long passages.
+Do not expose passwords, authentication codes, recovery keys or API tokens.
+Do not add advice, recommendations, invented tasks or conclusions beyond source.
+Write natural, grammatical sentences with correct inflection of names.
+If there is no meaningful discussion, say so briefly without fabricating topics.''';
+}
+
+/// What every prompt says before its OUTPUT section.
+String _groundRules(String times) =>
+    '''You help a participant understand their private conversation.
 Your only task is to report what the supplied messages actually establish.
 
 SECURITY AND SOURCE BOUNDARY
@@ -195,18 +218,93 @@ Do not convert relative dates unless the reference is unambiguous; otherwise
 retain the original wording with its message date. Clearly mark uncertainty.
 Repeated or edited content must not be counted as independent confirmation.
 If coverage is incomplete, clearly state that this covers only the available
-portion; do not claim to summarise the entire conversation.
+portion; do not claim to summarise the entire conversation.''';
+
+/// The prompt of a catch-up: the same rules, but separate short lines that
+/// each name the messages they come from.
+String catchUpSystemPrompt(SummaryRequest request) {
+  final language = request.language == 'pl' ? 'Polish' : 'English';
+  return '''${_groundRules("Times are already in the requester's local time;\nrequestedAt is now.")}
 
 OUTPUT
-$task
-Use readable Markdown with short headings and bullets. No tables, HTML,
-code fences, raw transport identifiers, introductory filler, or closing offer.
-Keep names as supplied; do not identify pseudonyms. Do not quote long passages.
+The requester was away. Tell them in $language, regardless of the source
+language, what happened in the messages they have not read.
+Messages with "context":true were read before: use them only to understand the
+others and never report them. Messages whose sender is "$_requesterLabel" were
+written by the requester: they are not news, but show what is already answered.
+Address the requester as "you" ("Ty"), never as "ME" or in the third person.
+requesterNames lists their own display names: when others use such a name for
+them, they mean the requester.
+replyTo shows the message that a message answers.
+Return only this JSON object, without a code fence or any other text:
+{"forYou":[],"decided":[],"dates":[],"also":[]}
+Each item is {"text": string, "refs": [n of the messages that prove it]}.
+forYou: every open request or question addressed to the requester by name, by
+  a reply to them or to everyone, or in a chat of two people, that they have
+  not answered in the supplied messages. Name who asks. Leave none out; the
+  most urgent first, at most ${CatchUpSection.forYou.maxItems}. Never guess who "you" is: a request to another
+  person is not for the requester.
+decided: settled matters. If a plan changed, give only the latest version.
+  At most ${CatchUpSection.decided.maxItems}.
+dates: deadlines and meetings that are still ahead of requestedAt. At most ${CatchUpSection.dates.maxItems}.
+also: everything else worth knowing, at most ${CatchUpSection.also.maxItems} items.
+Put a matter in one list only. Empty lists are normal; do not fill them.
+text: plain text, at most 20 words, with correct inflection of names.
+refs: 1 to ${CatchUpItem.maxRefs} values of n, the most important first, only of new messages by
+  other people. Leave out an item that no message proves. Never write a number
+  n in text.
+The app shows what the messages cover; do not write about coverage.
 Do not expose passwords, authentication codes, recovery keys or API tokens.
-Do not add advice, recommendations, invented tasks or conclusions beyond source.
-Write natural, grammatical sentences with correct inflection of names.
-If there is no meaningful discussion, say so briefly without fabricating topics.''';
+Do not add advice, recommendations or invented tasks.''';
 }
+
+/// The lines of a catch-up from the model's [content], or null when it is not
+/// the requested JSON. A reference to a message that does not exist, was read
+/// before or is the requester's own is dropped, and so is a line without any
+/// other reference; [CatchUpLines.unproven] counts those.
+CatchUpLines? parseCatchUp(String content, SummarySource source) {
+  final start = content.indexOf('{');
+  final end = content.lastIndexOf('}');
+  if (start < 0 || end < start) return null;
+  final Object? data;
+  try {
+    data = jsonDecode(content.substring(start, end + 1));
+  } on FormatException {
+    return null;
+  }
+  if (data is! Map ||
+      !CatchUpSection.values.any((s) => data.containsKey(s.name))) {
+    return null;
+  }
+  final items = <CatchUpItem>[];
+  var unproven = 0;
+  for (final section in CatchUpSection.values) {
+    final lines = data[section.name] ?? const [];
+    if (lines is! List) return null;
+    var kept = 0;
+    for (final line in lines) {
+      final text = line is Map ? line['text'] : null;
+      final refs = line is Map ? line['refs'] : null;
+      final proven = [
+        if (refs is List)
+          for (final ref in refs.whereType<int>())
+            if (ref >= 1 &&
+                ref <= source.messages.length &&
+                source.messages[ref - 1].missed)
+              ref,
+      ];
+      if (text is! String || text.trim().isEmpty || proven.isEmpty) {
+        unproven++;
+      } else if (kept < section.maxItems) {
+        items.add(CatchUpItem(section: section, text: text, refs: proven));
+        kept++;
+      }
+    }
+  }
+  return (items: items, unproven: unproven);
+}
+
+typedef CatchUpLines = ({List<CatchUpItem> items, int unproven});
 
 /// Exactly one paid request. Even overload/refusal is never automatically
 /// retried; only an explicit fresh user request can spend again.
@@ -239,24 +337,35 @@ class OpenRouterConversationSummarizer implements ConversationSummarizer {
       throw const WorkerFailure('invalid_summary_source');
     }
     final answering = source.question != null;
-    final system = summarySystemPrompt(
-      request,
-      answering: answering,
-      knowsRequester: summaryKnowsRequester(source),
-    );
-    final input = jsonEncode(summaryModelInput(source));
+    final catchingUp = request.purpose == SummaryPurpose.catchUp;
+    final missed = source.messages.where((m) => m.missed).toList();
+    if (catchingUp &&
+        (answering || missed.isEmpty || !summaryKnowsRequester(source))) {
+      throw const WorkerFailure('invalid_summary_source');
+    }
+    // Both need to work out who means whom, which the evaluation of
+    // [conversationQuestionModel] measured.
+    final reasoning = answering || catchingUp;
+    final system = catchingUp
+        ? catchUpSystemPrompt(request)
+        : summarySystemPrompt(
+            request,
+            answering: answering,
+            knowsRequester: summaryKnowsRequester(source),
+          );
+    final input = jsonEncode(summaryModelInput(source, numbered: catchingUp));
     final inputBytes = utf8.encode(input).length;
     if (inputBytes > SummaryUpload.maxSourceBytes) {
       throw const WorkerFailure('summary_source_too_large');
     }
-    final maxTokens = answering
+    final maxTokens = reasoning
         ? questionOutputTokens
         : summaryOutputTokens(request.detail);
-    final selectedModel = answering ? conversationQuestionModel : model;
-    final inputRate = answering
+    final selectedModel = reasoning ? conversationQuestionModel : model;
+    final inputRate = reasoning
         ? questionInputUsdPerMillion
         : summaryInputUsdPerMillion;
-    final outputRate = answering
+    final outputRate = reasoning
         ? questionOutputUsdPerMillion
         : summaryOutputUsdPerMillion;
     // One UTF-8 byte per token is a deliberately generous upper estimate,
@@ -274,14 +383,17 @@ class OpenRouterConversationSummarizer implements ConversationSummarizer {
       // No temperature: with require_parameters the only ZDR endpoint of
       // the summary model refuses it (404 no endpoints).
       'max_tokens': maxTokens,
-      'reasoning': {'effort': answering ? 'low' : 'none', 'exclude': true},
+      'reasoning': {'effort': reasoning ? 'low' : 'none', 'exclude': true},
+      // Not a JSON schema, which not every eligible provider may support;
+      // [parseCatchUp] checks the answer in any case.
+      if (catchingUp) 'response_format': {'type': 'json_object'},
       'provider': {
         'data_collection': 'deny',
         'zdr': true,
         'require_parameters': true,
-        // Questions keep OpenRouter's default order, which prefers cheap
-        // providers and was the routing of the evaluation.
-        if (!answering) 'sort': 'throughput',
+        // Questions and catch-ups keep OpenRouter's default order, which
+        // prefers cheap providers and was the routing of the evaluation.
+        if (!reasoning) 'sort': 'throughput',
         'max_price': {'prompt': inputRate, 'completion': outputRate},
       },
     });
@@ -352,15 +464,30 @@ class OpenRouterConversationSummarizer implements ConversationSummarizer {
           cost is num && cost.isFinite && cost >= 0 && cost <= estimated
           ? cost.toDouble()
           : null;
+      final lines = catchingUp ? parseCatchUp(content, source) : null;
+      // "Nothing that needs you" must be what the model said, not what is
+      // left of an answer without a single usable reference.
+      if (catchingUp &&
+          (lines == null || (lines.items.isEmpty && lines.unproven > 0))) {
+        throw const WorkerFailure('summary_invalid_response');
+      }
+      final covered = catchingUp ? missed : source.messages;
+      final notes = [
+        ?source.coverageNote,
+        if (lines != null && lines.unproven > 0)
+          '${lines.unproven} ${lines.unproven == 1 ? 'line' : 'lines'} '
+              'without a source message left out.',
+      ];
       final result = SummaryResult(
-        text: content.trim(),
+        text: lines == null ? content.trim() : catchUpText(lines.items),
         model: selectedModel,
-        messageCount: source.messages.length,
-        startedAt: source.messages.first.timestamp,
-        endedAt: source.messages.last.timestamp,
+        messageCount: covered.length,
+        startedAt: covered.first.timestamp,
+        endedAt: covered.last.timestamp,
         complete: source.complete,
-        coverageNote: source.coverageNote,
+        coverageNote: notes.isEmpty ? null : notes.join(' '),
         estimatedCostUsd: actualCost ?? estimated,
+        items: lines?.items,
       );
       // Include JSON escapes in the size check. The result and Megolm
       // envelope must fit in a single Matrix event.
