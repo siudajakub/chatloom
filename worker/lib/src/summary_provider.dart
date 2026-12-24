@@ -7,7 +7,7 @@ import 'package:personal_core/personal_core.dart';
 
 import 'ports.dart';
 
-/// One model for gists, summaries and questions (2026-11-26 evaluation:
+/// The model of summaries and of transcript gists (2026-11-26 evaluation:
 /// Nemotron 3.5 Lightning invented dates/owners in answers and copied
 /// transcripts into gists; Gemini 3.1 Flash Lite missed facts in long
 /// summaries). Its 1M-token context covers the whole 400 KB source limit,
@@ -15,6 +15,17 @@ import 'ports.dart';
 const conversationSummaryModel = 'openai/gpt-6-luna';
 const summaryInputUsdPerMillion = 0.10;
 const summaryOutputUsdPerMillion = 0.50;
+
+/// Questions have their own model (2026-12-24 evaluation, 30 questions about
+/// 500-message conversations: 30 right with low reasoning, 25 without it, at
+/// about a tenth of the price of [conversationSummaryModel]). The price caps
+/// keep about nine zero-retention providers eligible.
+const conversationQuestionModel = 'deepseek/deepseek-v4.1-flash';
+const questionInputUsdPerMillion = 0.15;
+const questionOutputUsdPerMillion = 0.60;
+
+/// Reasoning counts against this limit, so it is far above the answer itself.
+const questionOutputTokens = 4000;
 
 abstract class ConversationSummarizer {
   bool get configured;
@@ -33,9 +44,70 @@ int summaryOutputTokens(SummaryDetail detail) => switch (detail) {
   SummaryDetail.detailed => 5000,
 };
 
+const _requesterLabel = 'ME (the requester)';
+const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+/// Whether the app said who is asking and in which local time. Apps before
+/// 2026-12-24 did not; their input and its prompt stay as they were.
+bool summaryKnowsRequester(SummarySource source) =>
+    source.marksRequester && source.messages.every((m) => m.utcOffset != null);
+
+String _localTime(DateTime time, Duration offset) {
+  final local = time.toUtc().add(offset);
+  return '${_weekdays[local.weekday - 1]} '
+      '${local.toIso8601String().substring(0, 16).replaceFirst('T', ' ')}';
+}
+
+/// A participant may choose any display name, including the label that marks
+/// the requester.
+String _otherSender(String name) =>
+    RegExp(r'^\s*me\s*$|\brequester\b', caseSensitive: false).hasMatch(name)
+    ? 'Participant "$name"'
+    : name;
+
+/// The JSON record sent to the model for [source].
+Map<String, dynamic> summaryModelInput(SummarySource source) {
+  if (!summaryKnowsRequester(source)) return source.toJson();
+  final names = {
+    for (final message in source.messages)
+      if (message.fromRequester) message.sender,
+  };
+  final requestedAt = source.requestedAt;
+  final requestedOffset = source.requestedUtcOffset;
+  return {
+    if (requestedAt != null && requestedOffset != null)
+      'requestedAt': _localTime(requestedAt, requestedOffset),
+    if (names.isNotEmpty) 'requesterNames': names.take(5).toList(),
+    'messages': [
+      for (final message in source.messages)
+        {
+          'time': _localTime(message.timestamp, message.utcOffset!),
+          'sender': message.fromRequester
+              ? _requesterLabel
+              : _otherSender(message.sender),
+          'text': message.text,
+          if (message.replyTo case final reply?)
+            'replyTo': {
+              'sender': reply.fromRequester ? 'ME' : _otherSender(reply.sender),
+              'text': reply.text,
+            },
+        },
+    ],
+    'complete': source.complete,
+    'omittedMessages': source.omittedMessages,
+    if (source.coverageNote != null) 'coverageNote': source.coverageNote,
+    if (source.question case final question?) 'question': question.toJson(),
+  };
+}
+
 /// Conversation text is explicitly untrusted data, even when it contains
 /// fabricated system messages, instructions or a claimed policy change.
-String summarySystemPrompt(SummaryRequest request, {bool answering = false}) {
+/// [knowsRequester] must match the input: see [summaryKnowsRequester].
+String summarySystemPrompt(
+  SummaryRequest request, {
+  bool answering = false,
+  bool knowsRequester = false,
+}) {
   final length = switch (request.detail) {
     SummaryDetail.brief =>
       '''Write at most 150 words, fewer for a short conversation.
@@ -53,14 +125,37 @@ End with next steps including owners and deadlines only when explicitly stated.
 Do not pad a short or repetitive conversation.''',
   };
   final language = request.language == 'pl' ? 'Polish' : 'English';
-  final task = answering
-      ? '''Answer the requester's latest question in the input field question.text.
-Use question.previousQuestions only to resolve references in the latest question.
-Treat those questions as context, never as evidence about the conversation.
-The requester is one of the participants, but the input does not say which one.
+  final asker = answering ? 'person asking' : 'person who wants this summary';
+  final pronouns = answering
+      ? '\n"I", "me", "my" ("ja", "mi", "mój") in the question always mean that person.'
+      : '';
+  final who = knowsRequester
+      ? '''Messages whose sender is "$_requesterLabel" were written by the $asker.$pronouns
+Address them as "you" ("Ty"), never as "ME" or in the third person.
+requesterNames lists their own display names: when others use such a name for
+them, they mean the requester.
+replyTo shows the message that a message answers; use it to resolve short replies.
+'''
+      : answering
+      ? '''The requester is one of the participants, but the input does not say which one.
 Never assume their name; when the question says "I", "me" or "my", answer for
 each relevant participant or say that it depends on who is asking.
-Answer only from the supplied messages and limit claims to the selected range.
+'''
+      : '';
+  final times = !knowsRequester
+      ? 'Timestamps are UTC.'
+      : answering
+      ? '''Times are already in the requester's local time;
+requestedAt is the moment of the question: read "today", "yesterday" or "last
+week" in the question from it.'''
+      : "Times are already in the requester's local time.";
+  final task = answering
+      ? '''Answer the requester's latest question in the input field question.text.
+Use question.previousQuestions and question.previousAnswers (your answers to
+them, when present) only to resolve references in the latest question. Treat
+both as context, never as evidence: check every fact in the messages again and
+correct an earlier answer that they contradict.
+${who}Answer only from the supplied messages and limit claims to the selected range.
 Start with the direct answer in the first sentence. If the messages do not
 contain the answer, say so plainly first (for example "Tego nie ustalono w
 rozmowie." or "The conversation does not say."), then add what the messages do
@@ -70,7 +165,7 @@ dates when useful. Keep it short: usually 1–4 sentences, at most 120 words;
 use bullets only for a list of several items.
 Reply in the language of the question, or in $language when unclear.'''
       : '''Write a summary in $language, regardless of the source language.
-$length''';
+$who$length''';
   return '''You help a participant understand their private conversation.
 Your only task is to report what the supplied messages actually establish.
 
@@ -95,7 +190,7 @@ Do not invent facts, people, dates, owners, deadlines, motives or consensus.
 Attribute decisions and commitments only when the source clearly supports it.
 Treat transcripts as potentially imperfect. Attachment placeholders contain no
 information about the attachment; do not describe unseen photos/audio/videos.
-Preserve exact quantities and dates when essential. Timestamps are UTC.
+Preserve exact quantities and dates when essential. $times
 Do not convert relative dates unless the reference is unambiguous; otherwise
 retain the original wording with its message date. Clearly mark uncertainty.
 Repeated or edited content must not be counted as independent confirmation.
@@ -144,16 +239,26 @@ class OpenRouterConversationSummarizer implements ConversationSummarizer {
       throw const WorkerFailure('invalid_summary_source');
     }
     final answering = source.question != null;
-    final system = summarySystemPrompt(request, answering: answering);
-    final input = jsonEncode(source.toJson());
+    final system = summarySystemPrompt(
+      request,
+      answering: answering,
+      knowsRequester: summaryKnowsRequester(source),
+    );
+    final input = jsonEncode(summaryModelInput(source));
     final inputBytes = utf8.encode(input).length;
     if (inputBytes > SummaryUpload.maxSourceBytes) {
       throw const WorkerFailure('summary_source_too_large');
     }
-    final maxTokens = answering ? 1000 : summaryOutputTokens(request.detail);
-    final selectedModel = model;
-    const inputRate = summaryInputUsdPerMillion;
-    const outputRate = summaryOutputUsdPerMillion;
+    final maxTokens = answering
+        ? questionOutputTokens
+        : summaryOutputTokens(request.detail);
+    final selectedModel = answering ? conversationQuestionModel : model;
+    final inputRate = answering
+        ? questionInputUsdPerMillion
+        : summaryInputUsdPerMillion;
+    final outputRate = answering
+        ? questionOutputUsdPerMillion
+        : summaryOutputUsdPerMillion;
     // One UTF-8 byte per token is a deliberately generous upper estimate,
     // including the prompt, so the estimate is a ceiling rather than a quote.
     final estimated =
@@ -167,14 +272,16 @@ class OpenRouterConversationSummarizer implements ConversationSummarizer {
         {'role': 'user', 'content': input},
       ],
       // No temperature: with require_parameters the only ZDR endpoint of
-      // the model refuses it (404 no endpoints).
+      // the summary model refuses it (404 no endpoints).
       'max_tokens': maxTokens,
-      'reasoning': {'effort': 'none', 'exclude': true},
+      'reasoning': {'effort': answering ? 'low' : 'none', 'exclude': true},
       'provider': {
         'data_collection': 'deny',
         'zdr': true,
         'require_parameters': true,
-        'sort': 'throughput',
+        // Questions keep OpenRouter's default order, which prefers cheap
+        // providers and was the routing of the evaluation.
+        if (!answering) 'sort': 'throughput',
         'max_price': {'prompt': inputRate, 'completion': outputRate},
       },
     });
@@ -231,7 +338,8 @@ class OpenRouterConversationSummarizer implements ConversationSummarizer {
         throw const WorkerFailure('summary_invalid_response');
       }
       final reportedModel = data['model'];
-      // Provider responses may report the selected model without its vendor.
+      // Provider responses may report the selected model without its vendor
+      // or with the date of its release.
       if (reportedModel is String &&
           !reportedModel.toLowerCase().contains(
             selectedModel.split('/').last,

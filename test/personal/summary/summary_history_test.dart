@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:chatloom/personal/summary/summary_history.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ SummaryHistoryEntry _entry(
   String? omission,
   String? text,
   bool attachment = false,
+  bool fromRequester = false,
 }) {
   final timestamp = _now.subtract(Duration(hours: age));
   return SummaryHistoryEntry(
@@ -27,6 +29,7 @@ SummaryHistoryEntry _entry(
             timestamp: timestamp,
             sender: 'Fixture participant',
             text: text ?? 'Fixture message $age',
+            fromRequester: fromRequester,
           )
         : null,
   );
@@ -78,6 +81,8 @@ class _Client extends Client {
   String get userID => '@owner:example.invalid';
 }
 
+Duration _plusOne(DateTime _) => const Duration(hours: 1);
+
 void main() {
   const collector = SummaryHistoryCollector();
   Future<SummarySource> collect(_Source source, SummaryRequest request) =>
@@ -126,7 +131,7 @@ void main() {
         roomId: '!second:example.invalid',
       );
       final first = _Source([
-        [_entry(0, id: 'same-fixture-id'), _entry(3)],
+        [_entry(0, id: 'same-fixture-id', fromRequester: true), _entry(3)],
         [_entry(6)],
       ]);
       final second = _Source([
@@ -146,6 +151,7 @@ void main() {
         'Fixture message 0',
       ]);
       expect(result.omittedMessages, 1);
+      expect(result.messages.map((m) => m.fromRequester), [false, true]);
       expect(first.page, 0);
       expect(second.page, 1);
       expect(first.disposed && second.disposed, isTrue);
@@ -232,69 +238,239 @@ void main() {
     expect(result.coverageNote, contains('Only 2 of the requested 10'));
   });
 
-  test(
-    'stalled pagination refuses to label a partial whole conversation',
-    () async {
-      final source = _Source([
-        [_entry(0)],
-      ], stall: true);
-      await expectLater(
-        collect(source, const SummaryRequest(scope: SummaryScopeKind.all)),
-        throwsA(
-          isA<SummaryException>().having(
-            (e) => e.code,
-            'code',
-            'summary_history_incomplete',
-          ),
+  const everything = SummaryRequest(scope: SummaryScopeKind.all);
+  // Reaches past every fixture, so only an exact range can fail.
+  const exactDays = SummaryRequest(scope: SummaryScopeKind.days, amount: 30);
+  final asking = SummaryRequest(
+    amount: 500,
+    question: SummaryQuestion('When do we meet?'),
+  );
+  Matcher fails(String code) => throwsA(
+    isA<SummaryException>()
+        .having((e) => e.code, 'code', code)
+        .having(
+          (e) => e.toString(),
+          'safe error',
+          isNot(contains('sensitive')),
         ),
-      );
-      expect(source.disposed, true);
-    },
   );
 
-  test('page bound refuses silently truncated history', () async {
-    final source = _Source([
-      [_entry(0)],
-      [_entry(1)],
-      [_entry(2)],
-    ]);
-    await expectLater(
-      const SummaryHistoryCollector(maxPages: 1).collect(
-        source: source,
-        request: const SummaryRequest(scope: SummaryScopeKind.all),
-        now: _now,
-      ),
-      throwsA(
-        isA<SummaryException>().having(
-          (e) => e.code,
-          'code',
-          'summary_history_incomplete',
-        ),
-      ),
-    );
-    expect(source.disposed, true);
-  });
+  group('older history that cannot be loaded', () {
+    final cases =
+        <String, (_Source Function(), SummaryHistoryCollector, String)>{
+          'stalled pagination': (
+            () => _Source([
+              [_entry(0), _entry(1)],
+            ], stall: true),
+            const SummaryHistoryCollector(utcOffsetAt: _plusOne),
+            'summary_history_incomplete',
+          ),
+          'page bound': (
+            () => _Source([
+              [_entry(0)],
+              [_entry(1)],
+              [_entry(2)],
+            ]),
+            const SummaryHistoryCollector(maxPages: 1, utcOffsetAt: _plusOne),
+            'summary_history_incomplete',
+          ),
+          'SDK failure': (
+            () => _Source([
+              [_entry(0), _entry(1)],
+              [_entry(2)],
+            ], failure: StateError('sensitive SDK response fixture')),
+            const SummaryHistoryCollector(utcOffsetAt: _plusOne),
+            'summary_history_incomplete',
+          ),
+          'timeout': (
+            () => _Source([
+              [_entry(0), _entry(1)],
+              [_entry(2)],
+            ])..pending = Completer<void>(),
+            const SummaryHistoryCollector(
+              pageTimeout: Duration(milliseconds: 10),
+              utcOffsetAt: _plusOne,
+            ),
+            'history_timeout',
+          ),
+        };
+    for (final MapEntry(key: name, value: (create, collector, code))
+        in cases.entries) {
+      test('$name keeps the newest part and says from when', () async {
+        for (final request in [everything, asking]) {
+          final source = create();
+          final result = await collector.collect(
+            source: source,
+            request: request,
+            now: _now,
+          );
+          expect(result.messages.map((m) => m.text), [
+            'Fixture message 1',
+            'Fixture message 0',
+          ]);
+          expect(result.complete, false);
+          // 11:00 UTC, in the user's time.
+          expect(result.coverageNote, contains('from 2026-11-03 12:00'));
+          expect(result.coverageNote, contains('could not be loaded'));
+          expect(result.coverageNote, isNot(contains('sensitive')));
+          expect(source.disposed, true);
+        }
+      });
 
-  test(
-    'SDK failures become safe errors without forwarding sensitive detail',
-    () async {
+      test('$name is an error for an exact summary range', () async {
+        for (final request in [exactDays, const SummaryRequest(amount: 50)]) {
+          final source = create();
+          await expectLater(
+            collector.collect(source: source, request: request, now: _now),
+            fails(code),
+          );
+          expect(source.disposed, true);
+        }
+      });
+    }
+
+    test('nothing readable keeps the original error', () async {
+      final source = _Source([
+        [_entry(0, omission: 'encrypted')],
+      ], stall: true);
+      await expectLater(
+        collect(source, everything),
+        fails('summary_history_incomplete'),
+      );
+    });
+
+    test('a lost lock or account is never a partial result', () async {
       final source = _Source([
         [_entry(0)],
         [_entry(1)],
-      ], failure: StateError('sensitive SDK response fixture'));
-      await expectLater(
-        collect(source, const SummaryRequest(scope: SummaryScopeKind.all)),
-        throwsA(
-          isA<SummaryException>().having(
-            (e) => e.toString(),
-            'safe error',
-            isNot(contains('sensitive')),
-          ),
-        ),
-      );
+      ], failure: const SummaryException('summary_locked'));
+      await expectLater(collect(source, everything), fails('summary_locked'));
       expect(source.disposed, true);
-    },
-  );
+    });
+  });
+
+  group('range over the size limit', () {
+    int bytes(SummarySource value) =>
+        utf8.encode(jsonEncode(value.toJson())).length;
+    _Source large() => _Source([
+      [for (var i = 0; i < 20; i++) _entry(i, text: 'ą' * 100)],
+      [for (var i = 20; i < 40; i++) _entry(i, text: 'ą' * 100)],
+    ]);
+    const small = SummaryHistoryCollector(
+      maxSourceBytes: 3000,
+      utcOffsetAt: _plusOne,
+    );
+
+    test('a question and a whole summary keep the newest that fits', () async {
+      for (final request in [everything, asking]) {
+        final result = await small.collect(
+          source: large(),
+          request: request,
+          now: _now,
+        );
+        expect(bytes(result), lessThanOrEqualTo(3000));
+        // Another message of about 280 bytes would not fit.
+        expect(bytes(result), greaterThan(2400));
+        expect(result.messages.last.timestamp, _now);
+        final from = result.messages.first.timestamp
+            .add(const Duration(hours: 1))
+            .toIso8601String()
+            .substring(0, 16)
+            .replaceFirst('T', ' ');
+        expect(result.complete, false);
+        expect(result.coverageNote, contains('from $from'));
+        expect(result.coverageNote, contains('did not fit in one request'));
+        expect(
+          result.coverageNote,
+          isNot(contains('Covers history available')),
+        );
+      }
+    });
+
+    test('counts only the omissions inside the part that is read', () async {
+      final result = await small.collect(
+        source: _Source([
+          [
+            _entry(0),
+            _entry(1, omission: 'encrypted'),
+            for (var i = 2; i < 20; i++) _entry(i, text: 'ą' * 100),
+            _entry(20, omission: 'deleted'),
+          ],
+        ]),
+        request: everything,
+        now: _now,
+      );
+      expect(result.omittedMessages, 1);
+      expect(result.coverageNote, isNot(contains('deleted')));
+    });
+
+    test('an exact summary range is refused, not shortened', () async {
+      for (final request in [const SummaryRequest(amount: 40), exactDays]) {
+        await expectLater(
+          small.collect(source: large(), request: request, now: _now),
+          fails('source_too_large'),
+        );
+      }
+    });
+
+    test('one message over the limit is an error in every range', () async {
+      for (final request in [everything, asking]) {
+        await expectLater(
+          small.collect(
+            source: _Source([
+              [_entry(0, text: 'x' * 4000)],
+            ]),
+            request: request,
+            now: _now,
+          ),
+          fails('source_too_large'),
+        );
+      }
+    });
+  });
+
+  test('marks the requester and local time at each message', () async {
+    final summer = DateTime.utc(2026, 10, 24, 12);
+    final result =
+        await SummaryHistoryCollector(
+          utcOffsetAt: (time) => Duration(
+            hours: time.isBefore(DateTime.utc(2026, 10, 25, 1)) ? 2 : 1,
+          ),
+        ).collect(
+          source: _Source([
+            [
+              SummaryHistoryEntry(
+                id: 'own',
+                timestamp: _now,
+                message: SummaryMessage(
+                  timestamp: _now,
+                  sender: 'Fixture owner',
+                  text: 'Yes',
+                  fromRequester: true,
+                  replyTo: SummaryReply(sender: 'Contact', text: 'Friday?'),
+                ),
+              ),
+              SummaryHistoryEntry(
+                id: 'other',
+                timestamp: summer,
+                message: SummaryMessage(
+                  timestamp: summer,
+                  sender: 'Contact',
+                  text: 'Friday?',
+                ),
+              ),
+            ],
+          ]),
+          request: asking,
+          now: _now,
+        );
+    expect(result.marksRequester, true);
+    expect(result.requestedAt, _now);
+    expect(result.requestedUtcOffset, const Duration(hours: 1));
+    expect(result.messages.map((m) => m.utcOffset?.inHours), [2, 1]);
+    expect(result.messages.map((m) => m.fromRequester), [false, true]);
+    expect(result.messages.last.replyTo?.text, 'Friday?');
+  });
 
   test('cancel stops a pending page immediately and disposes source', () async {
     final source = _Source([
@@ -443,12 +619,14 @@ void main() {
       Event source, {
       String? transcript,
       bool hidden = false,
+      SummaryReply? replyTo,
     }) => MatrixSummaryHistorySource.project(
       source,
       timeline: timeline,
       sender: 'Fixture participant',
       transcript: transcript,
       hidden: hidden,
+      replyTo: replyTo,
     );
 
     test('edited content replaces original without counting edit events', () {
@@ -474,6 +652,95 @@ void main() {
         },
       });
       expect(project(source)?.message?.text, 'Actual new reply');
+    });
+
+    group('quote of the answered message', () {
+      Event replyTo(String id) => event({
+        'msgtype': 'm.text',
+        'body': '> <@contact:example.invalid> Network quote\n\nYes',
+        'm.relates_to': {
+          'm.in_reply_to': {'event_id': id},
+        },
+      }, id: r'$reply');
+      SummaryReply? quote(Event? quoted, {bool hidden = false}) =>
+          MatrixSummaryHistorySource.quote(
+            replyTo(r'$quoted'),
+            loaded: {if (quoted != null) quoted.eventId: quoted},
+            read: (event) => project(event, hidden: hidden)?.message,
+          );
+      Event text(Map<String, dynamic> extra) => event({
+        'msgtype': 'm.text',
+        'body': 'Shall we meet? ${'x' * 500}',
+        ...extra,
+      }, id: r'$quoted');
+
+      test('is short and names its sender', () {
+        final reply = quote(text({}))!;
+        expect(reply.sender, 'Fixture participant');
+        expect(reply.text, startsWith('Shall we meet?'));
+        expect(reply.text.length, SummaryReply.maxLength);
+        expect(
+          project(replyTo(r'$quoted'), replyTo: reply)!.message!.replyTo,
+          same(reply),
+        );
+      });
+
+      test('never comes from content that may not be sent', () {
+        expect(quote(null), null, reason: 'not loaded');
+        expect(quote(text({}), hidden: true), null, reason: 'hidden');
+        for (final protection in [
+          {
+            'com.beeper.disappearing_timer': {
+              'type': 'after_send',
+              'timer': 60000,
+            },
+          },
+          {'com.beeper.view_once': true},
+          {'protected_content': true},
+        ]) {
+          expect(quote(text(protection)), null, reason: '$protection');
+        }
+        expect(
+          quote(
+            event(
+              {},
+              id: r'$quoted',
+              unsigned: {
+                'redacted_because': {
+                  'type': EventTypes.Redaction,
+                  'event_id': r'$redaction',
+                  'sender': '@contact:example.invalid',
+                  'origin_server_ts': _now.millisecondsSinceEpoch,
+                  'content': {'redacts': r'$quoted'},
+                },
+              },
+            ),
+          ),
+          null,
+          reason: 'deleted',
+        );
+      });
+
+      test('a thread fallback is not a reply', () {
+        final inThread = event({
+          'msgtype': 'm.text',
+          'body': 'Yes',
+          'm.relates_to': {
+            'rel_type': 'm.thread',
+            'event_id': r'$root',
+            'is_falling_back': true,
+            'm.in_reply_to': {'event_id': r'$quoted'},
+          },
+        });
+        expect(
+          MatrixSummaryHistorySource.quote(
+            inThread,
+            loaded: {r'$quoted': text({})},
+            read: (event) => project(event)?.message,
+          ),
+          null,
+        );
+      });
     });
 
     test('a media filename is a placeholder rather than invented content', () {

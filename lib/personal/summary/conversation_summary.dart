@@ -136,10 +136,8 @@ Future<void> _showConversationAssistant(
       cancellation.throwIfCancelled();
       final source = sourceDescription == null
           ? history
-          : SummarySource(
-              messages: history.messages,
+          : history.withCoverage(
               complete: history.complete && linkedRoomCount == rooms.length,
-              omittedMessages: history.omittedMessages,
               coverageNote: [
                 sourceDescription,
                 ?history.coverageNote,

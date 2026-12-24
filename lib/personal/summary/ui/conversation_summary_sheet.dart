@@ -76,12 +76,14 @@ class ConversationSummarySheet extends StatefulWidget {
 }
 
 class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
-  final _amount = TextEditingController(text: '100');
+  final _amount = TextEditingController();
   final _question = TextEditingController();
   final _answers = <(String, SummaryResult)>[];
   final _scroll = ScrollController();
-  final _amounts = <SummaryScopeKind, String>{
-    SummaryScopeKind.messages: '100',
+  // An answer is often further back than what a summary has to cover, and a
+  // question costs a fraction of a cent.
+  late final _amounts = <SummaryScopeKind, String>{
+    SummaryScopeKind.messages: widget.asking ? '500' : '100',
     SummaryScopeKind.hours: '24',
     SummaryScopeKind.days: '7',
   };
@@ -104,6 +106,7 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
   @override
   void initState() {
     super.initState();
+    _amount.text = _amounts[_scope]!;
     widget.accessChanges?.addListener(_accessChanged);
   }
 
@@ -207,6 +210,10 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
     FocusScope.of(context).unfocus();
     final cancellation = SummaryCancellation();
     final generation = ++_generation;
+    final previous = _answers.reversed
+        .take(SummaryQuestion.maxPrevious)
+        .toList()
+        .reversed;
     final request = SummaryRequest(
       scope: _scope,
       amount: _scope == SummaryScopeKind.all ? 1 : _number!,
@@ -215,11 +222,8 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
       question: widget.asking
           ? SummaryQuestion(
               _question.text.trim(),
-              previousQuestions: _answers.reversed
-                  .take(SummaryQuestion.maxPrevious)
-                  .map((turn) => turn.$1)
-                  .toList()
-                  .reversed,
+              previousQuestions: previous.map((turn) => turn.$1),
+              previousAnswers: previous.map((turn) => turn.$2.text),
             )
           : null,
     );
@@ -384,7 +388,8 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
   Widget _options(BuildContext context) {
     final tokens = context.notion;
     final presets = switch (_scope) {
-      SummaryScopeKind.messages => [50, 100, 250, 500],
+      SummaryScopeKind.messages =>
+        widget.asking ? [100, 250, 500, 1000] : [50, 100, 250, 500],
       SummaryScopeKind.hours => [1, 6, 12, 24],
       SummaryScopeKind.days => [1, 3, 7, 30],
       SummaryScopeKind.all => <int>[],
@@ -448,7 +453,7 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
             alignment: Alignment.topCenter,
             child: _scope == SummaryScopeKind.all
                 ? Text(
-                    'All history imported into this account. Messages from before the bridge import may be unavailable. An incomplete history download must be retried or narrowed.',
+                    'All history imported into this account. Messages from before the bridge import may be unavailable. If it is too long for one request, the newest part is read and the result says from when.',
                     key: const ValueKey('summary-entire-history'),
                     style: tokens.typography.footnoteMuted,
                   )
@@ -562,8 +567,8 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
         if (!hasAnswers)
           Text(
             widget.asking
-                ? 'OpenRouter receives your question, up to four earlier questions, and readable text and transcripts from the selected range. The conversation receives no reply.'
-                : 'OpenRouter receives readable text and available transcripts. Media include their type and caption. Longer ranges cost more.',
+                ? 'OpenRouter receives your question, up to four earlier questions with their answers, and readable text and transcripts from the selected range, with short quotes of messages they reply to. The conversation receives no reply.'
+                : 'OpenRouter receives readable text and available transcripts, with short quotes of messages they reply to. Media include their type and caption. Longer ranges cost more.',
             key: const ValueKey('summary-provider-note'),
             style: tokens.typography.footnoteMuted,
           ),
@@ -663,7 +668,7 @@ class _ConversationSummarySheetState extends State<ConversationSummarySheet> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Text(
-        '${result.messageCount} messages · ${_dateRange(context, result)}',
+        'Read ${result.messageCount} messages · ${_dateRange(context, result)}',
         style: context.notion.typography.footnoteMuted,
       ),
       if (!result.complete || result.coverageNote != null) ...[
@@ -858,9 +863,9 @@ String summaryFailureMessage(Object error) {
   final code = _summaryErrorCode(error);
   return switch (code) {
     'history_incomplete' || 'incomplete_history' || 'partial_history' =>
-      'The complete range could not be read. Choose fewer messages or a shorter time range and try again.',
+      'The complete range could not be read. Check the connection and try again, or choose fewer messages or a shorter time range.',
     'history_timeout' =>
-      'Loading the conversation took too long. Choose a shorter range and try again.',
+      'Loading the conversation took too long. Check the connection and try again, or choose a shorter range.',
     'source_timeout' =>
       'The private worker did not receive every part of the request. Check private sync and try again.',
     'input_too_large' || 'source_too_large' || 'request_too_large' =>
@@ -870,17 +875,16 @@ String summaryFailureMessage(Object error) {
     'disappearing_messages' ||
     'disappearing_room' => 'Disappearing conversations are excluded.',
     'worker_unavailable' || 'worker_offline' || 'worker_timeout' =>
-      'The summary service is unavailable. Check the connection and try again later.',
+      'The private worker is unavailable. Check the connection and try again later.',
     'timeout' || 'paid_request_unknown' =>
       'The service did not confirm a result. The request may still be running and may have a cost. Check the connection before you try again.',
-    'locked' =>
-      'Unlock the app, then open the conversation again to create a summary.',
+    'locked' => 'Unlock the app, then open the conversation and try again.',
     'account_unavailable' =>
-      'This conversation is no longer available on the current account. Open it again before creating a summary.',
+      'This conversation is no longer available on the current account. Open it again and retry.',
     'private_sync_required' || 'storage_unavailable' =>
-      'Connect private sync in Advanced settings to use conversation summaries.',
-    'not_configured' ||
-    'missing_api_key' => 'The private worker needs summary configuration.',
+      'Connect private sync in Advanced settings to use summaries and questions.',
+    'not_configured' || 'missing_api_key' =>
+      'The private worker is not set up for summaries and questions. Add its OpenRouter key, then try again.',
     'provider_unavailable' =>
       'OpenRouter has no eligible provider right now. Try again later.',
     'device_not_approved' =>
@@ -889,7 +893,7 @@ String summaryFailureMessage(Object error) {
       'Update the private worker to ask questions about this conversation.',
     'rate_limited' => 'The service is busy. Wait a moment, then try again.',
     'budget_exceeded' || 'cost_limit' =>
-      'This summary exceeds the service’s cost limit. Choose a shorter range.',
+      'This request exceeds the service’s cost limit. Choose a shorter range.',
     'auth_failed' || 'payment_required' =>
       'The summary service cannot access OpenRouter. Its provider access or balance needs attention before retrying.',
     'invalid_response' || 'output_incomplete' || 'model_mismatch' =>
@@ -905,7 +909,7 @@ String summaryFailureMessage(Object error) {
       'This selection could not be prepared. Change the range and try again.',
     'cancelled' => 'The request was stopped. You can try again.',
     _ =>
-      'The summary could not be completed. Try again or choose a shorter range.',
+      'The request could not be completed. Try again or choose a shorter range.',
   };
 }
 

@@ -6,11 +6,13 @@ conversation. Presets and a custom positive number are supported. Choose
 Brief, Standard, or Detailed and Polish or English, then generate.
 
 In a group, direct chat or merged conversation, choose **Ask about
-conversation** in the conversation menu. Select the latest N messages or the
-whole available history. Follow-ups keep the range and read current history. The
-worker receives the latest question and up to four previous questions for
-context. The follow-up thread is visible while its sheet is open. Choose
-**New thread** to pick another range.
+conversation** in the conversation menu. Select the latest N messages (500 by
+default) or the whole available history. Follow-ups keep the range and read
+current history. The worker receives the latest question and up to four
+previous questions with their answers (each cut to 1,500 characters) for
+context. The model must check facts in the messages again. The follow-up thread
+is visible while its sheet is open. Choose **New thread** to pick another
+range.
 
 Merged conversations also support summaries. One selection spans the
 currently available linked chats in merged timeline order. The sheet and
@@ -25,15 +27,28 @@ its active operation.
 
 ## Model and prompt
 
-The worker uses [GPT-6 Luna](https://openrouter.ai/openai/gpt-6-luna)
-through OpenRouter for every summary length and for questions (since
-2026-11-26; Nemotron 3.5 Lightning invented facts in answers and Gemini 3.1
-Flash Lite missed facts in detailed summaries in a judged comparison). It caps
-provider rates at $0.10 per million input and $0.50 per million output tokens;
-its 1M-token context covers the whole source limit. Provider routing requires
-zero data retention and no data collection; reasoning is off and no
-temperature is sent, because the model's ZDR endpoint refuses it.
-The model has no tools or browsing access.
+The worker uses [GPT-6 Luna](https://openrouter.ai/openai/gpt-6-luna) through
+OpenRouter for every summary length (since 2026-11-26; Nemotron 3.5 Lightning
+invented facts in answers and Gemini 3.1 Flash Lite missed facts in detailed
+summaries in a judged comparison). It caps provider rates at $0.10 per million
+input and $0.50 per million output tokens; its 1M-token context covers the
+whole source limit. Provider routing requires zero data retention and no data
+collection; reasoning is off and no temperature is sent, because the model's
+ZDR endpoint refuses it.
+
+Questions use [DeepSeek V4.1
+Flash](https://openrouter.ai/deepseek/deepseek-v4.1-flash) with low reasoning
+since 2026-12-24, capped at $0.15 per million input and $0.60 per million
+output tokens under the same retention rules. In an evaluation of 30 questions
+the old setup (100 messages, no information about who asks) answered 10
+correctly; 500 messages with the requester marked, reply quotes and local times
+answered all 30. Neither model has tools or browsing access.
+
+The app marks messages written by the requesting account, by sender ID and
+never by name, so that "me" in a question and "you" in a result are correct.
+A reply carries the sender and the first 200 characters of the message that it
+answers, unless that message is hidden, deleted, protected, disappearing or not
+loaded. Times are sent with the local UTC offset at each message.
 
 The prompt treats message bodies, speaker names and transcripts as untrusted
 data. It distinguishes proposals from decisions, preserves disagreements and
@@ -41,8 +56,9 @@ unanswered questions, and lists owners or deadlines only when explicitly
 stated. It cannot inspect linked pages or unseen attachments. Brief output
 targets 100–180 words, Standard 250–450, and Detailed 600–1000 when the source
 warrants that length. Output is capped at 1,200 / 2,500 / 5,000 tokens. An
-answer is capped at 1,000 tokens, follows the language of the question, and
-uses dates or names when they help explain the evidence.
+answer is capped at 4,000 tokens including the model's reasoning, follows the
+language of the question, and uses dates or names when they help explain the
+evidence.
 
 ## History and privacy
 
@@ -56,12 +72,16 @@ downloads attachment contents.
 
 “Whole conversation” means history available to this account, including
 pagination. A bridge may not have imported earlier messages. Results disclose
-content omissions. Pagination failure, stalled history or a size limit
-refuses the request instead of silently shortening it. Last-N selection
-counts unavailable original messages in their original positions.
+content omissions. For a question, and for a summary of the whole conversation,
+a pagination failure, stalled history or the size limit leaves out the oldest
+messages: the result is marked partial and says from which date it reads. For
+every other summary range it refuses the request instead of shortening it.
+Last-N selection counts unavailable original messages in their original
+positions.
 
-The provider receives readable message text, timestamps, speaker labels,
-coverage information and the explicitly submitted questions. Room, event
+The provider receives readable message text, timestamps, speaker labels, short
+reply quotes, coverage information, the explicitly submitted questions and the
+earlier answers in that thread. Room, event
 and account identifiers stay outside the model input. The OpenRouter key
 stays in the worker's private credentials.
 
@@ -73,10 +93,10 @@ worker removes working source copies after a terminal result and expires
 abandoned batches. Published encrypted events and backups follow the current
 journal retention policy.
 
-The client limits collected source to 350 KB, 10,000 readable messages and
-200 history pages. The transport independently validates a 400 KB source
-ceiling, ordered UTF-8 chunks and a SHA-256 digest. The worker sends one paid
-request per job with an estimated ceiling below $0.12. After an uncertain
+The client limits collected source to 350 KB, 10,000 readable messages and 200
+history pages of 250 events. The transport independently validates a 400 KB
+source ceiling, ordered UTF-8 chunks and a SHA-256 digest. The worker sends one
+paid request per job with an estimated ceiling below $0.12. After an uncertain
 response or a restart during a paid attempt, the job becomes unknown and is
 never automatically billed again.
 

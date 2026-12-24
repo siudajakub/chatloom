@@ -100,17 +100,31 @@ class SummaryRequest {
 class SummaryQuestion {
   static const maxLength = 1000;
   static const maxPrevious = 4;
+  static const maxAnswerLength = 1500;
 
   final String text;
   final List<String> previousQuestions;
 
-  SummaryQuestion(this.text, {Iterable<String> previousQuestions = const []})
-    : previousQuestions = List.unmodifiable(previousQuestions);
+  /// The answers to [previousQuestions], in the same order, each cut to
+  /// [maxAnswerLength]. Empty when the app only sends the questions.
+  final List<String> previousAnswers;
+
+  SummaryQuestion(
+    this.text, {
+    Iterable<String> previousQuestions = const [],
+    Iterable<String> previousAnswers = const [],
+  }) : previousQuestions = List.unmodifiable(previousQuestions),
+       previousAnswers = List.unmodifiable(
+         previousAnswers.map((answer) => _clip(answer, maxAnswerLength)),
+       );
 
   bool get isValid =>
       _validText(text) &&
       previousQuestions.length <= maxPrevious &&
-      previousQuestions.every(_validText);
+      previousQuestions.every(_validText) &&
+      (previousAnswers.isEmpty ||
+          (previousAnswers.length == previousQuestions.length &&
+              previousAnswers.every((answer) => answer.trim().isNotEmpty)));
 
   static bool _validText(String text) =>
       text.trim().isNotEmpty && text.length <= maxLength;
@@ -118,12 +132,15 @@ class SummaryQuestion {
   Map<String, dynamic> toJson() => {
     'text': text,
     if (previousQuestions.isNotEmpty) 'previousQuestions': previousQuestions,
+    if (previousAnswers.isNotEmpty) 'previousAnswers': previousAnswers,
   };
 
   factory SummaryQuestion.fromJson(Map<String, dynamic> json) {
     final question = SummaryQuestion(
       json['text'] as String,
       previousQuestions: (json['previousQuestions'] as List? ?? const [])
+          .cast<String>(),
+      previousAnswers: (json['previousAnswers'] as List? ?? const [])
           .cast<String>(),
     );
     if (!question.isValid) throw const SummaryException('invalid_question');
@@ -134,47 +151,176 @@ class SummaryQuestion {
   String toString() => 'SummaryQuestion(redacted)';
 }
 
-class SummaryMessage {
-  final DateTime timestamp;
+/// At most [length] UTF-16 units, never half of a surrogate pair.
+String _clip(String text, int length) {
+  if (text.length <= length) return text;
+  var end = length - 1;
+  if ((text.codeUnitAt(end - 1) & 0xfc00) == 0xd800) end--;
+  return '${text.substring(0, end)}…';
+}
+
+Duration? _wholeMinutes(Duration? offset) =>
+    offset == null ? null : Duration(minutes: offset.inMinutes);
+
+/// ISO 8601 with the requester's UTC offset. Workers without support for the
+/// offset parse the same instant and continue in UTC.
+String _timeToJson(DateTime time, Duration? utcOffset) {
+  if (utcOffset == null) return time.toUtc().toIso8601String();
+  final local = time.toUtc().add(utcOffset).toIso8601String();
+  final minutes = utcOffset.inMinutes.abs();
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${local.substring(0, local.length - 1)}'
+      '${utcOffset.isNegative ? '-' : '+'}'
+      '${two(minutes ~/ 60)}:${two(minutes % 60)}';
+}
+
+final _offsetSuffix = RegExp(r'T.*([+-])(\d\d):(\d\d)$');
+
+Duration? _offsetFromJson(String time) {
+  final match = _offsetSuffix.firstMatch(time);
+  if (match == null) return null;
+  final hours = int.parse(match.group(2)!);
+  final minutes = int.parse(match.group(3)!);
+  if (hours > 18 || minutes > 59) {
+    throw const SummaryException('invalid_source');
+  }
+  final offset = Duration(hours: hours, minutes: minutes);
+  return match.group(1) == '-' ? -offset : offset;
+}
+
+/// The message that another message answers, shortened to a cue. The app only
+/// quotes messages that it may also send in full.
+class SummaryReply {
+  static const maxLength = 200;
+
   final String sender;
   final String text;
+  final bool fromRequester;
+
+  SummaryReply({
+    required this.sender,
+    required String text,
+    this.fromRequester = false,
+  }) : text = _clip(text.trim(), maxLength);
+
+  Map<String, dynamic> toJson() => {
+    'sender': sender,
+    'text': text,
+    if (fromRequester) 'fromRequester': true,
+  };
+
+  factory SummaryReply.fromJson(Map<String, dynamic> json) => SummaryReply(
+    sender: json['sender'] as String,
+    text: json['text'] as String,
+    fromRequester: json['fromRequester'] as bool? ?? false,
+  );
+
+  bool get isValid => text.isNotEmpty && sender.length <= 255;
+
+  @override
+  String toString() => 'SummaryReply(redacted)';
+}
+
+class SummaryMessage {
+  final DateTime timestamp;
+
+  /// The requester's offset from UTC at [timestamp], so that it follows
+  /// daylight saving time. Null when the app did not say.
+  final Duration? utcOffset;
+  final String sender;
+  final String text;
+
+  /// Written by the account that asks for the summary or the answer.
+  /// Meaningful only with [SummarySource.marksRequester].
+  final bool fromRequester;
+  final SummaryReply? replyTo;
   const SummaryMessage({
     required this.timestamp,
     required this.sender,
     required this.text,
+    this.utcOffset,
+    this.fromRequester = false,
+    this.replyTo,
   });
   Map<String, dynamic> toJson() => {
-    'timestamp': timestamp.toUtc().toIso8601String(),
+    'timestamp': _timeToJson(timestamp, _wholeMinutes(utcOffset)),
     'sender': sender,
     'text': text,
+    if (fromRequester) 'fromRequester': true,
+    if (replyTo != null) 'replyTo': replyTo!.toJson(),
   };
-  factory SummaryMessage.fromJson(Map<String, dynamic> json) => SummaryMessage(
-    timestamp: DateTime.parse(json['timestamp'] as String),
-    sender: json['sender'] as String,
-    text: json['text'] as String,
-  );
+  factory SummaryMessage.fromJson(Map<String, dynamic> json) {
+    final timestamp = json['timestamp'] as String;
+    return SummaryMessage(
+      timestamp: DateTime.parse(timestamp),
+      utcOffset: _offsetFromJson(timestamp),
+      sender: json['sender'] as String,
+      text: json['text'] as String,
+      fromRequester: json['fromRequester'] as bool? ?? false,
+      replyTo: json['replyTo'] == null
+          ? null
+          : SummaryReply.fromJson(
+              Map<String, dynamic>.from(json['replyTo'] as Map),
+            ),
+    );
+  }
   @override
   String toString() => 'SummaryMessage(redacted)';
 }
 
+/// New fields here are optional in both directions: an older worker ignores
+/// them (it checks the digest of the received bytes, then reads the fields it
+/// knows), and a newer worker describes the input it got without them.
 class SummarySource {
   final List<SummaryMessage> messages;
   final bool complete;
   final int omittedMessages;
   final String? coverageNote;
   final SummaryQuestion? question;
+
+  /// The app compared every sender with the account, so messages without
+  /// [SummaryMessage.fromRequester] are known to be written by others.
+  final bool marksRequester;
+
+  /// When the user asked, with the local offset: the "now" of a question
+  /// about yesterday or last week.
+  final DateTime? requestedAt;
+  final Duration? requestedUtcOffset;
   SummarySource({
     required List<SummaryMessage> messages,
     required this.complete,
     this.omittedMessages = 0,
     this.coverageNote,
     this.question,
+    this.marksRequester = false,
+    this.requestedAt,
+    this.requestedUtcOffset,
   }) : messages = List.unmodifiable(messages);
+
+  /// The same messages with a different statement of what they cover.
+  SummarySource withCoverage({required bool complete, String? coverageNote}) =>
+      SummarySource(
+        messages: messages,
+        complete: complete,
+        omittedMessages: omittedMessages,
+        coverageNote: coverageNote,
+        question: question,
+        marksRequester: marksRequester,
+        requestedAt: requestedAt,
+        requestedUtcOffset: requestedUtcOffset,
+      );
+
   Map<String, dynamic> toJson() => {
     'messages': messages.map((m) => m.toJson()).toList(),
     'complete': complete,
     'omittedMessages': omittedMessages,
     if (coverageNote != null) 'coverageNote': coverageNote,
+    if (marksRequester) 'marksRequester': true,
+    if (requestedAt != null)
+      'requestedAt': _timeToJson(
+        requestedAt!,
+        _wholeMinutes(requestedUtcOffset),
+      ),
     if (question != null) 'question': question!.toJson(),
   };
   factory SummarySource.fromJson(Map<String, dynamic> json) {
@@ -190,7 +336,12 @@ class SummarySource {
       if (messages.isEmpty ||
           messages.length > 10000 ||
           omitted < 0 ||
-          messages.any((m) => m.text.trim().isEmpty || m.sender.length > 255) ||
+          messages.any(
+            (m) =>
+                m.text.trim().isEmpty ||
+                m.sender.length > 255 ||
+                m.replyTo?.isValid == false,
+          ) ||
           (json['coverageNote'] as String? ?? '').length > 2000) {
         throw const SummaryException('invalid_source');
       }
@@ -199,11 +350,17 @@ class SummarySource {
           throw const SummaryException('invalid_source');
         }
       }
+      final requestedAt = json['requestedAt'] as String?;
       return SummarySource(
         messages: messages,
         complete: json['complete'] as bool,
         omittedMessages: omitted,
         coverageNote: json['coverageNote'] as String?,
+        marksRequester: json['marksRequester'] as bool? ?? false,
+        requestedAt: requestedAt == null ? null : DateTime.parse(requestedAt),
+        requestedUtcOffset: requestedAt == null
+            ? null
+            : _offsetFromJson(requestedAt),
         question: json['question'] == null
             ? null
             : SummaryQuestion.fromJson(
@@ -268,6 +425,10 @@ class SummaryResult {
 /// journal replication and provider spend; exceeding it always fails explicitly.
 class SummaryUpload {
   static const maxSourceBytes = 400000;
+
+  /// What the app may fill with messages. The rest of [maxSourceBytes] is for
+  /// the question, earlier questions and answers, and the coverage note.
+  static const maxHistoryBytes = 350000;
   static const maxParts = 100;
   static const partBytes = 12000;
   final String id;

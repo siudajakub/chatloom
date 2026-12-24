@@ -115,6 +115,7 @@ void _questionTests() {
         return _result();
       },
     );
+    expect(sent, isEmpty);
     expect(find.byKey(const ValueKey('summary-scope-hours')), findsNothing);
     await _tap(tester, 'summary-scope-all');
     final question = find.descendant(
@@ -132,8 +133,59 @@ void _questionTests() {
     await tester.enterText(question, 'And where?');
     await _tap(tester, 'summary-generate');
     expect(sent.last.question?.previousQuestions, ['When are we meeting?']);
+    expect(sent.last.question?.previousAnswers, [_summaryText]);
     expect(sent.last.question?.text, 'And where?');
     expect(tester.takeException(), isNull);
+  });
+}
+
+void _questionRangeTests() {
+  testWidgets('a question reads 500 messages and shows what was read', (
+    tester,
+  ) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final sent = <SummaryRequest>[];
+    const note =
+        'Reads only the newest part of this range, from 2026-11-01 09:00. '
+        'Older messages did not fit in one request.';
+    await _open(
+      tester,
+      asking: true,
+      runner: (request, _, _) async {
+        sent.add(request);
+        return _result(complete: false, note: note);
+      },
+    );
+    final question = find.descendant(
+      of: find.byKey(const ValueKey('summary-question')),
+      matching: find.byType(TextField),
+    );
+    await tester.ensureVisible(question);
+    await tester.enterText(question, 'When are we meeting?');
+    await _tap(tester, 'summary-generate');
+    expect(sent.single.scope, SummaryScopeKind.messages);
+    expect(sent.single.amount, 500);
+    expect(find.textContaining('Read 100 messages'), findsOneWidget);
+    expect(find.text('Partial conversation'), findsOneWidget);
+    expect(find.textContaining('from 2026-11-01 09:00'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a summary still starts with 100 messages', (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final sent = <SummaryRequest>[];
+    await _open(
+      tester,
+      runner: (request, _, _) async {
+        sent.add(request);
+        return _result();
+      },
+    );
+    await _tap(tester, 'summary-generate');
+    expect(sent.single.amount, 100);
+    expect(sent.single.question, isNull);
   });
 }
 
@@ -165,6 +217,7 @@ Future<void> _capture(WidgetTester tester, String name) async {
 
 void main() {
   _questionTests();
+  _questionRangeTests();
   setUpAll(() async {
     final text = FontLoader('Roboto');
     for (final weight in ['Regular', 'Medium', 'Bold']) {

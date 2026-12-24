@@ -87,6 +87,228 @@ void main() {
     expect(SummaryQuestion('x' * 1001).isValid, isFalse);
   });
 
+  group('requester context', () {
+    SummarySource described() => SummarySource(
+      complete: true,
+      marksRequester: true,
+      requestedAt: at.add(const Duration(hours: 1)),
+      requestedUtcOffset: const Duration(hours: 1),
+      messages: [
+        SummaryMessage(
+          timestamp: DateTime.utc(2026, 10, 24, 10),
+          utcOffset: const Duration(hours: 2),
+          sender: 'Participant 1',
+          text: 'Shall we meet on Friday?',
+        ),
+        SummaryMessage(
+          timestamp: at,
+          utcOffset: const Duration(hours: 1),
+          sender: 'Fixture owner',
+          text: 'Yes',
+          fromRequester: true,
+          replyTo: SummaryReply(
+            sender: 'Participant 1',
+            text: 'Shall we meet on Friday?',
+          ),
+        ),
+      ],
+    );
+
+    test('survives the wire with local offsets across a clock change', () {
+      final json = described().toJson();
+      expect((json['messages'] as List).map((m) => (m as Map)['timestamp']), [
+        '2026-10-24T12:00:00.000+02:00',
+        '2026-11-03T11:00:00.000+01:00',
+      ]);
+      final read = SummarySource.fromJson(
+        jsonDecode(jsonEncode(json)) as Map<String, dynamic>,
+      );
+      expect(read.marksRequester, isTrue);
+      expect(
+        read.requestedAt!.isAtSameMomentAs(described().requestedAt!),
+        true,
+      );
+      expect(read.requestedUtcOffset, const Duration(hours: 1));
+      expect(read.messages.first.timestamp, DateTime.utc(2026, 10, 24, 10));
+      expect(read.messages.first.utcOffset, const Duration(hours: 2));
+      expect(read.messages.first.fromRequester, isFalse);
+      expect(read.messages.last.fromRequester, isTrue);
+      expect(read.messages.last.replyTo!.sender, 'Participant 1');
+      expect(read.messages.last.replyTo!.text, 'Shall we meet on Friday?');
+      expect(jsonEncode(read.toJson()), jsonEncode(json));
+    });
+
+    test('negative and half-hour offsets keep the same instant', () {
+      for (final offset in const [
+        Duration(hours: -3, minutes: -30),
+        Duration(hours: 5, minutes: 30),
+        Duration.zero,
+      ]) {
+        final message = SummaryMessage(
+          timestamp: at,
+          utcOffset: offset,
+          sender: 'Participant',
+          text: 'Text',
+        );
+        final read = SummaryMessage.fromJson(message.toJson());
+        expect(read.timestamp, at);
+        expect(read.utcOffset, offset);
+      }
+    });
+
+    test('an older worker reads the same instants and known fields', () {
+      // What the worker did before these fields existed: it parsed the time,
+      // sender and text of each message and ignored every other key.
+      for (final value in described().toJson()['messages'] as List) {
+        final message = value as Map;
+        final time = DateTime.parse(message['timestamp'] as String);
+        expect(time.isUtc, isTrue);
+        expect(message['sender'], isA<String>());
+        expect(message['text'], isA<String>());
+      }
+      expect(
+        (described().toJson()['messages'] as List).map(
+          (m) => DateTime.parse((m as Map)['timestamp'] as String),
+        ),
+        [DateTime.utc(2026, 10, 24, 10), at],
+      );
+    });
+
+    test('source of an older app stays unmarked and unchanged', () {
+      final old = {
+        'messages': [
+          {
+            'timestamp': '2026-11-03T10:00:00.000Z',
+            'sender': 'Participant 1',
+            'text': 'Fixture',
+          },
+        ],
+        'complete': true,
+        'omittedMessages': 0,
+      };
+      final read = SummarySource.fromJson(old);
+      expect(read.marksRequester, isFalse);
+      expect(read.requestedAt, isNull);
+      expect(read.messages.single.utcOffset, isNull);
+      expect(read.toJson(), old);
+    });
+
+    test('a quote is short and never splits an emoji', () {
+      final reply = SummaryReply(
+        sender: 'Participant',
+        text: '${'a' * 198}👋👋👋',
+      );
+      expect(reply.text, '${'a' * 198}…');
+      expect(reply.text.length, lessThanOrEqualTo(SummaryReply.maxLength));
+      expect(
+        SummaryReply(sender: 'Participant', text: ' Short ').text,
+        'Short',
+      );
+    });
+
+    test('an unreadable quote or offset is rejected', () {
+      for (final extra in [
+        {
+          'replyTo': {'sender': 'Participant', 'text': ' '},
+        },
+        {'replyTo': 'text'},
+        {'fromRequester': 'yes'},
+        {'timestamp': '2026-11-03T10:00:00.000+99:00'},
+      ]) {
+        final json = described().toJson();
+        json['messages'] = [
+          {...(json['messages'] as List).last as Map, ...extra},
+        ];
+        expect(
+          () => SummarySource.fromJson(json),
+          throwsA(isA<SummaryException>()),
+        );
+      }
+    });
+
+    test('a changed coverage note keeps everything else', () {
+      final changed = described().withCoverage(
+        complete: false,
+        coverageNote: 'Includes 1 of 2 linked chats.',
+      );
+      final expected = described().toJson()
+        ..['complete'] = false
+        ..['coverageNote'] = 'Includes 1 of 2 linked chats.';
+      expect(changed.toJson(), expected);
+    });
+  });
+
+  test('earlier answers travel with their questions and are bounded', () {
+    final question = SummaryQuestion(
+      'And where?',
+      previousQuestions: ['When is the meeting?'],
+      previousAnswers: ['Friday. ${'x' * 5000}'],
+    );
+    expect(question.isValid, isTrue);
+    expect(
+      question.previousAnswers.single.length,
+      SummaryQuestion.maxAnswerLength,
+    );
+    final read = SummaryQuestion.fromJson(question.toJson());
+    expect(read.previousAnswers, question.previousAnswers);
+    expect(
+      SummaryQuestion.fromJson({
+        'text': 'And where?',
+        'previousQuestions': ['When is the meeting?'],
+      }).previousAnswers,
+      isEmpty,
+    );
+    expect(
+      SummaryQuestion(
+        'And where?',
+        previousQuestions: ['One?', 'Two?'],
+        previousAnswers: ['Only one answer'],
+      ).isValid,
+      isFalse,
+    );
+  });
+
+  test('full history leaves room for the longest thread and note', () {
+    final empty = SummarySource(
+      complete: false,
+      coverageNote: 'ą' * 2000,
+      messages: [SummaryMessage(timestamp: at, sender: 'P', text: '')],
+    );
+    int bytes(SummarySource value) =>
+        utf8.encode(jsonEncode(value.toJson())).length;
+    // The app measures the history together with its own note.
+    final room = SummaryUpload.maxHistoryBytes - bytes(empty);
+    final history = SummarySource(
+      complete: false,
+      coverageNote: empty.coverageNote,
+      messages: [SummaryMessage(timestamp: at, sender: 'P', text: 'x' * room)],
+    );
+    expect(bytes(history), SummaryUpload.maxHistoryBytes);
+    final upload = SummaryUpload.create(
+      id: 'summary:fixturefull',
+      conversation: conversation,
+      request: SummaryRequest(
+        amount: 500,
+        question: SummaryQuestion(
+          '語' * SummaryQuestion.maxLength,
+          previousQuestions: List.filled(
+            SummaryQuestion.maxPrevious,
+            '語' * SummaryQuestion.maxLength,
+          ),
+          previousAnswers: List.filled(
+            SummaryQuestion.maxPrevious,
+            '語' * SummaryQuestion.maxAnswerLength,
+          ),
+        ),
+      ),
+      source: history,
+    );
+    expect(
+      upload.manifest['sourceBytes'],
+      lessThanOrEqualTo(SummaryUpload.maxSourceBytes),
+    );
+  });
+
   test(
     'invalid amounts, language, input order and empty source are rejected',
     () {
@@ -223,13 +445,16 @@ void main() {
       },
     );
 
-    test('late progress cannot displace an acknowledged summary result', () async {
-      final request = await stage();
-      await replica.acceptResult(ack(request, 'done', 1));
-      await replica.acceptResult(ack(request, 'queued', 1));
-      await replica.acceptResult(ack(request, 'processing', 1));
-      expect(restore().summaries[request.entityId]?['state'], 'done');
-    });
+    test(
+      'late progress cannot displace an acknowledged summary result',
+      () async {
+        final request = await stage();
+        await replica.acceptResult(ack(request, 'done', 1));
+        await replica.acceptResult(ack(request, 'queued', 1));
+        await replica.acceptResult(ack(request, 'processing', 1));
+        expect(restore().summaries[request.entityId]?['state'], 'done');
+      },
+    );
 
     test(
       'refused cancellation ends instead of generating endless commands',

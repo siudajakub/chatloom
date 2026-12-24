@@ -186,7 +186,11 @@ or the complete history available to its Matrix session. Summaries also
 accept the last N hours or days. The app resolves
 edits/replies and uses existing transcripts; it does not download attachments,
 start transcriptions, mark the conversation as read, or send the summary to
-the group. A history pagination gap stops the request. Omitted media or other
+the group. A question (500 latest messages by default) and a summary of the
+whole conversation read the newest part when the rest does not fit or cannot
+be loaded; the coverage note says from which local date and time, and the
+result is marked partial. Every other summary range is exact: a history gap or
+a selection that is too large stops the request. Omitted media or other
 unreadable content is disclosed with the result instead of being invented.
 
 The provider key stays in the worker. Summaries use the same `openrouter_api_key`
@@ -195,7 +199,8 @@ transcription, including when speech itself is configured for OpenAI. There is
 no key in the Flutter application and no additional service endpoint. A new
 worker heartbeat advertises `summary: ready|not_configured` and
 `summaryVersion: 1`. Questions additionally require `summaryQuestions: 1`. A
-question and its preceding questions travel with the encrypted source parts.
+question, up to four preceding questions and their answers (each cut to 1,500
+characters) travel with the encrypted source parts.
 The job manifest carries only a question flag. Both tasks require an explicit
 request from the user.
 
@@ -207,18 +212,36 @@ digest. Separate operation kinds keep questions out of older workers' summary
 path if a capability heartbeat outlives a rollback. The worker checks the own
 account, schema, chronological ordering, every part and the whole digest before
 making a provider request. Source input is capped at 400,000 UTF-8 bytes and
-10,000 included messages, with no silent truncation: choose a narrower range
-when the app reports that the selection is too large. The worker runs at most
+10,000 included messages. The app fills at most 350,000 bytes with messages
+(`SummaryUpload.maxHistoryBytes`); the rest is for the question, earlier turns
+and the coverage note. The worker never shortens a source. It runs at most
 one summary at a time beside its existing transcription/sync work.
 
-The model is `openai/gpt-6-luna` (since 2026-11-26) at provider caps of
-$0.10 input and $0.50 output per million tokens, for every summary length,
-questions and gists; its 1M-token context covers the whole source limit.
+Since 2026-12-24 the source also says who asks and in which local time. All
+these fields are optional: `marksRequester` with `fromRequester` on messages of
+the requester (decided by sender ID, never by name), `replyTo` with the sender
+and at most 200 characters of the message being answered, a UTC offset in every
+`timestamp`, and `requestedAt`. `replyTo` is absent when that message is not
+loaded, hidden, deleted, protected or disappearing. The digest covers the bytes
+as sent, and a worker ignores source fields it does not know, so new apps work
+with older workers, which read the same instants as UTC. Without the fields
+(older apps) the worker sends the source and describes it as before. With them
+the model gets local times with the weekday and `ME (the requester)` as the
+sender of the requester's messages; a participant who chose such a name is
+quoted as `Participant "…"`. No heartbeat capability is needed.
+
+Summaries of every length and gists use `openai/gpt-6-luna` (since 2026-11-26)
+at provider caps of $0.10 input and $0.50 output per million tokens, with
+reasoning off (`effort: none`). Questions use `deepseek/deepseek-v4.1-flash`
+(since 2026-12-24) with `effort: low` at caps of $0.15 and $0.60, which kept
+nine of its zero-retention endpoints eligible on that day. Both have a context
+of about 1M tokens, which covers the whole source limit.
 Requests require `data_collection: deny`, `zdr: true`, and
-`require_parameters: true`, with per-model price caps. Reasoning is off
-(`effort: none`) and no temperature is sent (the ZDR endpoint refuses it with
-`require_parameters`). Output is capped at 1,200/2,500/5,000 tokens for
-summaries and 1,000 tokens for answers. A conservative input-byte estimate plus the
+`require_parameters: true`. No temperature is sent (the ZDR endpoint of Luna
+refuses it with `require_parameters`). Output is capped at 1,200/2,500/5,000
+tokens for summaries and 4,000 tokens for an answer including its reasoning.
+The model name in the response must contain the requested one; a release date
+after it is accepted. A conservative input-byte estimate plus the
 full output allowance must stay below USD 0.12 per request. Reported provider
 cost is used when it is valid and within that estimate; otherwise the result
 keeps the estimate. See the [public model catalogue](https://openrouter.ai/api/v1/models)

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:personal_core/personal_core.dart';
 import 'package:personal_worker/src/engine.dart';
+import 'package:personal_worker/src/gist_provider.dart';
 import 'package:personal_worker/src/ports.dart';
 import 'package:personal_worker/src/store.dart';
 import 'package:personal_worker/src/summary_provider.dart';
@@ -30,6 +31,46 @@ SummarySource source({bool complete = true}) => SummarySource(
       timestamp: at.add(const Duration(minutes: 1)),
       sender: 'Participant 2',
       text: 'Let us discuss it tomorrow.',
+    ),
+  ],
+);
+
+/// What an app since 2026-12-24 sends.
+SummarySource describedSource({SummaryQuestion? question}) => SummarySource(
+  complete: true,
+  question: question,
+  marksRequester: true,
+  requestedAt: at.add(const Duration(hours: 2)),
+  requestedUtcOffset: const Duration(hours: 1),
+  messages: [
+    SummaryMessage(
+      // The last day of daylight saving time, near midnight.
+      timestamp: DateTime.utc(2026, 10, 24, 22, 30),
+      utcOffset: const Duration(hours: 2),
+      sender: 'Participant 1',
+      text: 'Shall we meet on Friday?',
+    ),
+    SummaryMessage(
+      timestamp: at,
+      utcOffset: const Duration(hours: 1),
+      sender: 'Fixture Owner',
+      fromRequester: true,
+      text: 'Yes',
+      replyTo: SummaryReply(
+        sender: 'Participant 1',
+        text: 'Shall we meet on Friday?',
+      ),
+    ),
+    SummaryMessage(
+      timestamp: at.add(const Duration(minutes: 1)),
+      utcOffset: const Duration(hours: 1),
+      sender: 'ME (the requester)',
+      text: 'I also agree',
+      replyTo: SummaryReply(
+        sender: 'Fixture Owner',
+        text: 'Yes',
+        fromRequester: true,
+      ),
     ),
   ],
 );
@@ -72,6 +113,7 @@ class FakeSummarizer implements ConversationSummarizer {
   String get model => conversationSummaryModel;
   int calls = 0;
   SummaryQuestion? question;
+  SummarySource? received;
   bool uncertain = false;
   Completer<void>? hold;
   @override
@@ -83,6 +125,7 @@ class FakeSummarizer implements ConversationSummarizer {
   ) async {
     calls++;
     question = source.question;
+    received = source;
     onAttempt(0.01);
     await hold?.future;
     cancel.check();
@@ -168,40 +211,196 @@ void main() {
       },
     );
 
-    test(
-      'question uses grounded prompt and a smaller completion budget',
-      () async {
-        final original = source();
-        final asking = SummarySource(
-          messages: original.messages,
-          complete: true,
-          question: SummaryQuestion(
-            'When did they decide?',
-            previousQuestions: ['What was discussed?'],
-          ),
-        );
-        final summarizer = OpenRouterConversationSummarizer(
-          'synthetic-only',
-          clientFactory: () => MockClient((request) async {
-            final body = jsonDecode(request.body) as Map;
-            final messages = body['messages'] as List;
-            expect(messages.first['content'], contains('question.text'));
-            expect(messages.first['content'], isNot(contains('When did they')));
-            final sent = jsonDecode(messages.last['content'] as String) as Map;
-            expect(sent['question'], asking.question!.toJson());
-            expect(body['max_tokens'], 1000);
-            return answer();
-          }),
-        );
-        final result = await summarizer.summarize(
+    test('questions use their own model, reasoning and price caps', () async {
+      final original = source();
+      final asking = SummarySource(
+        messages: original.messages,
+        complete: true,
+        question: SummaryQuestion(
+          'When did they decide?',
+          previousQuestions: ['What was discussed?'],
+        ),
+      );
+      double? ceiling;
+      var calls = 0;
+      final summarizer = OpenRouterConversationSummarizer(
+        'synthetic-only',
+        clientFactory: () => MockClient((request) async {
+          calls++;
+          final body = jsonDecode(request.body) as Map;
+          final messages = body['messages'] as List;
+          expect(body['model'], conversationQuestionModel);
+          expect(messages.first['content'], contains('question.text'));
+          expect(messages.first['content'], isNot(contains('When did they')));
+          final sent = jsonDecode(messages.last['content'] as String) as Map;
+          expect(sent['question'], asking.question!.toJson());
+          expect(body['max_tokens'], questionOutputTokens);
+          expect(body['reasoning'], {'effort': 'low', 'exclude': true});
+          expect(body['provider'], {
+            'data_collection': 'deny',
+            'zdr': true,
+            'require_parameters': true,
+            'max_price': {
+              'prompt': questionInputUsdPerMillion,
+              'completion': questionOutputUsdPerMillion,
+            },
+          });
+          return answer(model: '$conversationQuestionModel-20260910');
+        }),
+      );
+      final result = await summarizer.summarize(
+        const SummaryRequest(),
+        asking,
+        Cancellation(),
+        (cost) => ceiling = cost,
+      );
+      expect(calls, 1);
+      expect(result.model, conversationQuestionModel);
+      expect(ceiling, lessThan(0.12));
+    });
+
+    test('an answer from another model is refused', () async {
+      final summarizer = OpenRouterConversationSummarizer(
+        'synthetic-only',
+        clientFactory: () => MockClient((_) async => answer()),
+      );
+      await expectLater(
+        summarizer.summarize(
           const SummaryRequest(),
-          asking,
+          describedSource(question: SummaryQuestion('When do we meet?')),
           Cancellation(),
           (_) {},
-        );
-        expect(result.model, conversationSummaryModel);
-      },
-    );
+        ),
+        throwsA(
+          isA<WorkerFailure>().having(
+            (e) => e.code,
+            'code',
+            'summary_model_mismatch',
+          ),
+        ),
+      );
+    });
+
+    test('the largest question and summary stay below the cost limit', () {
+      double ceiling(double input, double output, int tokens) =>
+          (SummaryUpload.maxSourceBytes + 10000) * input / 1000000 +
+          tokens * output / 1000000;
+      expect(
+        ceiling(
+          questionInputUsdPerMillion,
+          questionOutputUsdPerMillion,
+          questionOutputTokens,
+        ),
+        lessThan(0.12),
+      );
+      expect(
+        ceiling(
+          summaryInputUsdPerMillion,
+          summaryOutputUsdPerMillion,
+          summaryOutputTokens(SummaryDetail.detailed),
+        ),
+        lessThan(0.12),
+      );
+    });
+
+    test('gists stay on the summary model', () {
+      expect(transcriptGistModel, conversationSummaryModel);
+      expect(transcriptGistModel, isNot(conversationQuestionModel));
+    });
+
+    test('model input marks the requester, quotes and local times', () {
+      final input = summaryModelInput(
+        describedSource(
+          question: SummaryQuestion(
+            'Did I agree?',
+            previousQuestions: ['What was proposed?'],
+            previousAnswers: ['A meeting on Friday.'],
+          ),
+        ),
+      );
+      expect(input['requestedAt'], 'Tue 2026-11-03 13:00');
+      expect(input['requesterNames'], ['Fixture Owner']);
+      expect(input['messages'], [
+        {
+          'time': 'Sun 2026-10-25 00:30',
+          'sender': 'Participant 1',
+          'text': 'Shall we meet on Friday?',
+        },
+        {
+          'time': 'Tue 2026-11-03 11:00',
+          'sender': 'ME (the requester)',
+          'text': 'Yes',
+          'replyTo': {
+            'sender': 'Participant 1',
+            'text': 'Shall we meet on Friday?',
+          },
+        },
+        {
+          'time': 'Tue 2026-11-03 11:01',
+          // Another person cannot take the label with a display name.
+          'sender': 'Participant "ME (the requester)"',
+          'text': 'I also agree',
+          'replyTo': {'sender': 'ME', 'text': 'Yes'},
+        },
+      ]);
+      expect(input['question'], {
+        'text': 'Did I agree?',
+        'previousQuestions': ['What was proposed?'],
+        'previousAnswers': ['A meeting on Friday.'],
+      });
+    });
+
+    test('summaries get the requester context on the summary model', () async {
+      final summarizer = OpenRouterConversationSummarizer(
+        'synthetic-only',
+        clientFactory: () => MockClient((request) async {
+          final body = jsonDecode(request.body) as Map;
+          final messages = body['messages'] as List;
+          expect(body['model'], conversationSummaryModel);
+          expect(
+            messages.first['content'],
+            allOf(
+              contains('ME (the requester)'),
+              contains('replyTo'),
+              contains("requester's local time"),
+              isNot(contains('Timestamps are UTC')),
+              isNot(contains('question.text')),
+            ),
+          );
+          expect(
+            jsonDecode(messages.last['content'] as String),
+            summaryModelInput(describedSource()),
+          );
+          return answer();
+        }),
+      );
+      await summarizer.summarize(
+        const SummaryRequest(),
+        describedSource(),
+        Cancellation(),
+        (_) {},
+      );
+    });
+
+    test('input of an older app keeps its meaning', () {
+      expect(summaryKnowsRequester(source()), isFalse);
+      expect(summaryModelInput(source()), source().toJson());
+      final prompt = summarySystemPrompt(
+        const SummaryRequest(),
+        answering: true,
+      );
+      expect(prompt, contains('Timestamps are UTC'));
+      expect(prompt, contains('does not say which one'));
+      expect(prompt, isNot(contains('ME (the requester)')));
+      final known = summarySystemPrompt(
+        const SummaryRequest(),
+        answering: true,
+        knowsRequester: true,
+      );
+      expect(known, contains('ME (the requester)'));
+      expect(known, contains('requestedAt'));
+      expect(known, isNot(contains('does not say which one')));
+    });
 
     for (final status in [408, 500, 504]) {
       test('HTTP $status is paid uncertainty and never retried', () async {
@@ -421,6 +620,37 @@ void main() {
       );
       expect(
         records.every((row) => !(row['body'] as String).contains('Who agreed')),
+        isTrue,
+      );
+    });
+    test('requester context reaches the provider intact', () async {
+      final question = SummaryQuestion(
+        'Did I agree?',
+        previousQuestions: ['What was proposed?'],
+        previousAnswers: ['A meeting on Friday.'],
+      );
+      final input = SummaryUpload.create(
+        id: 'summary:fixture05',
+        conversation: conversation,
+        request: SummaryRequest(amount: 500, question: question),
+        source: describedSource(),
+      );
+      uploadParts(input);
+      engine.accept(operation('summary.question', input.id, input.manifest));
+      await engine.tick();
+      await engine.waitForIdle();
+      expect(store.job(input.id)?['state'], 'done');
+      expect(
+        summarizer.received?.toJson(),
+        describedSource(question: question).toJson(),
+      );
+      final records = store.db.select(
+        'SELECT body FROM commands UNION ALL SELECT body FROM outbox',
+      );
+      expect(
+        records.every(
+          (row) => !(row['body'] as String).contains('A meeting on Friday'),
+        ),
         isTrue,
       );
     });
