@@ -14,6 +14,9 @@ and gets one JSON line back: ``{"ok": true, "result": ...}`` or
 ``--mode read`` allows only GET-style operations (and asset fetches).
 ``--mode write`` additionally allows the explicit write operations below.
 There is no delete, chat creation, contact enumeration or arbitrary HTTP.
+``chatloom_*`` operations go to the personal worker's local API socket.
+``--serve PATH --allow-uid UID`` keeps the same operations on a Unix socket for
+the remote MCP service, which runs as another user without the Beeper token.
 Pure standard library, Python 3.10+. Read mode never calls anything but GET.
 """
 from __future__ import annotations
@@ -22,17 +25,26 @@ import base64
 import json
 import os
 import re
+import signal
+import socket
+import socketserver
+import stat
+import struct
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http.client import HTTPConnection, HTTPException
 
 BASE = os.environ.get("CHATLOOM_GW_BASE", "http://127.0.0.1:23374")
 SERVER_JSON = os.environ.get(
     "CHATLOOM_GW_SERVER_JSON", os.path.expanduser("~/.beeper/targets/server.json")
 )
 TOKEN_KEYS = ("accessToken", "token", "apiToken", "access_token")
+WORKER_SOCKET = os.environ.get("CHATLOOM_GW_WORKER_SOCKET", "/run/personal-worker-api/api.sock")
 MAX_REQUEST = 40 * 1024 * 1024  # 25 MiB upload as base64 plus envelope
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_ASSET = 25 * 1024 * 1024
@@ -379,7 +391,117 @@ def op_upload(a):
     return http("POST", "/v1/assets/upload/base64", body=body)
 
 
+# ChatLoom's own layer: Main/Aside, merged people, transcripts, reminders
+
+
+class WorkerConnection(HTTPConnection):
+    def __init__(self, path: str, timeout: float):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+WORKER_CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,48}$")
+
+
+def worker(op: str, body: dict):
+    """One typed call to the personal worker. Its databases are never opened from here."""
+    conn = WorkerConnection(WORKER_SOCKET, 15)
+    try:
+        conn.request("POST", f"/v1/{op}", body=json.dumps({k: v for k, v in body.items() if v is not None}),
+                     headers={"Content-Type": "application/json", "Connection": "close"})
+        raw = conn.getresponse().read(MAX_RESPONSE + 1)
+    except (FileNotFoundError, ConnectionRefusedError, PermissionError):
+        raise GatewayError("chatloom_unavailable", "the ChatLoom worker API is not running")
+    except (OSError, HTTPException):
+        raise GatewayError("chatloom_unreachable")
+    finally:
+        conn.close()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise GatewayError("bad_upstream_json")
+    if not isinstance(data, dict) or data.get("ok") is not True:
+        code = data.get("error") if isinstance(data, dict) else None
+        raise GatewayError("chatloom_" + code if isinstance(code, str) and WORKER_CODE_RE.match(code)
+                           else "chatloom_error")
+    return data.get("result")
+
+
+def s_uuid(a, key: str) -> str:
+    try:
+        return str(uuid.UUID(s_id(a, key)))
+    except ValueError:
+        raise GatewayError("bad_args", f"{key} must be a UUID")
+
+
+def op_cl_status(a):
+    return worker("status", {})
+
+
+def op_cl_organization(a):
+    return worker("organization", {"after": s_id(a, "after", False), "limit": s_int(a, "limit", 200, 1, 200)})
+
+
+def op_cl_people(a):
+    return worker("people", {"after": s_id(a, "after", False), "limit": s_int(a, "limit", 200, 1, 200)})
+
+
+def op_cl_conversation(a):
+    return worker("conversation", {"roomId": s_id(a, "chat_id")})
+
+
+def op_cl_transcripts(a):
+    return worker("transcripts", {"roomId": s_id(a, "chat_id"), "limit": s_int(a, "limit", 20, 1, 50),
+                                  "before": s_id(a, "before", False)})
+
+
+def op_cl_summaries(a):
+    return worker("summaries", {"roomId": s_id(a, "chat_id", False), "limit": s_int(a, "limit", 10, 1, 20)})
+
+
+def op_cl_reminders(a):
+    return worker("reminders", {})
+
+
+def op_cl_scheduled(a):
+    return worker("scheduled", {})
+
+
+def op_cl_set_placement(a):
+    return worker("set_placement", {"opId": s_uuid(a, "op_id"), "roomId": s_id(a, "chat_id"),
+                                    "placement": s_choice(a, "placement", ("inbox", "aside"))})
+
+
+def op_cl_move_down(a):
+    return worker("move_down", {"opId": s_uuid(a, "op_id"), "roomId": s_id(a, "chat_id"),
+                                "until": s_int(a, "until", 0, 0, 4102444800000)})
+
+
+def op_cl_reminder_create(a):
+    return worker("reminder_create", {"opId": s_uuid(a, "op_id"), "id": s_uuid(a, "id"),
+                                      "roomId": s_id(a, "chat_id"),
+                                      "dueAt": s_int(a, "due_at", 0, 1, 4102444800000),
+                                      "untilReply": s_bool(a, "until_reply")})
+
+
+def op_cl_reminder_cancel(a):
+    return worker("reminder_cancel", {"opId": s_uuid(a, "op_id"), "id": s_uuid(a, "id")})
+
+
 READ_OPS = {
+    "chatloom_status": op_cl_status,
+    "chatloom_organization": op_cl_organization,
+    "chatloom_people": op_cl_people,
+    "chatloom_conversation": op_cl_conversation,
+    "chatloom_transcripts": op_cl_transcripts,
+    "chatloom_summaries": op_cl_summaries,
+    "chatloom_reminders": op_cl_reminders,
+    "chatloom_scheduled": op_cl_scheduled,
     "accounts": op_accounts,
     "chats_search": op_chats_search,
     "chat_get": op_chat_get,
@@ -399,6 +521,10 @@ WRITE_OPS = {
     "reminder_set": op_reminder_set,
     "reminder_clear": op_reminder_clear,
     "upload": op_upload,
+    "chatloom_set_placement": op_cl_set_placement,
+    "chatloom_move_down": op_cl_move_down,
+    "chatloom_reminder_create": op_cl_reminder_create,
+    "chatloom_reminder_cancel": op_cl_reminder_cancel,
 }
 
 
@@ -417,7 +543,116 @@ def dispatch(mode: str, request: dict) -> dict:
     return ops[op](args)
 
 
+def answer(mode: str, raw: bytes) -> tuple[dict, bool]:
+    """One request line to one response object; never raises and never quotes internals."""
+    try:
+        if len(raw) > MAX_REQUEST:
+            raise GatewayError("request_too_large")
+        line = raw.decode("utf-8", "strict").strip()
+        if not line:
+            raise GatewayError("empty_request")
+        try:
+            request = json.loads(line)
+        except ValueError:
+            raise GatewayError("bad_request", "not JSON")
+        return {"ok": True, "result": dispatch(mode, request)}, True
+    except GatewayError as e:
+        return {"ok": False, "error": e.code, "detail": e.detail}, False
+    except Exception as e:  # no traceback: it could quote request headers
+        return {"ok": False, "error": "internal", "detail": type(e).__name__}, False
+
+
+# ---------------------------------------------------------------- daemon
+
+
+MAX_OUTBOUND_PER_HOUR = 60
+
+
+class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """Unix-socket variant for the remote MCP service. The kernel tells us who is calling."""
+
+    daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, path: str, allow_uid: int):
+        self.allow_uid = allow_uid
+        self.slots = threading.BoundedSemaphore(16)
+        self.outbound: list[float] = []
+        self.lock = threading.Lock()
+        try:
+            if stat.S_ISSOCK(os.lstat(path).st_mode):
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+        super().__init__(path, DaemonHandler)
+        os.chmod(path, 0o660)
+
+    def may_send(self) -> bool:
+        """A backstop that holds even if the public service is taken over."""
+        now = time.monotonic()
+        with self.lock:
+            self.outbound = [t for t in self.outbound if t > now - 3600]
+            if len(self.outbound) >= MAX_OUTBOUND_PER_HOUR:
+                return False
+            self.outbound.append(now)
+            return True
+
+    def verify_request(self, request, client_address):
+        creds = request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        return struct.unpack("3i", creds)[1] == self.allow_uid
+
+    def handle_error(self, request, client_address):
+        print("gateway: connection error", file=sys.stderr)
+
+
+class DaemonHandler(socketserver.StreamRequestHandler):
+    timeout = 20
+
+    def handle(self):
+        if not self.server.slots.acquire(blocking=False):
+            self.reply({"ok": False, "error": "busy"})
+            return
+        try:
+            raw = self.rfile.readline(MAX_REQUEST + 1)
+            try:
+                request = json.loads(raw)
+                mode, op = request.get("mode"), request.get("op")
+            except (ValueError, AttributeError, RecursionError):
+                mode = op = None
+            if mode == "write" and op in ("send", "edit", "react", "unreact") and not self.server.may_send():
+                self.reply({"ok": False, "error": "rate_limit"})
+                return
+            self.reply(answer("write" if mode == "write" else "read", raw)[0])
+        finally:
+            self.server.slots.release()
+
+    def reply(self, data: dict) -> None:
+        self.request.settimeout(60)
+        self.wfile.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
+
+
+def serve(path: str, allow_uid: int) -> int:
+    server = Daemon(path, allow_uid)
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
+    server.serve_forever(poll_interval=0.5)
+    server.server_close()
+    return 0
+
+
+def option(argv: list[str], name: str) -> str | None:
+    if name not in argv:
+        return None
+    idx = argv.index(name)
+    return argv[idx + 1] if idx + 1 < len(argv) else ""
+
+
 def main(argv: list[str]) -> int:
+    if "--serve" in argv:
+        path, uid = option(argv, "--serve") or "", option(argv, "--allow-uid") or ""
+        if not path.startswith("/") or not uid.isdigit():
+            print("usage: gateway.py --serve /run/.../gateway.sock --allow-uid UID", file=sys.stderr)
+            return 2
+        return serve(path, int(uid))
     mode = "read"
     if "--mode" in argv:
         idx = argv.index("--mode")
@@ -425,26 +660,9 @@ def main(argv: list[str]) -> int:
     if mode not in ("read", "write"):
         print(json.dumps({"ok": False, "error": "bad_mode"}))
         return 2
-    raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
-    try:
-        if len(raw) > MAX_REQUEST:
-            raise GatewayError("request_too_large")
-        line = raw.decode("utf-8").strip()
-        if not line:
-            raise GatewayError("empty_request")
-        try:
-            request = json.loads(line)
-        except ValueError:
-            raise GatewayError("bad_request", "not JSON")
-        result = dispatch(mode, request)
-        sys.stdout.write(json.dumps({"ok": True, "result": result}, ensure_ascii=False) + "\n")
-        return 0
-    except GatewayError as e:
-        sys.stdout.write(json.dumps({"ok": False, "error": e.code, "detail": e.detail}) + "\n")
-        return 1
-    except Exception as e:  # no traceback: it could quote request headers
-        sys.stdout.write(json.dumps({"ok": False, "error": "internal", "detail": type(e).__name__}) + "\n")
-        return 1
+    result, ok = answer(mode, sys.stdin.buffer.read(MAX_REQUEST + 1))
+    sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

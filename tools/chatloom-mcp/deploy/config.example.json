@@ -1,0 +1,9 @@
+{
+  "public_url": "https://mcp.example.com",
+  "listen": "127.0.0.1:8790",
+  "state_dir": "/var/lib/chatloom-mcp",
+  "gateway_socket": "/run/chatloom-mcp/gateway.sock",
+  "timezone": "Europe/Warsaw",
+  "sends_per_hour": 20,
+  "sends_per_day": 100
+}

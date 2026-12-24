@@ -1,0 +1,43 @@
+# Public side: OAuth, passkeys, approvals and /mcp on loopback, behind a TLS reverse proxy.
+# Its own user, no Beeper token, no access to home folders.
+[Unit]
+Description=ChatLoom remote MCP
+After=network-online.target chatloom-mcp-gateway.service
+Wants=network-online.target chatloom-mcp-gateway.service
+
+[Service]
+User=chatloom-mcp
+Group=chatloom-mcp
+StateDirectory=chatloom-mcp
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I /opt/chatloom-mcp/current/remote/app.py --config /etc/chatloom-mcp/config.json serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=400M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

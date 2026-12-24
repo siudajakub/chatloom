@@ -4,7 +4,8 @@ An MCP server that lets an AI agent (Claude Code, Codex, any MCP client) work
 with ChatLoom chats across WhatsApp, Messenger, Instagram, Telegram, Signal,
 Slack, Discord and the other networks bridged by Beeper: read and search,
 draft and send with the user's confirmation, react, archive, set reminders,
-open attachments and transcribe voice notes.
+open attachments and transcribe voice notes. For agents that run elsewhere and sign
+in with OAuth (Grok, Meta Muse, Claude, ChatGPT) see [REMOTE.md](REMOTE.md).
 
 Two files, Python standard library only:
 
@@ -33,6 +34,18 @@ Read (never mark anything as read, never change state):
 | `unread_digest` | unread chats with their newest unread messages |
 | `get_attachment` | saves a message's file to a private folder; images are also returned inline |
 | `transcribe_voice` | speech to text for voice notes, round videos, audio and video (paid, daily budget, cached) |
+
+ChatLoom's own data, from the personal worker's local API (see `worker/README.md`;
+without it these tools answer `chatloom_unavailable`):
+
+| Tool | What it does |
+|---|---|
+| `chatloom_inbox` | conversations as ChatLoom shows them: Main, Aside, archived, moved down, pinned; merged people are one entry |
+| `list_people` | merged people and their chats on each network |
+| `list_transcripts`, `list_summaries` | transcripts with gists and summaries ChatLoom already made; free |
+| `list_reminders` | ChatLoom reminders and scheduled messages |
+| `set_placement`, `move_down` | move a conversation to Aside or Main, or to the bottom until a time (write) |
+| `create_chatloom_reminder`, `cancel_chatloom_reminder` | reminders shown by the ChatLoom apps (write) |
 
 Write (separate SSH key and gateway mode):
 
