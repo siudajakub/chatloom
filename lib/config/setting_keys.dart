@@ -162,7 +162,7 @@ enum AppSettings<T> {
   /// no names, no text.
   personalWatchPublished<String>('pl.personal.watch.published', ''),
 
-  /// The time of the newest inbox a watch was given (`WatchClock`).
+  /// No watch was given an inbox with chats of a later time (`WatchClock`).
   personalWatchUpdatedAt<int>('pl.personal.watch.updated_at', 0),
 
   /// Inbox encryption notice dismissed until its issues change: an account

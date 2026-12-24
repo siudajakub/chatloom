@@ -59,6 +59,13 @@ remembered at first. The phone then looks at its list in memory, at most every
   a minute after what may be seen has changed: a slow item could take the place
   of one that has not left the phone yet. A list on its way to the watch is
   tried again up to five times.
+- When the account changes, the chats of the old one are replaced by an empty
+  list first. Those of the new one follow once they are read; if that fails, the
+  watch shows no names at all.
+- The time of a list (`updatedAt`) never goes back, also not in the next process
+  or when the phone's clock is set. The phone stores a time up to five minutes
+  ahead, so most lists need no write for it, and gives out chats only once that
+  time is stored. A list without chats does not wait for it.
 - A change of what may be seen goes ahead of a list that is still being read or
   sent under the old rules; that one is thrown away. Hiding waits for nothing it
   can do without: it goes out with 0 unread chats when the store is slow, and the
@@ -96,14 +103,23 @@ finished actions in the encrypted local store (ids, method, room, sent event,
 time and result; no text, no names). A repeated request joins the running one, returns
 the stored result, or tries again under the same transaction, so a lost answer
 never becomes a second message. A retry also stays in the chat of its first
-attempt when a merged person's routing has changed since. The answer is `sent`
-only after the server confirmed the message; an unclear outcome is
-`unconfirmed`.
+attempt when a merged person's routing has changed since.
+
+In a merged chat the watch sends back the `route` that was on its screen, so a
+message goes to the network the user saw, even if the person has written on
+another one meanwhile. When that chat is gone or takes no messages the answer is
+`not_allowed`, and nothing goes to another network instead. A recording's format
+is checked against the same chat. A reply always follows its message.
+
+The answer is `sent` only after the server confirmed the message; an unclear
+outcome is `unconfirmed`.
 
 An unsent message deleted on the phone stays deleted: a later repeat is answered
 with `cancelled` and sends nothing. This is noted before its bubble goes, apart
-from the other actions, for longer than a watch keeps a message. An action that
-never started is sent as usual.
+from the other actions, for longer than a watch keeps a message. A voice message
+is checked against that note again when its turn comes and before the message
+goes to the server, so one deleted while a retry was being prepared does not come
+back. An action that never started is sent as usual.
 
 A voice message can be a reply like a text: it goes to the chat, network and
 thread of the message it answers, or nowhere. The phone cannot convert a

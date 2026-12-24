@@ -403,6 +403,19 @@ class FakePhone extends WatchPhone {
   Completer<void>? loadGate;
   final cleared = <String>[];
 
+  /// How often the time of the inbox was written; [timeGate] holds that, and
+  /// it fails while [timeFails].
+  int timesStored = 0;
+  Completer<void>? timeGate;
+  bool timeFails = false;
+
+  @override
+  Future<bool> storeTime(int time) async {
+    timesStored++;
+    await timeGate?.future;
+    return !timeFails && await super.storeTime(time);
+  }
+
   @override
   PersonalClient personalOf(Client client) => others[client] ?? personal;
   @override

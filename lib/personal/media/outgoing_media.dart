@@ -565,9 +565,11 @@ abstract final class OutgoingMedia {
   /// preparation (video compression) is stopped, a running upload is
   /// aborted and its message is never sent. This device's copies of the
   /// file are dropped.
-  static Future<void> discard(Event event) async {
-    final room = event.room;
-    final id = _idOf(event);
+  static Future<void> discard(Event event) =>
+      discardSend(event.room, _idOf(event));
+
+  /// [discard] for a bubble that may be gone already.
+  static Future<void> discardSend(Room room, String id) async {
     final key = _jobKey(room, id);
     _failures.remove(id);
     _prepares.remove(key);

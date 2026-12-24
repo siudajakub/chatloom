@@ -1063,6 +1063,78 @@ void main() {
       expect(other.sent, isEmpty);
     });
 
+    test('goes through the network that was on the screen, or not at '
+        'all', () async {
+      Future<Map<Object?, Object?>> row() async =>
+          ((await phone.ok('inbox'))['chats'] as List).single as Map;
+      // A chat that is not merged has one way only.
+      expect(await row(), isNot(contains('route')));
+      final other = WatchRoom(
+        phone.client,
+        '!anna-tg:example.invalid',
+        network: 'telegram',
+      )..last(r'$two', 'Older', minute: 10);
+      phone.merge('anna', 'Anna Nowak', [room, other]);
+      chatId = 'p:anna';
+      final shown = await row();
+      // She writes elsewhere before the user confirms.
+      other.last(r'$three', 'Now here', minute: 58);
+      final now = await row();
+      expect(now['sendVia'], isNot(shown['sendVia']));
+      expect(now['route'], isNot(shown['route']));
+      Map<String, Object?> through(
+        Map<Object?, Object?> seen,
+        int number, {
+        String? replyTo,
+      }) => {...text(number, replyTo: replyTo), 'route': seen['route']};
+      List<int> sent() => [room.sent.length, other.sent.length];
+
+      expect(await phone.ok('sendText', params: through(shown, 1)), {
+        'state': 'sent',
+      });
+      expect(sent(), [1, 0]);
+      expect(await phone.ok('sendText', params: through(now, 2)), {
+        'state': 'sent',
+      });
+      expect(sent(), [1, 1]);
+      // The message it answers decides, and without a route the phone.
+      await phone.ok('sendText', params: through(shown, 3, replyTo: r'$two'));
+      await phone.ok('sendText', params: text(4));
+      expect(sent(), [1, 3]);
+
+      // A first attempt decides for good.
+      room.failures.add(TimeoutException('fictional'));
+      expect(await phone.ok('sendText', params: through(shown, 5)), {
+        'state': 'unconfirmed',
+      });
+      expect(await phone.ok('sendText', params: through(now, 5)), {
+        'state': 'sent',
+      });
+      expect(sent(), [3, 3]);
+
+      // Never another network instead.
+      room.sendingAllowed = false;
+      expect(
+        await phone.error('sendText', params: through(shown, 6)),
+        'not_allowed',
+      );
+      final stranger = WatchRoom(phone.client, '!ben:example.invalid')
+        ..last(r'$ben', 'Someone else');
+      expect(
+        await phone.error(
+          'sendText',
+          params: {...text(7), 'route': 'r:${stranger.id}'},
+        ),
+        'not_allowed',
+      );
+      expect(sent(), [3, 3]);
+      expect(stranger.sent, isEmpty);
+      other.sendingAllowed = false;
+      final silent = await phone.ok('messages', params: {'chatId': chatId});
+      expect((silent['chat'] as Map)['canSend'], isFalse);
+      expect(silent['chat'], isNot(contains('route')));
+    });
+
     test(
       'an encrypted chat that needs a trust review is not written to',
       () async {
@@ -1388,6 +1460,45 @@ void main() {
       expect((record.value['actions'] as Map).keys, [action(1)]);
     });
 
+    test('deleted on the phone while a retry is read or put into the chat, it '
+        'does not come back', () async {
+      phone.client.fixtures.onRemove = echoes.events.remove;
+      for (final (number, whileStoring) in [(1, false), (2, true)]) {
+        room.failures.add(TimeoutException('fictional'));
+        await phone.ok('sendVoice', params: voice(number, recording().path));
+        final transaction = 'wear-voice-${action(number)}';
+        final bubble = await echoes.read(room, transaction);
+        // The phone lost its copy: the recording of the retry replaces it.
+        echoes.files.clear();
+        var deletions = 0;
+        Future<void> delete() async {
+          deletions++;
+          await MessageDeliveryActions.discard(bubble!);
+          expect(echoes.events, isEmpty);
+        }
+
+        if (whileStoring) {
+          echoes.onStoreFile = delete;
+        } else {
+          echoes.onGetFile = delete;
+        }
+        final again = recording();
+        expect(await phone.ok('sendVoice', params: voice(number, again.path)), {
+          'state': 'cancelled',
+        });
+        expect(deletions, 1);
+        expect(echoes.events, isEmpty);
+        expect(echoes.files, isEmpty);
+        expect(again.existsSync(), isFalse);
+        expect(room.files, hasLength(number), reason: 'the first attempts');
+      }
+      await phone.restart();
+      expect(await phone.ok('sendVoice', params: voice(2, recording().path)), {
+        'state': 'cancelled',
+      });
+      expect(room.files, hasLength(2));
+    });
+
     test('as a reply it goes to the chat and the thread of that '
         'message', () async {
       final other = WatchRoom(
@@ -1478,6 +1589,49 @@ void main() {
       expect(echoes.events, isEmpty);
       expect(room.files, isEmpty);
       expect(other.files, isEmpty);
+    });
+
+    test('its format is checked against the network that was on the '
+        'screen', () async {
+      final other = WatchRoom(
+        phone.client,
+        '!anna-ig:example.invalid',
+        network: 'instagram',
+      )..last(r'$two', 'There', minute: 58);
+      other.state(bridgeFeaturesEventType, {
+        'file': {
+          'org.matrix.msc3245.voice': {
+            'mime_types': {'audio/mp4': 2, 'audio/ogg': -2},
+          },
+        },
+      }, key: 'fixture');
+      phone.merge('anna', 'Anna Nowak', [room, other]);
+      chatId = 'p:anna';
+      Future<Map<Object?, Object?>> row() async =>
+          ((await phone.ok('inbox'))['chats'] as List).single as Map;
+      final there = await row();
+      expect(there['voice'], 'aac');
+      room.last(r'$three', 'Here again', minute: 59);
+      final here = await row();
+      expect(here['voice'], 'opus');
+      // The network of the next message would take it.
+      expect(
+        await phone.error(
+          'sendVoice',
+          params: {...voice(1, recording().path), 'route': there['route']},
+        ),
+        'unsupported',
+      );
+      expect(echoes.events, isEmpty);
+      other.last(r'$four', 'And there', minute: 60);
+      expect(
+        await phone.ok(
+          'sendVoice',
+          params: {...voice(2, recording().path), 'route': here['route']},
+        ),
+        {'state': 'sent'},
+      );
+      expect((room.files.length, other.files.length), (1, 0));
     });
 
     test('a file outside the cache or without audio is refused', () async {
@@ -1840,6 +1994,94 @@ void main() {
       later(await phone.ok('inbox', secure: false));
     });
 
+    test('the time of a list with chats is stored before a watch sees it; '
+        'hiding waits for no store', () async {
+      phone.phone.timeGate = Completer<void>();
+      var answered = false;
+      final answer = phone.ok('inbox', secure: false).whenComplete(() {
+        answered = true;
+      });
+      await until(() => phone.phone.timesStored > 0);
+      await settle();
+      expect(answered, isFalse);
+      expect(phone.transport.published, isEmpty);
+      phone.appLock = true;
+      await phone.bridge.rulesChanged();
+      expect(phone.transport.published.single['hidden'], isTrue);
+      phone.phone.timeGate!.complete();
+      expect((await answer)['hidden'], isTrue);
+    });
+
+    test('while that time cannot be stored the chats stay on the phone, but '
+        'they are hidden all the same', () async {
+      phone.phone.timeFails = true;
+      expect(await phone.error('inbox', secure: false), 'not_ready');
+      await settle();
+      expect(phone.transport.published, isEmpty);
+      phone.appLock = true;
+      await phone.bridge.rulesChanged();
+      final hidden = phone.transport.published.single;
+      expect(hidden['hidden'], isTrue);
+      phone.phone.timeFails = false;
+      phone.appLock = false;
+      await phone.bridge.rulesChanged();
+      final shown = phone.transport.published.last;
+      expect(jsonEncode(shown), contains(_secret));
+      expect(shown['updatedAt'], greaterThan(hidden['updatedAt'] as int));
+    });
+
+    test('most lists need no write for their time, and it does not run ahead '
+        'however often a process starts', () async {
+      await phone.ok('inbox');
+      await settle();
+      room.last(r'$new', 'Something new', minute: 55);
+      await phone.bridge.refresh();
+      await phone.ok('inbox');
+      expect(phone.transport.published, hasLength(2));
+      expect(phone.phone.timesStored, 1);
+      for (var process = 0; process < 5; process++) {
+        final before = AppSettings.personalWatchUpdatedAt.value;
+        await phone.restart();
+        final time = (await phone.ok('inbox'))['updatedAt'] as int;
+        expect(time, greaterThan(before));
+        final ahead = time - DateTime.now().millisecondsSinceEpoch;
+        expect(ahead, lessThan(const Duration(minutes: 6).inMilliseconds));
+      }
+    });
+
+    test('the chats of an account that was left go before those of the other '
+        'one are read, also when that fails', () async {
+      await phone.ok('hello');
+      await settle();
+      expect(jsonEncode(phone.transport.published.single), contains(_secret));
+      final second = await phone.signIn('second');
+      WatchRoom(second, room.id).last(r'$there', 'Other chat');
+      final reading = phone.phone.loadGate = Completer<void>();
+      phone.phone.loadFailure = StateError('Fictional storage failure');
+      phone.active = second;
+      final changing = phone.bridge.rulesChanged();
+      await until(() => phone.transport.published.length > 1);
+      void empty() {
+        final left = phone.transport.published.last;
+        expect(left['account'], phone.account);
+        expect((left['hidden'], left['unread']), (true, 0));
+        expect(left['chats'], isEmpty);
+        expect(phone.transport.urgent.last, isTrue);
+      }
+
+      empty();
+      reading.complete();
+      await changing;
+      await settle();
+      expect(phone.transport.published, hasLength(2));
+      empty();
+      phone.phone.loadFailure = null;
+      await phone.bridge.rulesChanged();
+      expect(phone.transport.published, hasLength(3));
+      expect(preview(), 'Other chat');
+      expect(phone.transport.urgent.last, isTrue);
+    });
+
     test('the chats of an account that was left do not stay, even with no '
         'watch connected', () async {
       await phone.ok('hello');
@@ -1945,12 +2187,13 @@ void main() {
       expect(phone.transport.published, hasLength(1));
 
       Future<Map<String, dynamic>> after(
-        Future<Object?> Function() change,
-      ) async {
+        Future<Object?> Function() change, {
+        int lists = 1,
+      }) async {
         final before = phone.transport.published.length;
         await change();
         await phone.bridge.rulesChanged();
-        expect(phone.transport.published, hasLength(before + 1));
+        expect(phone.transport.published, hasLength(before + lists));
         return phone.transport.published.last;
       }
 
@@ -1963,7 +2206,9 @@ void main() {
       );
       expect(number['glance'], isFalse);
       final second = await phone.signIn('second');
-      final other = await after(() async => phone.active = second);
+      // The old chats go first, then those of the other account come.
+      final other = await after(() async => phone.active = second, lists: 2);
+      expect(other['hidden'], isFalse);
       expect(other['account'], phone.account);
       expect(other['account'], isNot(number['account']));
       final off = await after(

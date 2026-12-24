@@ -207,8 +207,10 @@ class WatchChats {
           ),
       'pinned': metadata.isPinned,
       'canSend': canSend,
-      if (canSend && chat.merged)
+      if (canSend && chat.merged) ...{
         'sendVia': projection.classifier.classify(target).network,
+        'route': _routeOf(target),
+      },
       'voice': voiceFormat(target),
       'ephemeral': ephemeral,
       'link': AppDeepLink.chat(chat.room.id),
@@ -345,6 +347,15 @@ class WatchChats {
     }
     return sendable(chat.room) ? chat.room : null;
   }
+
+  /// The name a watch gives back to have its message go to [room]; opaque to
+  /// it, like the id of a chat.
+  static String _routeOf(Room room) => 'r:${room.id}';
+
+  /// The chat of [chat] that [route] names, or null when it has none by that
+  /// name (any more).
+  static Room? byRoute(WatchChat chat, String route) =>
+      chat.sources.where((source) => _routeOf(source) == route).firstOrNull;
 
   /// How a voice message to [target] is recorded.
   static String voiceFormat(Room? target) {

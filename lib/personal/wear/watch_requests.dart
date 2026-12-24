@@ -55,6 +55,10 @@ class WatchPhone {
   Future<Directory> temporaryDirectory() => getTemporaryDirectory();
   Future<void> clearNotifications(Iterable<Room> rooms) =>
       SeenChatNotifications.seenOnWatch(rooms);
+
+  /// See [WatchClock]. False when it could not be written.
+  Future<bool> storeTime(int time) =>
+      AppSettings.store.setInt(AppSettings.personalWatchUpdatedAt.key, time);
 }
 
 /// The rules a request started under, asked again while it runs: right
@@ -73,13 +77,15 @@ abstract interface class WatchGuard {
 /// in [complete], so that a look for changes costs no disk access.
 class WatchInbox {
   WatchInbox._(
-    this._chats, {
+    this._chats,
+    this._clock, {
     required this.head,
     required this.rows,
     required this.hasMore,
   });
 
   final WatchChats _chats;
+  final WatchClock _clock;
   final Map<String, Object?> head;
   final List<WatchRow> rows;
   final bool hasMore;
@@ -88,7 +94,7 @@ class WatchInbox {
   Future<Map<String, Object?>> complete() async => {
     ...head,
     // Before anything is awaited: a list read later is never older.
-    'updatedAt': WatchClock.next(),
+    'updatedAt': await _clock.nextStored(),
     'chats': await Future.wait(rows.map(_chats.complete)),
     'hasMore': hasMore,
   };
@@ -102,6 +108,7 @@ class WatchRequests {
 
   final WatchTransport transport;
   final WatchPhone phone;
+  late final clock = WatchClock(phone.storeTime);
 
   static const _maxTextChars = 20000;
   static const _maxVoiceBytes = 16 * 1024 * 1024;
@@ -186,6 +193,7 @@ class WatchRequests {
     if (waited) chats = WatchChats(personal);
     return WatchInbox._(
       chats,
+      clock,
       head: inboxHead(
         account: WatchAccount.of(personal.client),
         hidden: false,
@@ -361,9 +369,10 @@ class WatchRequests {
   /// Checks everything the composer checks before a message leaves: the
   /// route, the permission, what the bridge takes, and that nobody in an
   /// encrypted chat needs a trust review. The room is fixed for [actionId]
-  /// before the first attempt. It ends with a last look at the rules, so the
-  /// caller sends, from the client the request is about, without waiting for
-  /// anything else.
+  /// before the first attempt: the one of the message it answers, or else the
+  /// `route` the user saw, never another one instead. It ends with a last look
+  /// at the rules, so the caller sends, from the client the request is about,
+  /// without waiting for anything else.
   Future<({Room room, Event? reply, String? thread})> _target(
     _Call call,
     String actionId,
@@ -371,6 +380,7 @@ class WatchRequests {
     final actions = WatchActions.of(call.personal);
     final chatId = call.params.text('chatId');
     final replyTo = call.params.optionalText('replyTo');
+    final route = call.params.optionalText('route');
     final bound = await actions.roomOf(actionId);
     // Members, devices and permissions as fresh as the composer's.
     await call.budget.tryWait(
@@ -389,6 +399,8 @@ class WatchRequests {
     var room = chats.routed(chat, replyTo: reply);
     if (bound != null) {
       room = chat.owns(bound) ? call.client.getRoomById(bound) : null;
+    } else if (route != null && reply == null) {
+      room = WatchChats.byRoute(chat, route);
     }
     if (room == null ||
         room.membership != Membership.join ||
@@ -522,9 +534,20 @@ class WatchRequests {
         final target = await _target(call, actionId);
         // Deleted on the phone while the chat was brought up to date.
         if (await actions.isDeleted(actionId)) return {'state': 'cancelled'};
+        var deleted = false;
+        // Until it is sent the user can delete it there at any time.
+        Future<bool> allowed() async {
+          try {
+            deleted = await actions.isDeleted(actionId);
+          } on WatchError {
+            return false;
+          }
+          return !deleted && await call.allowed();
+        }
+
         var ticket = earlier.bubble == null
             ? null
-            : await _resume(earlier.bubble!, call.allowed);
+            : await _resume(earlier.bubble!, allowed);
         if (ticket == null) {
           if (WatchChats.voiceFormat(target.room) == 'none') {
             throw WatchError.unsupported;
@@ -548,6 +571,8 @@ class WatchRequests {
           if (!WatchChats.takesVoice(target.room, format.mimeType)) {
             throw WatchError.unsupported;
           }
+          // Or while its earlier attempt and the recording were read.
+          if (await actions.isDeleted(actionId)) return {'state': 'cancelled'};
           await call.guard.allow();
           ticket = await sendVoiceMessage(
             target.room,
@@ -559,10 +584,15 @@ class WatchRequests {
             waveform: waveform,
             inReplyTo: target.reply,
             threadRootEventId: target.thread,
-            allowed: call.allowed,
+            allowed: allowed,
           );
         }
-        final accepted = ticket.accepted;
+        final accepted = _orGone(
+          ticket.accepted,
+          target.room,
+          transactionId,
+          deleted: () => deleted,
+        )..ignore();
         try {
           await actions.markStarted(actionId, method);
         } catch (_) {
@@ -588,7 +618,12 @@ class WatchRequests {
           return {'state': 'queued'};
         } catch (error) {
           return {
-            'state': await _voiceFailure(target.room, transactionId, error),
+            'state': await _voiceFailure(
+              target.room,
+              transactionId,
+              error,
+              deleted: deleted,
+            ),
           };
         }
       },
@@ -673,6 +708,33 @@ class WatchRequests {
     }
   }
 
+  /// [accepted] of a voice message. When it ends because the user [deleted]
+  /// it, the bubble goes as well: one that was being written at that moment
+  /// came after the deletion.
+  static Future<String> _orGone(
+    Future<String> accepted,
+    Room room,
+    String transactionId, {
+    required bool Function() deleted,
+  }) async {
+    try {
+      return await accepted;
+    } catch (error) {
+      if (deleted() || OutgoingMedia.isDiscard(error)) {
+        try {
+          await OutgoingMedia.discardSend(room, transactionId);
+          final bubble = await OutgoingEcho.stored(room, transactionId);
+          if (bubble != null && !bubble.status.isSent) {
+            await bubble.cancelSend();
+          }
+        } catch (_) {
+          // It stays as not sent. A repeat still hears that it was deleted.
+        }
+      }
+      rethrow;
+    }
+  }
+
   /// The recent message of [room] that came from [transactionId]: an
   /// accepted echo is stored under its server id.
   static Future<Event?> _sentAs(Room room, String transactionId) async {
@@ -688,12 +750,14 @@ class WatchRequests {
   static Future<String> _voiceFailure(
     Room room,
     String transactionId,
-    Object error,
-  ) async {
+    Object error, {
+    required bool deleted,
+  }) async {
     if (OutgoingMedia.isDiscard(error)) return 'cancelled';
     if (error is PersonalCapabilityUnavailable) return 'failed';
     if (error is SendNotPermitted) {
-      return error.requested ? 'unconfirmed' : 'failed';
+      if (error.requested) return 'unconfirmed';
+      return deleted ? 'cancelled' : 'failed';
     }
     if (error is MatrixException && error.errcode == 'M_FORBIDDEN') {
       return 'failed';

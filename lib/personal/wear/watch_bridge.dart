@@ -11,7 +11,6 @@ import 'package:chatloom/personal/message_notification.dart'
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
-import 'package:chatloom/personal/wear/watch_clock.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
 import 'package:chatloom/personal/wear/watch_published.dart';
 import 'package:chatloom/personal/wear/watch_requests.dart';
@@ -347,7 +346,7 @@ class WatchBridge {
               WatchAccount.of(personal.client),
               WatchChats(personal).unread,
             ),
-            'updatedAt': WatchClock.next(),
+            'updatedAt': _requests.clock.next(),
           };
   }
 
@@ -834,7 +833,7 @@ class WatchBridge {
     Map<String, Object?>? hiddenInbox;
     WatchInbox? page;
     List<String>? nodes;
-    var counted = true;
+    var counted = true, replaced = false;
     if (session.signedOut) {
       hiddenInbox = const {'hidden': true, 'signedOut': true};
     } else if (!enabled) {
@@ -844,8 +843,17 @@ class WatchBridge {
       // Asking for the watches can take seconds and cannot allow anything
       // when one of those that are known has no lock.
       var hidden = locked && !KnownWatches.allSecure(const []);
-      if (onlyHide && !hidden) return;
-      if (!hidden) {
+      // The chats of an account that was left go first. Those of this one may
+      // take long to read, or fail.
+      final owner = last?.account ?? WatchAccount.greeted;
+      replaced =
+          !hidden &&
+          client != null &&
+          account != null &&
+          owner.isNotEmpty &&
+          owner != account;
+      if (onlyHide && !hidden && !replaced) return;
+      if (!hidden && !replaced) {
         nodes = await _unlessOvertaken(_connected());
         hidden = locked && (nodes == null || !KnownWatches.allSecure(nodes));
       }
@@ -854,14 +862,11 @@ class WatchBridge {
         if (!hidden || !must) return;
         hiddenInbox = _hiddenInbox(account, 0);
         counted = false;
+      } else if (replaced) {
+        hiddenInbox = _hiddenInbox(account, 0);
       } else {
-        if (!hidden && nodes != null && nodes.isEmpty) {
-          // The app was removed from the watch, nobody reads it. Only the
-          // chats of an account that was left may not stay there.
-          final owner = last?.account ?? WatchAccount.greeted;
-          if (owner.isEmpty || owner == account) return;
-          hidden = true;
-        }
+        // The app was removed from the watch, nobody reads it.
+        if (!hidden && nodes != null && nodes.isEmpty) return;
         if (hidden) {
           final unread = await _unlessOvertaken(_unread(client, must: must));
           counted = unread != null;
@@ -879,7 +884,7 @@ class WatchBridge {
     _hideOwed = next.hidden && must;
     final Map<String, Object?> inbox;
     if (page == null) {
-      inbox = {...hiddenInbox!, 'updatedAt': WatchClock.next()};
+      inbox = {...hiddenInbox!, 'updatedAt': _requests.clock.next()};
       // The next process must not take the chats for shown and unchanged. It
       // would hide them again in any case, so this does not wait.
       if (must) unawaited(_forget());
@@ -935,6 +940,14 @@ class WatchBridge {
       // The number follows as soon as it is known.
       _nextWake = null;
       _lookIn(_lookEvery);
+    } else if (replaced) {
+      // Now what this account has to show. A process that has just started
+      // looks by itself.
+      _nextWake = null;
+      if (!onlyHide) {
+        _again = true;
+        _leaving |= leaving;
+      }
     }
     try {
       await _unlessOvertaken(
