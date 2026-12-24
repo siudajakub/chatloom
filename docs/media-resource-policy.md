@@ -47,7 +47,9 @@ URI thumbnails use stable physical-size buckets up to 1600 px. Nearby layout
 widths share one server rendition. The encoded scrolling cache does not
 retain individual payloads over 8 MiB. Full image decodes leave the shared
 cache when replaced or closed. Shared URI reads abort HTTP when their last
-consumer leaves; image work pauses while the app is in the background.
+consumer leaves; image work pauses while the app is in the background. It
+goes on while the app is still on screen without focus (notification shade,
+another Mac window).
 
 Automatic voice/round prefetch budgets per open chat:
 
@@ -59,6 +61,13 @@ cancellation. Explicit playback keeps the scanner path.
 |---|---:|---:|---:|---:|
 | Wi-Fi or Ethernet | 6 | 16 MiB | 8 MiB | 2 |
 | Cellular or unknown, when allowed | 3 | 2 MiB | 512 KiB | 1 |
+
+The same queue fetches the separate thumbnails (never originals) of photos
+and videos: the newest ones at open and those up to 10 rows (3 on cellular)
+beyond the built rows. They follow every voice note and round, use one worker
+and stop at half of the chat's budget. Data saver keeps them off cellular;
+view-once media, chats with disappearing messages and timelines without
+thumbnails are excluded. The automatic download setting also turns them off.
 
 Cellular round thumbnails are capped at 128 KiB and can prefetch independently
 of larger videos. Music is excluded. Failed and cancelled transfers count

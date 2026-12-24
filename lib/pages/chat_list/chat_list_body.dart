@@ -210,9 +210,10 @@ class _ChatListViewBodyState extends State<ChatListViewBody> {
 
 const _rowKeyPrefix = 'chat_list_item_';
 
-/// Inbox rows whose avatars are fetched ahead, and their row avatar size.
+/// Inbox rows whose avatars are fetched ahead, and the size the row asks for
+/// (before its density scale): another size may be another cache file.
 const _avatarPrefetchRows = 80;
-const double _avatarPrefetchSide = 42;
+const double _avatarPrefetchSide = NotionSize.avatarLg;
 
 /// Stable inbox row key (also used by tests and captures).
 String chatListItemKey(String roomId) => '$_rowKeyPrefix$roomId';

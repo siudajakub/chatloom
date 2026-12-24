@@ -42,6 +42,7 @@ class InboxController extends ChangeNotifier {
     this.maxWait = const Duration(seconds: 1),
     Future<void>? localReady,
     this.startupCatchUp = Duration.zero,
+    this.beforeFirstRows,
   }) {
     _failed = client.onSyncStatus.value?.status == SyncStatus.error;
     _loading = client.prevBatch == null;
@@ -72,6 +73,11 @@ class InboxController extends ChangeNotifier {
   /// once and the catch-up moves rows into place. Encrypted local metadata
   /// must still finish before rows can be classified.
   final Duration startupCatchUp;
+
+  /// Runs once local records are complete (hidden rows are known), right
+  /// before the first rows show. Whoever passes it bounds it: the avatars of
+  /// the first screen are read from disk here.
+  final Future<void>? Function()? beforeFirstRows;
   bool _hydrating = false;
   bool get localLoadFailed => _localLoadFailed;
   bool _localLoadFailed = false;
@@ -111,6 +117,11 @@ class InboxController extends ChangeNotifier {
         final deadline = _startupDeadline = Completer<void>();
         _startupTimer = Timer(startupCatchUp, deadline.complete);
         await Future.any<void>([catchUp, deadline.future]);
+      }
+      try {
+        if (!_detached) await _startupWait.until(beforeFirstRows?.call());
+      } catch (_) {
+        // Only a head start: the rows load their avatars themselves.
       }
     } catch (_) {
       _localLoadFailed = true;

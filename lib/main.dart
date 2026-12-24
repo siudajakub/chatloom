@@ -10,6 +10,7 @@ import 'dart:ui';
 
 import 'package:chatloom/config/app_config.dart';
 import 'package:chatloom/personal/diagnostics_log.dart';
+import 'package:chatloom/personal/media/avatar_cache.dart';
 import 'package:chatloom/personal/media/media_access.dart';
 import 'package:chatloom/personal/media/open_file.dart';
 import 'package:chatloom/personal/media/stale_recordings.dart';
@@ -350,6 +351,9 @@ Future<void> startGui(
       return;
     }
   }
+
+  // After the app lock's own keystore reads; nothing waits for it.
+  AvatarCache.openAhead();
 
   // Render healthy accounts immediately; room/account loading is handled by
   // their existing screens, independently of failed account restoration.

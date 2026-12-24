@@ -8,7 +8,11 @@ import 'dart:async';
 /// starting a second network download, then read the encrypted media cache.
 /// Tracked futures never complete with an error.
 abstract final class MediaInflight {
-  static final _pending = <String, Future<void>>{};
+  static final _pending =
+      <String, ({Future<void> done, void Function()? cancel})>{};
+
+  /// Downloads a picture on screen makes itself, by the number of them.
+  static final _onScreen = <String, int>{};
 
   /// Longest a background path (thumbnails) waits for a prefetch.
   static const maxWait = Duration(seconds: 30);
@@ -21,9 +25,35 @@ abstract final class MediaInflight {
   static const cancelPoll = Duration(milliseconds: 200);
 
   static Future<void>? of(Uri? mxc) =>
-      mxc == null ? null : _pending[mxc.toString()];
+      mxc == null ? null : _pending[mxc.toString()]?.done;
 
   static bool contains(Uri mxc) => _pending.containsKey(mxc.toString());
+
+  /// Whether a picture on screen is loading [mxc]: the prefetch leaves it
+  /// alone instead of downloading the same bytes beside it.
+  static bool isOnScreen(Uri mxc) => _onScreen.containsKey(mxc.toString());
+
+  /// Marks [mxc] as being loaded by a picture on screen until the returned
+  /// function is called (idempotent).
+  static void Function() enterScreen(Uri mxc) {
+    final key = mxc.toString();
+    _onScreen[key] = (_onScreen[key] ?? 0) + 1;
+    var left = false;
+    return () {
+      if (left) return;
+      left = true;
+      final others = _onScreen[key]! - 1;
+      if (others == 0) {
+        _onScreen.remove(key);
+      } else {
+        _onScreen[key] = others;
+      }
+    };
+  }
+
+  /// Stops a prefetch of [mxc] that is still running: whoever waited for it
+  /// (see [settle]) now downloads the bytes itself.
+  static void takeOver(Uri mxc) => _pending[mxc.toString()]?.cancel?.call();
 
   /// Waits for a tracked download of [mxc], or returns null synchronously
   /// when nothing is in flight. The wait ends at the first of: the download
@@ -55,13 +85,19 @@ abstract final class MediaInflight {
     });
   }
 
-  static Future<void> track(Uri mxc, Future<void> work) {
+  /// Registers [work] as the prefetch of [mxc]; [cancel] ends it early
+  /// ([takeOver]).
+  static Future<void> track(
+    Uri mxc,
+    Future<void> work, {
+    void Function()? cancel,
+  }) {
     final key = mxc.toString();
     late final Future<void> tracked;
     tracked = work.then<void>((_) {}, onError: (Object _) {}).whenComplete(() {
-      if (identical(_pending[key], tracked)) _pending.remove(key);
+      if (identical(_pending[key]?.done, tracked)) _pending.remove(key);
     });
-    _pending[key] = tracked;
+    _pending[key] = (done: tracked, cancel: cancel);
     return tracked;
   }
 }

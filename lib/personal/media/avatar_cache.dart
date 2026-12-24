@@ -46,7 +46,51 @@ class AvatarCache {
   static final _loads =
       <(Client, String?, Uri, int, bool), Future<Uint8List>>{};
 
-  static Future<StickerMediaCache?> shared() => _shared ??= _open();
+  /// The cache once [shared] has opened it; null before that or without one.
+  static StickerMediaCache? get opened => _opened;
+  static StickerMediaCache? _opened;
+
+  static Future<StickerMediaCache?> shared() =>
+      _shared ??= _open().then((cache) => _opened = cache);
+
+  /// Opens the cache during startup, so the first avatars find it ready
+  /// instead of waiting for the keystore. A failure this early is not
+  /// remembered: the first avatar tries again.
+  static void openAhead() {
+    final opening = shared();
+    unawaited(
+      opening.then((cache) {
+        if (cache == null && identical(_shared, opening)) _shared = null;
+      }),
+    );
+  }
+
+  /// The avatar at [uri] as stored for [physicalSide], from the opened disk
+  /// cache only: no request, no wait for the keystore. Null when it is not
+  /// there, or when the account changed or the cache was cleared meanwhile.
+  static Future<Uint8List?> stored(
+    Client client,
+    Uri uri,
+    num physicalSide,
+  ) async {
+    final cache = _opened;
+    final account = client.userID;
+    if (cache == null || account == null) return null;
+    final generation = _generation;
+    final bytes = await cache.read(
+      StickerMediaCache.keyFor(
+        account,
+        uri,
+        'avatar:${bucketFor(physicalSide)}',
+      ),
+    );
+    return bytes != null &&
+            generation == _generation &&
+            client.userID == account &&
+            looksLikeImage(bytes)
+        ? bytes
+        : null;
+  }
 
   static Future<StickerMediaCache?> _open() async {
     if (kIsWeb) return null;
@@ -70,12 +114,14 @@ class AvatarCache {
   }
 
   @visibleForTesting
-  static void debugSetShared(StickerMediaCache? cache) =>
-      _shared = Future.value(cache);
+  static void debugSetShared(StickerMediaCache? cache) {
+    _shared = Future.value(cache);
+    _opened = cache;
+  }
 
   @visibleForTesting
   static void debugResetShared() {
-    _shared = null;
+    _shared = _opened = null;
     _resetPending();
   }
 

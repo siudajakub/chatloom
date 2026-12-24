@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/// Automatic prefetch of voice notes, round videos and round thumbnails.
+/// Automatic prefetch of voice notes, round videos, round thumbnails and the
+/// separate thumbnails of photos and videos about to scroll into view.
 ///
 /// The prefetcher downloads **ciphertext only** into the encrypted media cache
 /// (the same bytes and key the Matrix SDK stores in
@@ -47,6 +48,15 @@
 /// `personalAutoDownloadWifiOnly`) the device is not on Wi-Fi/Ethernet.
 /// Scanner-managed media is left to explicit playback: the SDK scanner path
 /// cannot bound or abort encrypted transfers and does not report progress.
+///
+/// Photos and videos: only their own thumbnail, never the original, for the
+/// newest [MediaPrefetcher.initialCount] of them and the
+/// [MediaPrefetcher.pictureMargin] rows around the built range (built rows
+/// load themselves). They come after every voice note and round, run one at a
+/// time so a worker stays free for those, and stop at half of the chat's
+/// budget. Data saver keeps them off mobile data, and view-once media is
+/// never fetched ahead. A picture on screen and the prefetch never download
+/// the same bytes side by side (`MediaInflight`).
 library;
 
 import 'dart:async';
@@ -136,6 +146,10 @@ abstract class MediaPrefetchPorts {
   /// Largest ciphertext the SDK cache stores (exclusive); 0 = no file cache.
   int get maxCacheableBytes;
 
+  /// Whether thumbnails of photos and videos may be fetched ahead on
+  /// [network].
+  bool picturesAllowed(MediaPrefetchNetwork network);
+
   bool isRoundStateKnown(Event event);
   bool isRoundExpired(Event event);
   Future<void> preloadRoundStates(Room room, Iterable<String> eventIds);
@@ -179,6 +193,16 @@ class _Job {
     owners.add(charged);
   }
 
+  /// The thumbnail of an ordinary photo or video.
+  bool get picture => priority >= MediaPrefetcher._picture;
+
+  /// Still wanted after the list scrolled somewhere else: a new arrival, or
+  /// the newest photos (one tap on "jump to latest" away).
+  bool get anywhere =>
+      priority == MediaPrefetcher._arrival ||
+      priority == MediaPrefetcher._picture + MediaPrefetcher._arrival ||
+      priority == MediaPrefetcher._picture + MediaPrefetcher._initial;
+
   void cancel() {
     cancelled = true;
     cancellation?.cancel();
@@ -218,6 +242,12 @@ class MediaPrefetcher with WidgetsBindingObserver {
   static const cellularWindowMargin = 1;
   static const retryDelay = Duration(minutes: 2);
 
+  /// Rows on each side of the built range whose photo and video thumbnails
+  /// are fetched, and the newest rows searched for them at open.
+  static const pictureMargin = 10;
+  static const cellularPictureMargin = 3;
+  static const initialPictureRows = 30;
+
   /// Bound work retained during a long fling, even if the list keeps building
   /// without an idle frame. The most recently built rows win.
   static const maxBuiltRange = 64;
@@ -225,6 +255,9 @@ class MediaPrefetcher with WidgetsBindingObserver {
   static const idleDelay = Duration(milliseconds: 300);
 
   static const _arrival = 0, _window = 1, _initial = 2;
+
+  /// Added to those for photos and videos: after every voice note and round.
+  static const _picture = 3;
 
   static final _instances = <Client, MediaPrefetcher>{};
 
@@ -331,7 +364,7 @@ class MediaPrefetcher with WidgetsBindingObserver {
     if (_closed) return;
     for (final scope in _scopes) {
       if (scope.roomIds.contains(event.room.id)) {
-        unawaited(scope._enqueue([event], _arrival));
+        unawaited(scope._enqueue([event], _arrival, pictures: [event]));
       }
     }
   }
@@ -478,14 +511,46 @@ class MediaPrefetcher with WidgetsBindingObserver {
     }
   }
 
-  _Candidate? _candidate(Event event) {
-    if (event.type != EventTypes.Message ||
-        event.redacted ||
-        !event.status.isSent ||
-        !event.eventId.startsWith(r'$') ||
-        !identical(event.room.client, client)) {
+  bool _delivered(Event event) =>
+      event.type == EventTypes.Message &&
+      !event.redacted &&
+      event.status.isSent &&
+      event.eventId.startsWith(r'$') &&
+      identical(event.room.client, client);
+
+  /// The separate thumbnail the row of a photo or video shows, or null. The
+  /// SDK may answer with the original when that is the smaller file; it is
+  /// left to the row.
+  ({Uri mxc, int size})? _pictureOf(Event event) {
+    if (!_delivered(event) || !event.hasThumbnail) return null;
+    final type = event.messageType;
+    if (type != MessageTypes.Image &&
+        (type != MessageTypes.Video ||
+            RoundVideoDescriptor.fromContent(event.content) != null)) {
       return null;
     }
+    // Stricter than for voice notes: view-once media (Instagram) shows
+    // nothing before it is opened.
+    if (!RoundMediaPolicy.fromContent(event.content).canExport ||
+        roomMayDisappear(event.room)) {
+      return null;
+    }
+    final mxc = event.attachmentOrThumbnailMxcUrl(getThumbnail: true);
+    final size = event.thumbnailInfoMap['size'];
+    if (mxc == null ||
+        !mxc.isScheme('mxc') ||
+        mxc == event.attachmentMxcUrl ||
+        size is! int ||
+        size <= 0 ||
+        size > maxThumbnailBytes ||
+        size >= ports.maxCacheableBytes) {
+      return null;
+    }
+    return (mxc: mxc, size: size);
+  }
+
+  _Candidate? _candidate(Event event) {
+    if (!_delivered(event)) return null;
     final type = event.messageType;
     final round =
         type == MessageTypes.Video &&
@@ -563,7 +628,7 @@ class MediaPrefetcher with WidgetsBindingObserver {
       }
       return;
     }
-    if (MediaInflight.contains(mxc)) return;
+    if (MediaInflight.contains(mxc) || MediaInflight.isOnScreen(mxc)) return;
     if (_queue.length >= maxQueuedJobs) {
       var worst = 0;
       for (var i = 1; i < _queue.length; i++) {
@@ -599,11 +664,19 @@ class MediaPrefetcher with WidgetsBindingObserver {
           best = i;
         }
       }
+      // One photo at a time: the other worker waits for a voice note.
+      if (_queue[best].picture && _running.values.any((job) => job.picture)) {
+        return;
+      }
       final job = _queue.removeAt(best);
       final key = job.mxc.toString();
       _running[key] = job;
       unawaited(
-        MediaInflight.track(job.mxc, _run(job)).whenComplete(() {
+        MediaInflight.track(
+          job.mxc,
+          _run(job),
+          cancel: job.cancel,
+        ).whenComplete(() {
           _running.remove(key);
           if (identical(_known[key], job)) _known.remove(key);
           _pump();
@@ -630,6 +703,7 @@ class MediaPrefetcher with WidgetsBindingObserver {
             database.mediaCacheGeneration == cacheGeneration);
     final cancellation = job.cancellation = MediaPrefetchCancellation(wanted);
     final scope = job.charged;
+    final round = !job.picture && job.event.messageType == MessageTypes.Video;
     var reserved = 0;
     var attempted = false;
     var stored = false;
@@ -639,15 +713,16 @@ class MediaPrefetcher with WidgetsBindingObserver {
       if (network == MediaPrefetchNetwork.blocked || !cancellation.valid) {
         return;
       }
+      if (job.picture && !ports.picturesAllowed(network)) return;
       final cellular = network == MediaPrefetchNetwork.cellularOrUnknown;
-      if (job.event.messageType == MessageTypes.Video &&
-          !_roundAllowed(job.event)) {
-        return;
-      }
+      if (round && !_roundAllowed(job.event)) return;
       await ports.authorize(job.event, job.thumbnail);
       if (!cancellation.valid) return;
       if (await ports.isCached(job.mxc) || !cancellation.valid) return;
-      final budget = cellular ? cellularBudgetBytes : scopeBudgetBytes;
+      // Its row was built meanwhile and downloads it already.
+      if (MediaInflight.isOnScreen(job.mxc)) return;
+      final total = cellular ? cellularBudgetBytes : scopeBudgetBytes;
+      final budget = job.picture ? total ~/ 2 : total;
       final itemLimit = job.thumbnail
           ? (cellular ? cellularMaxThumbnailBytes : maxThumbnailBytes)
           : (cellular ? cellularMaxItemBytes : maxItemBytes);
@@ -667,8 +742,7 @@ class MediaPrefetcher with WidgetsBindingObserver {
       if (bytes == null) return;
       cancellation.receivedTotal(bytes.length);
       if (!cancellation.valid ||
-          (job.event.messageType == MessageTypes.Video &&
-              !_roundAllowed(job.event)) ||
+          (round && !_roundAllowed(job.event)) ||
           bytes.isEmpty ||
           bytes.length > limit ||
           bytes.length >= ports.maxCacheableBytes) {
@@ -813,7 +887,15 @@ class RoomPrefetchScope {
           found++;
         }
       }
-      await _enqueue(events.sublist(0, end), MediaPrefetcher._initial);
+      await _enqueue(
+        events.sublist(0, end),
+        MediaPrefetcher._initial,
+        pictures: events
+            .take(MediaPrefetcher.initialPictureRows)
+            .where((event) => _owner._pictureOf(event) != null)
+            .take(count)
+            .toList(),
+      );
     }
     if (revision != _owner._environmentRevision) return;
     final min = _min, max = _max;
@@ -830,19 +912,35 @@ class RoomPrefetchScope {
       ..sort((a, b) => (a - centre).abs().compareTo((b - centre).abs()));
     // Far-away window work from the previous position is no longer wanted.
     _owner._queue.removeWhere((job) {
-      if (job.priority == MediaPrefetcher._arrival ||
-          !job.owners.contains(this)) {
-        return false;
-      }
+      if (job.anywhere || !job.owners.contains(this)) return false;
       job.owners.remove(this);
       if (job.owners.isNotEmpty) return false;
       _owner._known.remove(job.mxc.toString());
       return true;
     });
-    await _enqueue([for (final i in order) events[i]], MediaPrefetcher._window);
+    // The rows next to the built ones, nearest first; older before newer.
+    final reach = cellular
+        ? MediaPrefetcher.cellularPictureMargin
+        : MediaPrefetcher.pictureMargin;
+    await _enqueue(
+      [for (final i in order) events[i]],
+      MediaPrefetcher._window,
+      pictures: [
+        for (var step = 1; step <= reach; step++) ...[
+          if (max + step < events.length) events[max + step],
+          if (min - step >= 0 && min - step < events.length) events[min - step],
+        ],
+      ],
+    );
   }
 
-  Future<void> _enqueue(Iterable<Event> events, int priority) async {
+  /// Queues the voice notes and rounds of [events], and the thumbnails of
+  /// the photos and videos in [pictures].
+  Future<void> _enqueue(
+    Iterable<Event> events,
+    int priority, {
+    Iterable<Event> pictures = const [],
+  }) async {
     final owner = _owner;
     final generation = owner.ports.surfaceGeneration;
     final revision = owner._environmentRevision;
@@ -907,6 +1005,25 @@ class RoomPrefetchScope {
           size != null &&
           (!cellular || size <= MediaPrefetcher.cellularMaxItemBytes)) {
         owner._add(this, c.event, mxc, size, false, priority);
+      }
+    }
+    if (pictures.isNotEmpty && owner.ports.picturesAllowed(network)) {
+      for (final event in pictures) {
+        if (!roomIds.contains(event.room.id)) continue;
+        final picture = owner._pictureOf(event);
+        if (picture == null ||
+            (cellular &&
+                picture.size > MediaPrefetcher.cellularMaxThumbnailBytes)) {
+          continue;
+        }
+        owner._add(
+          this,
+          event,
+          picture.mxc,
+          picture.size,
+          true,
+          priority + MediaPrefetcher._picture,
+        );
       }
     }
     owner._pump();
@@ -976,6 +1093,14 @@ class ClientMediaPrefetchPorts implements MediaPrefetchPorts {
     final database = client.database;
     return database.supportsFileStoring ? database.maxFileSize : 0;
   }
+
+  /// Not when the timeline shows no thumbnails, and not over mobile data
+  /// under Data saver: what nobody has scrolled to yet can wait.
+  @override
+  bool picturesAllowed(MediaPrefetchNetwork network) =>
+      AppSettings.showThumbnailsInTimeline.value &&
+      (network == MediaPrefetchNetwork.wifiOrEthernet ||
+          !AppSettings.personalDataSaver.value);
 
   TelegramRoundService get _rounds => TelegramRoundService.of(client);
 
