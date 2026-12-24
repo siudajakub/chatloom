@@ -92,9 +92,9 @@ String suggestionInput(SuggestionRequest request) => jsonEncode({
 });
 
 /// One paid request per call, and a second one only when the first took too
-/// long or came back cut off or empty: about one answer in seven spends all its tokens on
-/// reasoning (measured 2026-12-24). Without reasoning the model answers
-/// English chats in the language of the style instruction.
+/// long or came back cut off or empty: about one answer in seven spends all
+/// its tokens on reasoning (measured 2026-12-24). Without reasoning the model
+/// answers English chats in the language of the style instruction.
 class OpenRouterReplySuggester implements ReplySuggester {
   static const maxTokens = 1000;
   static const attempts = 2;

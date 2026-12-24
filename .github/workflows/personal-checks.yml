@@ -83,6 +83,21 @@ jobs:
         working-directory: worker
         if: always()
 
+  matrix_sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
+        with:
+          sdk: 3.13.3
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libsqlite3-dev
+      - run: dart pub get --no-example
+        working-directory: packages/matrix
+      # The vendored SDK's storage; its other tests are upstream's.
+      - run: dart test test/box_test.dart test/matrix_database_test.dart
+        working-directory: packages/matrix
+
   android_compile:
     # Heavy builds are release gates, explicitly requested through Run workflow.
     if: github.event_name == 'workflow_dispatch'
@@ -151,6 +166,8 @@ jobs:
           test/personal/personal_diagnostics_test.dart
           test/personal/error_reporter_network_test.dart
           test/personal/personal_client_startup_test.dart
+          test/personal/sync_stall_test.dart
+          test/personal/suggestions/suggestion_service_test.dart
           test/personal/sdk_startup_preservation_test.dart
           test/personal/bridge_conversation_identity_test.dart
           test/notion/conversation_controller_test.dart
