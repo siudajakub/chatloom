@@ -14,6 +14,9 @@ class DictationJobs {
   final Transcriber? transcriber;
   final DateTime Function() clock;
   final void Function() onChanged;
+
+  /// Told each provider outcome: null after a success, else its code.
+  final void Function(String? failure)? onProvider;
   final Map<String, Cancellation> _cancellations = {};
   Future<void>? _active;
   DictationJobs(
@@ -22,6 +25,7 @@ class DictationJobs {
     this.transcriber, {
     required this.clock,
     required this.onChanged,
+    this.onProvider,
   });
   bool get configured => source != null && transcriber != null;
   static bool _terminal(Object? state) =>
@@ -199,6 +203,7 @@ class DictationJobs {
         job['estimatedCostUsd'] = cost;
         store.saveJob(job);
       });
+      onProvider?.call(null);
       cancel.check();
       if (!current()) return;
       if (result.text.trim().isEmpty) {
@@ -214,6 +219,7 @@ class DictationJobs {
       job['durationSeconds'] = result.durationSeconds;
       _finish(job, 'done', null);
     } on WorkerFailure catch (error) {
+      onProvider?.call(error.code);
       if (!current()) return;
       _finish(
         job,

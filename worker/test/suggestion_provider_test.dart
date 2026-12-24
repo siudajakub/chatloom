@@ -38,9 +38,11 @@ http.Response answer(
   Object? content, {
   String finish = 'stop',
   String model = 'deepseek/deepseek-v4.1-flash',
+  double? cost,
 }) => http.Response(
   jsonEncode({
     'model': model,
+    if (cost != null) 'usage': {'cost': cost},
     'choices': [
       {
         'finish_reason': finish,
@@ -58,6 +60,7 @@ void main() {
     List<http.Response> answers, {
     List<http.Request>? sent,
     List<double>? costs,
+    List<double>? real,
     SuggestionRequest? of,
   }) {
     var next = 0;
@@ -67,7 +70,11 @@ void main() {
         sent?.add(request);
         return answers[next++];
       }),
-    ).suggest(of ?? request(), (cost) => costs?.add(cost));
+    ).suggest(
+      of ?? request(),
+      (cost) => costs?.add(cost),
+      onCost: (cost) => real?.add(cost),
+    );
   }
 
   Matcher fails(String code) => throwsA(
@@ -109,6 +116,18 @@ void main() {
       run([answer(null, finish: 'length'), answer('')]),
       fails(SuggestionErrors.failed),
     );
+  });
+
+  test('names the real cost of all attempts, or nothing', () async {
+    final real = <double>[];
+    await run([
+      answer(null, finish: 'length', cost: 0.0005),
+      answer(good, cost: 0.00025),
+    ], real: real);
+    expect(real, [0.00075]);
+    await run([answer(null, finish: 'length'), answer(good, cost: 0.1)],
+        real: real);
+    expect(real, hasLength(1));
   });
 
   test('refusals of the provider keep their meaning', () async {

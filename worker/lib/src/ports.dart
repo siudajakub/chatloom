@@ -17,6 +17,9 @@ const autoMediaMaxBytes = 150 * 1024 * 1024;
 /// unit's MemoryMax of 1536 MiB.
 const largeMediaBytes = 32 * 1024 * 1024;
 
+/// The bridge server refuses the adapter's credential: it was signed out.
+const localSourceSignedOut = 'local_source_signed_out';
+
 class WorkerFailure implements Exception {
   final String code;
   const WorkerFailure(this.code);

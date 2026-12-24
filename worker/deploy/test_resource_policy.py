@@ -34,6 +34,13 @@ class ResourcePolicyTests(unittest.TestCase):
                 self.assertEqual(document['Unit']['StartLimitIntervalSec'], '300')
                 self.assertEqual(document['Unit']['StartLimitBurst'], '5')
 
+    def test_a_failing_start_never_uses_up_the_start_limit(self):
+        document = unit('personal-worker.service')
+        self.assertEqual(document['Service']['Restart'], 'on-failure')
+        self.assertGreater(
+            int(document['Service']['RestartSec']) * int(document['Unit']['StartLimitBurst']),
+            int(document['Unit']['StartLimitIntervalSec']))
+
     def test_adapter_budget_is_separate_from_the_worker_and_beeper_server(self):
         adapter = unit('personal-worker-source.service')['Service']
         worker = unit('personal-worker.service')['Service']

@@ -98,6 +98,9 @@ class WorkerJournal {
   /// before (idempotent by op id): it also proves decryption at start when
   /// nothing arrived since the checkpoint.
   bool _replayedLoaded = false;
+  /// Called as a long pass (many results to publish, a long catch-up) gets
+  /// further, so the loop watchdog can tell it from a hung one.
+  void Function()? onProgress;
   StreamSubscription<Event>? _live;
   StreamSubscription<SyncUpdate>? _gaps;
   StreamSubscription<String>? _sessionKeys;
@@ -220,6 +223,7 @@ class WorkerJournal {
               !timeline.events.any((e) => e.eventId == checkpoint))) {
         final before = timeline.events.length;
         await timeline.requestHistory(historyCount: 100);
+        onProgress?.call();
         if (timeline.events.length == before) break;
       }
       final events = timeline.events.reversed.toList();
@@ -518,6 +522,7 @@ class WorkerJournal {
     }
     final failedThisPass = <String>[];
     for (final id in store.outboxIds) {
+      onProgress?.call();
       final body = store.outboxEntry(id);
       if (body == null) continue;
       store.recordTranscriptPublicationIntent(body);

@@ -178,7 +178,11 @@ class OpenRouterTranscriptGister implements TranscriptGister {
         if (response.statusCode >= 500 || response.statusCode == 408) {
           throw const PaidRequestUnknown();
         }
-        throw const WorkerFailure('gist_rejected');
+        throw WorkerFailure(switch (response.statusCode) {
+          401 => 'gist_auth_failed',
+          402 => 'gist_payment_required',
+          _ => 'gist_rejected',
+        });
       }
       if (response.bodyBytes.length > 64000) {
         throw const WorkerFailure('gist_invalid_response');

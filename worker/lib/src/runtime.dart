@@ -31,6 +31,10 @@ void sanitizeLogs() {
   Logs().nativeColors = false;
 }
 
+/// How long a start waits for the first sync. Shorter than the loop watchdog,
+/// so a dead connection ends the start with its own code.
+const firstSyncDeadline = Duration(minutes: 8);
+
 Future<WorkerSessionClient> openSession(
   WorkerConfig config, {
   http.Client? httpClient,
@@ -110,9 +114,15 @@ Future<WorkerSessionClient> openSession(
     );
     // Keep network failures outside local restore so they cannot clear the
     // encrypted session, while retaining the worker's fresh-sync startup gate.
-    if (client.isLogged()) await client.firstSyncReceived;
-  } catch (_) {
+    if (client.isLogged()) {
+      await client.firstSyncReceived?.timeout(
+        firstSyncDeadline,
+        onTimeout: () => throw const WorkerFailure('first_sync_timeout'),
+      );
+    }
+  } catch (e) {
     await client.dispose();
+    if (e is WorkerFailure) rethrow;
     throw const WorkerFailure('session_init_failed');
   }
   return client;

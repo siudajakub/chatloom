@@ -94,6 +94,10 @@ class SourceFailure(Exception):
     pass
 
 
+class SignedOut(SourceFailure):
+    """The Beeper server refused its own token: someone has to sign in."""
+
+
 class BeeperAPI:
     """Pinned loopback HTTP; never start the CLI or its detached update hook."""
 
@@ -143,6 +147,8 @@ class BeeperAPI:
                 raise SourceFailure()
             connection_socket.settimeout(remaining)
             response = connection.getresponse()
+            if response.status == 401:
+                raise SignedOut()
             if response.status != 200 or response.getheader('Content-Encoding') not in (None, 'identity'):
                 raise SourceFailure()
             length = response.getheader('Content-Length')
@@ -708,12 +714,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise SourceFailure()
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-        except Exception:
+        except Exception as error:
             # Once a response has started, terminate it rather than appending a
             # second HTTP response to a partial audio stream.
             if not getattr(self, '_response_started', False):
                 try:
-                    self.reply(503, b'{"error":"local_source_unavailable"}', 'application/json')
+                    self.reply(503, b'{"error":"local_source_signed_out"}' if isinstance(error, SignedOut)
+                               else b'{"error":"local_source_unavailable"}', 'application/json')
                 except OSError:
                     pass
 

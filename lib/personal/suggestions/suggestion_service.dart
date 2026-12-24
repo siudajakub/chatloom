@@ -6,6 +6,7 @@ import 'package:chatloom/personal/disappearing_state.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/suggestions/suggestion_context.dart';
+import 'package:chatloom/personal/worker_readiness.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';

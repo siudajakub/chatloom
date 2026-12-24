@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:personal_core/personal_core.dart';
 import 'package:personal_worker/src/engine.dart';
+import 'package:personal_worker/src/health.dart';
 import 'package:personal_worker/src/ports.dart';
 import 'package:personal_worker/src/store.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -20,6 +21,7 @@ class FakeTransport implements FeatureTransport, MediaPreflight {
   @override
   bool get verified => true;
   final loads = <String>[];
+  WorkerFailure? failure;
 
   /// Events whose media bytes are identical (forwards, merged chats).
   final sharedMedia = <String, List<int>>{};
@@ -40,6 +42,7 @@ class FakeTransport implements FeatureTransport, MediaPreflight {
     Cancellation cancel,
   ) async {
     loads.add(source.eventId);
+    if (failure != null) throw failure!;
     // Distinct bytes per source: identical media would share a transcript.
     return AudioSource(
       Uint8List.fromList(
@@ -58,6 +61,7 @@ class FakeTransport implements FeatureTransport, MediaPreflight {
 class MeasuringTranscriber implements Transcriber {
   double duration = 30;
   final uploads = <String>[];
+  WorkerFailure? refusal;
   final languages = <String?>[];
   @override
   Future<TranscriptionResult> transcribe(
@@ -69,6 +73,7 @@ class MeasuringTranscriber implements Transcriber {
     final cost = duration / 60 * 0.0045;
     estimate(duration, cost);
     cancel.check();
+    if (refusal != null) throw refusal!;
     uploads.add(audio.mimeType);
     languages.add(language);
     return TranscriptionResult('synthetic transcript', duration, cost);
@@ -141,6 +146,7 @@ void main() {
   late MeasuringTranscriber transcriber;
   late FakeScanner scanner;
   late WorkerEngine engine;
+  late WorkerHealth health;
   var now = DateTime.utc(2026, 10, 17, 12);
 
   WorkerEngine build({bool auto = true, int concurrency = 2}) => WorkerEngine(
@@ -151,6 +157,7 @@ void main() {
     recentSources: scanner,
     autoTranscription: auto,
     maxConcurrentTranscripts: concurrency,
+    health: health,
   );
 
   void putPolicy(TranscriptionPolicy policy) {
@@ -182,6 +189,7 @@ void main() {
     transport = FakeTransport();
     transcriber = MeasuringTranscriber();
     scanner = FakeScanner();
+    health = WorkerHealth(store, clock: () => now);
     engine = build();
   });
   tearDown(() async {
@@ -333,6 +341,47 @@ void main() {
     await runJobs();
     expect(store.job(id)!['state'], 'done');
     expect(transport.loads, contains(source.eventId));
+  });
+
+  test('a failing local source and a refused key reach the health', () async {
+    List<String> codes() {
+      health.syncSucceeded();
+      return [for (final issue in health.issues()) issue.code];
+    }
+
+    store.setCheckpoint(WorkerEngine.autoScanCheckpoint, '7');
+    scanner.failure = const WorkerFailure(localSourceSignedOut);
+    await engine.autoScan(force: true);
+    now = now.add(const Duration(minutes: 15));
+    await engine.autoScan(force: true);
+    expect(codes(), ['bridge_server_signed_out']);
+
+    scanner.failure = null;
+    transcriber.refusal = const WorkerFailure('openai_auth_failed');
+    now = now.add(const Duration(minutes: 1));
+    scanner.pages.add(RecentSourcePage(9, [item(r'$one'), item(r'$two')]));
+    await engine.autoScan(force: true);
+    expect(codes(), isEmpty);
+    await runJobs();
+    expect(codes(), ['ai_key_rejected']);
+
+    transcriber.refusal = null;
+    scanner.pages.add(RecentSourcePage(10, [item(r'$three')]));
+    await engine.autoScan(force: true);
+    await runJobs();
+    expect(codes(), isEmpty);
+  });
+
+  test('a signed-out source is retried under the code apps know', () async {
+    transport.failure = const WorkerFailure(localSourceSignedOut);
+    scanner.pages.add(RecentSourcePage(9, [item(r'$one')]));
+    store.setCheckpoint(WorkerEngine.autoScanCheckpoint, '7');
+    await engine.autoScan(force: true);
+    await engine.tick();
+    await engine.waitForIdle();
+    final job = store.jobsWhere('transcript').single;
+    expect(job['state'], 'queued');
+    expect(job['errorCode'], 'local_source_unavailable');
   });
 
   test('scan interval, busy source and failures keep the cursor', () async {

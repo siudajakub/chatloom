@@ -18,6 +18,9 @@ class SummaryJobs {
   final ConversationSummarizer? summarizer;
   final DateTime Function() clock;
   final void Function() onChanged;
+
+  /// Told each provider outcome: null after a success, else its code.
+  final void Function(String? failure)? onProvider;
   final Map<String, Cancellation> _cancellations = {};
   Future<void>? _active;
   DateTime? _orphanAuditAt;
@@ -28,6 +31,7 @@ class SummaryJobs {
     this.summarizer, {
     required this.clock,
     required this.onChanged,
+    this.onProvider,
   });
 
   bool get configured => summarizer?.configured == true;
@@ -254,11 +258,13 @@ class SummaryJobs {
           store.saveJob(job);
         },
       );
+      onProvider?.call(null);
       cancel.check();
       if (!current()) return;
       job.addAll(result.toJson());
       _finish(job, 'done', null);
     } on WorkerFailure catch (error) {
+      onProvider?.call(error.code);
       if (!current()) return;
       _finish(
         job,

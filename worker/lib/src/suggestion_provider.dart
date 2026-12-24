@@ -17,12 +17,14 @@ abstract class ReplySuggester {
   bool get configured;
 
   /// Up to [SuggestionLimits.suggestions] texts. [onAttempt] gets the highest
-  /// possible cost before anything leaves the process. Throws a
-  /// [WorkerFailure] with one of [SuggestionErrors].
+  /// possible cost before anything leaves the process, [onCost] the real one
+  /// when the provider names it. Throws a [WorkerFailure] with one of
+  /// [SuggestionErrors].
   Future<List<String>> suggest(
     SuggestionRequest request,
-    void Function(double estimatedUsd) onAttempt,
-  );
+    void Function(double estimatedUsd) onAttempt, {
+    void Function(double usd)? onCost,
+  });
 }
 
 const suggestionSystemPrompt = '''
@@ -137,8 +139,9 @@ class OpenRouterReplySuggester implements ReplySuggester {
   @override
   Future<List<String>> suggest(
     SuggestionRequest request,
-    void Function(double estimatedUsd) onAttempt,
-  ) async {
+    void Function(double estimatedUsd) onAttempt, {
+    void Function(double usd)? onCost,
+  }) async {
     if (!configured) throw const WorkerFailure(SuggestionErrors.notConfigured);
     if (!request.isValid) {
       throw const WorkerFailure(SuggestionErrors.invalidRequest);
@@ -152,7 +155,12 @@ class OpenRouterReplySuggester implements ReplySuggester {
     final client = _clientFactory();
     try {
       onAttempt(estimated);
-      return await _ask(client, payload, request.avoid).timeout(timeout);
+      return await _ask(
+        client,
+        payload,
+        request.avoid,
+        onCost,
+      ).timeout(timeout);
     } on WorkerFailure {
       rethrow;
     } on TimeoutException {
@@ -170,7 +178,9 @@ class OpenRouterReplySuggester implements ReplySuggester {
     http.Client client,
     List<int> payload,
     List<String> avoid,
+    void Function(double usd)? onCost,
   ) async {
+    var spent = 0.0;
     for (var attempt = 1; ; attempt++) {
       final response = await client.post(
         Uri.parse('https://openrouter.ai/api/v1/chat/completions'),
@@ -193,6 +203,10 @@ class OpenRouterReplySuggester implements ReplySuggester {
         throw const WorkerFailure(SuggestionErrors.failed);
       }
       final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map;
+      final usage = data['usage'];
+      final cost = usage is Map ? usage['cost'] : null;
+      // An attempt without a price leaves the reservation as it is.
+      spent += cost is num && cost >= 0 ? cost : double.nan;
       final model = data['model'];
       if (model is String && !_sameModel(model)) {
         throw const WorkerFailure(SuggestionErrors.failed);
@@ -202,9 +216,11 @@ class OpenRouterReplySuggester implements ReplySuggester {
       if (choice['finish_reason'] != 'length' &&
           content is String &&
           content.trim().isNotEmpty) {
+        if (spent.isFinite) onCost?.call(spent);
         return parseSuggestions(content, avoid: avoid);
       }
       if (attempt == attempts) {
+        if (spent.isFinite) onCost?.call(spent);
         throw const WorkerFailure(SuggestionErrors.failed);
       }
     }
