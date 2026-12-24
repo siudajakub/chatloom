@@ -40,6 +40,41 @@ cat "$out/start.txt"
 picture "$out/no-phone.png"
 adb shell dumpsys meminfo "$app" > "$out/meminfo.txt"
 [ -n "$(running)" ] || fail 'The watch app is not running after a cold start'
+# Searching with the keyboard of the watch itself: no test of ours reaches into it.
+dump() { adb exec-out uiautomator dump /dev/tty 2> /dev/null | tee "$1"; }
+tap() { # words of a node, file with the screen
+  local at
+  at=$(python3 - "$1" "$2" <<'PY'
+import re, sys
+for node in re.findall(r"<node [^>]*>", open(sys.argv[2], errors="replace").read()):
+    if re.search(sys.argv[1], " ".join(re.findall(r'(?:text|content-desc)="([^"]*)"', node))):
+        a, b, c, d = map(int, re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node).groups())
+        print((a + c) // 2, (b + d) // 2)
+        break
+PY
+)
+  # shellcheck disable=SC2086
+  [ -n "$at" ] && adb shell input tap $at
+}
+start pl.personal.chatloom.wear.demo.DemoActivity > /dev/null
+sleep 4
+dump "$out/search-0.xml" > /dev/null
+tap 'Search by name' "$out/search-0.xml" || fail 'No search button'
+sleep 6
+picture "$out/search-1.png"
+dump "$out/search-1.xml" > /dev/null
+adb shell dumpsys activity activities | grep -E 'ResumedActivity|topResumed' | tee "$out/search-activity.txt"
+tap '(?i)keyboard|^type' "$out/search-1.xml" && sleep 4
+picture "$out/search-2.png"
+adb shell input text an
+sleep 2
+picture "$out/search-3.png"
+dump "$out/search-3.xml" > /dev/null
+adb shell input keyevent KEYCODE_ENTER
+sleep 5
+picture "$out/search-4.png"
+dump "$out/search-4.xml" > /dev/null
+grep -q 'Anna Nowak' "$out/search-4.xml" || fail 'Searching for "an" does not show Anna Nowak'
 # The enum constants of DemoScreen.kt: one per line, four spaces in.
 screens=$(sed -nE '/^\) \{/,/^    ;/s/^    ([A-Z][A-Za-z]+)[(,].*/\1/p' \
   wear/app/src/debug/kotlin/pl/personal/chatloom/wear/demo/DemoScreen.kt)
