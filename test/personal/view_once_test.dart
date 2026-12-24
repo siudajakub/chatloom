@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Instagram view-once ("raven") media (J, 2026-10-31): "Tap to view" until
+// Instagram view-once ("raven") media (2026-10-31): "Tap to view" until
 // opened on this device, then the ordinary media with a "Not marked as
 // opened on Instagram" badge. Fictional offline fixtures: no account, no
 // network, nothing sent.

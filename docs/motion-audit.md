@@ -1,4 +1,4 @@
-# Wave 11 motion audit (2026-10-27)
+# Motion audit (2026-10-27)
 
 Scope: the paths a user hits daily, read in code (no device). Most of the app
 already runs on the Notion motion primitives (waves 5–10: page transitions,

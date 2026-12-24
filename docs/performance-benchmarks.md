@@ -6,7 +6,7 @@ Wave 5 (2026-10-21), PF-08, PF-10, PF-11. Three layers, from the cheapest:
 |---|---|---|
 | Frame-work budget test `test/perf/frame_budget_test.dart` | Linux devbox, CI | Do scroll frames rebuild pages or rows? Does the screen go idle afterwards? |
 | Frame-timing benchmark `integration_test/perf/smoothness_test.dart` | Pixel, Mac (profile) | Build/raster ms per frame (p50/p90/p99, worst, missed budget) for fixed scenarios |
-| In-app probe, Settings → Advanced → Performance | J's real app | Chat open, send, receive, member fetch, database open and frame times in real use |
+| In-app probe, Settings → Advanced → Performance | The real app | Chat open, send, receive, member fetch, database open and frame times in real use |
 
 All three use fictional data only. Nothing here sends messages or reads
 an account.

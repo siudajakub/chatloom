@@ -25,7 +25,7 @@ class _Client implements Client {
 }
 
 /// macOS: sync stops after 10 minutes hidden and resumes on show (BP-02,
-/// MAC-12; J declined Mac notifications).
+/// MAC-12; no Mac notifications).
 void main() {
   late _Client client;
   late List<bool> applied;

@@ -316,7 +316,7 @@ void main() {
   status(counted, available, 'Reaction count refused a replacement');
   check(counted.limits['reaction_count'] == 1, 'Reaction count not exposed');
 
-  // Wave 11 (J: "the reaction is unsupported"): the Telegram bridge spells
+  // Wave 11 ("the reaction is unsupported"): the Telegram bridge spells
   // `allowed_reactions` with `variationselector.Add` (U+FE0F after 👍, 👎,
   // 😐, ⚡, ❤, ✍, 🕊, ☃ ...), the emoji picker sends the fully-qualified
   // form without it. Both spellings are one reaction for the bridge.

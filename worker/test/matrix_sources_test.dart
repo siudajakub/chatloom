@@ -116,7 +116,7 @@ void main() {
     expect(items.map((i) => (i.eventId, i.kind)), [
       (r'$clip', AutoTranscriptionKind.video),
     ]);
-    // J (2026-11-18): not on demand either.
+    // 2026-11-18: not on demand either.
     expect(
       MatrixFeatureTransport.transcriptionSourceRejection(
         message(r'$reel-request', {

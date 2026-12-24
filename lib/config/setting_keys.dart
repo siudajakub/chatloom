@@ -38,9 +38,9 @@ enum AppSettings<T> {
   renderHtml<bool>('chat.fluffy.renderHtml', true),
   hideRedactedEvents<bool>('chat.fluffy.hideRedactedEvents', false),
 
-  /// "Keep deleted messages" (J 2026-10-31): a device-local copy of a
+  /// "Keep deleted messages" (2026-10-31): a device-local copy of a
   /// message taken just before a deletion syncs (`KeptMessages`). On by
-  /// default since J asked to see every deleted message's content
+  /// default, so that every deleted message's content stays visible
   /// (2026-12-13); the three below only apply while it is on.
   keepDeletedMessages<bool>('pl.personal.chat.keep_deleted', true),
 

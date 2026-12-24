@@ -42,14 +42,14 @@ String transcriptEntityId(SourceEventRef source) =>
 
 /// Synced, account-wide automatic transcription rules (journal metadata).
 ///
-/// Absent policy = [TranscriptionPolicy.defaults]: J asked for automatic
+/// Absent policy = [TranscriptionPolicy.defaults]: automatic
 /// transcription of incoming voice and round messages in every network
-/// (2026-10-17) and of his own voice and round messages too (2026-10-21).
+/// (2026-10-17) and of the user's own ones too (2026-10-21).
 /// The worker additionally requires its private `autoTranscription` operator
 /// switch before it scans local sources or accepts automatic requests
 /// (double opt-in).
 class TranscriptionPolicy {
-  /// Long voice notes too (J, 2026-12-24); 300 until then.
+  /// Long voice notes too (2026-12-24); 300 until then.
   static const defaultMaxSeconds = 480;
 
   /// Marks a policy saved since the default changed. A saved policy always
@@ -64,7 +64,7 @@ class TranscriptionPolicy {
   final bool auto;
 
   /// Also the user's own voice notes and round videos (sent from any device
-  /// or app; own videos and files stay on demand). Absent = on (J,
+  /// or app; own videos and files stay on demand). Absent = on (
   /// 2026-10-21); a malformed value is off. Mute and ignore rules describe
   /// incoming attention and do not apply to own messages; the per-chat
   /// Never, network and kind switches, the time window and the cost limits
@@ -228,7 +228,7 @@ class TranscriptionPolicy {
       copyWith(kinds: {...kinds, kind.name: enabled});
 
   /// Kinds without an explicit switch follow their default
-  /// ([AutoTranscriptionKind.automaticByDefault]): J asked (2026-10-19) for
+  /// ([AutoTranscriptionKind.automaticByDefault]): on (2026-10-19) for
   /// voice, rounds and videos alike, and (2026-10-20) for shared reels
   /// only on demand. An absent `kinds` field (never saved, or saved by an
   /// older app) therefore means every kind except reels.

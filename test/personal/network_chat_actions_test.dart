@@ -457,7 +457,7 @@ void main() {
       final projection = InboxProjection.snapshot(personal);
       final index = projection.buildIndex(client.rooms);
       expect(projection.select(index, filter: InboxFilter.requests), [request]);
-      // Not hidden from the main list (Needs J: Instagram moves them out).
+      // Not hidden from the main list (open question: Instagram moves them out).
       expect(projection.select(index), containsAll([request, friend]));
       expect(
         InboxProjection(personal).notificationModeFor(request),
@@ -852,7 +852,7 @@ void main() {
       expect(NetworkChatActions.isDeleting(room), isFalse);
     });
 
-    // The chips are always Main, Aside and Requests (J, 2026-11-24); the
+    // The chips are always Main, Aside and Requests (2026-11-24); the
     // Requests chip carries a count only while requests are waiting.
     testWidgets(
       'the Requests chip shows a count only while there are requests',

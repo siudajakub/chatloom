@@ -125,7 +125,7 @@ void main() {
     test('absent policy is automatic everywhere with documented limits', () {
       final policy = TranscriptionPolicy.fromValue(null);
       expect(policy.auto, isTrue);
-      expect(policy.outgoing, isTrue, reason: 'J: own messages too');
+      expect(policy.outgoing, isTrue, reason: 'own messages too');
       expect(policy.enabledAt, isNull);
       expect(policy.defaultLanguage, isNull);
       expect(policy.maxSeconds, 480);

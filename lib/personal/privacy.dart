@@ -390,7 +390,7 @@ abstract final class PersonalPrivacy {
           content,
         ).preflight(room);
         final profile = preflight?.profile;
-        // A committed round may finish sending after the app locked (J,
+        // A committed round may finish sending after the app locked (
         // 2026-10-27); every other round event still needs it unlocked.
         if ((!surfaceUnlocked && !committedRoundSend(room)) ||
             !room.encrypted ||

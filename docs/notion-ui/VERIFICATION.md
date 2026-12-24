@@ -12,9 +12,9 @@ default accent. Narrow large-text capture also viewed. Full `analyze lib`:
 83 informational findings; exit 1 from fatal infos. Native device/account
 acceptance, APK build, installation and deployment: **NOT RUN**.
 
-Update 2026-10-16: unified settings categories, focused Personal pages, responsive navigation and offline/privacy regressions are recorded in [the settings unification report](../personal/settings-unification-2026-10-16.md). Earlier settings screenshots describe the superseded layout; new synthetic captures are kept separately.
+Update 2026-10-16: unified settings categories, focused Personal pages, responsive navigation and offline/privacy regressions were added. Earlier settings screenshots describe the superseded layout; new synthetic captures are kept separately.
 
-Update 2026-10-15, canonical `client/`: the previously blocked full app graph now executes with the real native hooks and CLT SDK. Final startup/controller/details/inbox-widget run: **39 PASS**, ten suites. Escape in inbox search now closes once and preserves active IME composition, with a failing-before/passing-after regression. Analyzer: zero errors/warnings, 80 existing infos. The earlier isolated-checkout results below remain historical. Logged-in browser acceptance is partial and its privacy gate remains open after four unclassified denied POST attempts and loss of CDP; the new web/APK runtime is NOT RUN. See [current report](../personal/logged-in-wave-2026-10-15.md).
+Update 2026-10-15, canonical `client/`: the previously blocked full app graph now executes with the real native hooks and CLT SDK. Final startup/controller/details/inbox-widget run: **39 PASS**, ten suites. Escape in inbox search now closes once and preserves active IME composition, with a failing-before/passing-after regression. Analyzer: zero errors/warnings, 80 existing infos. The earlier isolated-checkout results below remain historical. Logged-in browser acceptance is partial and its privacy gate remains open after four unclassified denied POST attempts and loss of CDP; the new web/APK runtime is NOT RUN.
 
 The approved five-screen interface is implemented in the isolated current-source checkout `$PERSONAL_CHAT_ROOT/client-worktrees/notion-ui`. Three screen agents and the coordinator integrated production presenters with the existing controllers. The original `client/` was read-only throughout.
 
@@ -46,7 +46,7 @@ Android Firebase configuration is absent in this isolated checkout. Build progre
 
 ## Visual verification
 
-[Offline comparison gallery](evidence/visual-comparison.html) pairs the five approved references with actual production presenters. Reference SVG view boxes exclude exterior/frame/generated OS chrome using explicitly estimated content bounds in `reference-crop-estimates.json`. The 390 × 844 target is independent of the reference raster dimensions. No automated pixel-equality score or live-app acceptance is claimed.
+The offline comparison gallery (kept locally) pairs the five approved references with actual production presenters. Reference SVG view boxes exclude exterior/frame/generated OS chrome using explicitly estimated content bounds in `reference-crop-estimates.json`. The 390 × 844 target is independent of the reference raster dimensions. No automated pixel-equality score or live-app acceptance is claimed.
 
 Sixteen PNGs were rendered and opened for inspection: the five main surfaces at 390 × 844; scrolled detail privacy and Settings preferences; 320/360/412/430 widths; 200% text; empty/many pins; keyboard/error merged composition; and the existing production two-column layout at 900/1200 widths. `screenshots/manifest.json` records dimensions, 2× capture ratio and SHA-256. Raw OS safe areas are blank; there is no fake status bar, home indicator or phone frame.
 
@@ -80,20 +80,20 @@ The inherited homeserver unread-notification count can include source control ev
 
 ## Conversation UX — 2026-10-16
 
-[Raport i dokładne granice dowodów](../personal/conversation-ux-2026-10-16.md): 306 app-graph PASS z native hooks, 25 captures/contrast PASS, końcowy adapter/paleta 7 PASS, presentation harness 120 PASS, Personal 98 core i suites PASS, analyzer 0 errors/0 warnings (151 info), web assets/worker oraz web release PASS. Liczniki przebiegów pokrywają się. Nowe faktyczne Message/MergedChatPage/CompactComposer captures: `artifacts/conversation-ux-2026-10-16/final-captures/` w głównym projekcie. Fizyczny runtime, konto, dostawa/push i deploy/install pozostają NOT RUN.
+306 app-graph PASS z native hooks, 25 captures/contrast PASS, końcowy adapter/paleta 7 PASS, presentation harness 120 PASS, Personal 98 core i suites PASS, analyzer 0 errors/0 warnings (151 info), web assets/worker oraz web release PASS. Liczniki przebiegów pokrywają się. Nowe faktyczne Message/MergedChatPage/CompactComposer captures: `artifacts/conversation-ux-2026-10-16/final-captures/` w głównym projekcie. Fizyczny runtime, konto, dostawa/push i deploy/install pozostają NOT RUN.
 
 ## Chat rules — 2026-10-16
 
-Network/group visibility, Ignored/Technical categories and private notification rules are described in [the chat rules report](../personal/chat-rules-2026-10-16.md). These settings use the native encrypted journal; web has the corrected classifier and selectors without a plaintext preference store. Device, account delivery and deployment remain separate acceptance gates.
+Network/group visibility, Ignored/Technical categories and private notification rules are implemented. These settings use the native encrypted journal; web has the corrected classifier and selectors without a plaintext preference store. Device, account delivery and deployment remain separate acceptance gates.
 
 ## Compact voice player — 2026-10-16
 
-38 focused full-graph tests PASS with native hooks; 5 synthetic presentation captures; analyzer 0 errors / 0 warnings / 165 info (`--no-fatal-infos`); JS web release PASS. Verified in an isolated source copy because shared checkout build files changed during earlier runs. Voice sources match canonical client byte-for-byte. Physical codec/account/device acceptance remains NOT RUN. Evidence: `artifacts/voice-player-implementation-2026-10-16/RESULTS.json` in project root; report `docs/personal/compact-voice-player-2026-10-16.md`.
+38 focused full-graph tests PASS with native hooks; 5 synthetic presentation captures; analyzer 0 errors / 0 warnings / 165 info (`--no-fatal-infos`); JS web release PASS. Verified in an isolated source copy because shared checkout build files changed during earlier runs. Voice sources match canonical client byte-for-byte. Physical codec/account/device acceptance remains NOT RUN.
 
 
 ## Profile content — 2026-10-16
 
-164 focused full-app-graph tests PASS with real native hooks/CMake, plus 10 supplementary overlapping details/interaction/capture checks and 21 final overlapping sync/redaction/source/transport regressions. 101 Personal core tests and storage/outbox/privacy/capability suites PASS. 29 production-presenter captures use fictional data; corrected profile-320/loading frames are indexed in the capture manifest. Analyzer: zero errors/warnings, 182 info. See [full scope, final transport/build results and Git-directory limitation](../personal/profile-content-2026-10-16.md). Real account/device/E2EE/history/push/CI/install/deploy remain NOT RUN.
+164 focused full-app-graph tests PASS with real native hooks/CMake, plus 10 supplementary overlapping details/interaction/capture checks and 21 final overlapping sync/redaction/source/transport regressions. 101 Personal core tests and storage/outbox/privacy/capability suites PASS. 29 production-presenter captures use fictional data; corrected profile-320/loading frames are indexed in the capture manifest. Analyzer: zero errors/warnings, 182 info. Real account/device/E2EE/history/push/CI/install/deploy remain NOT RUN.
 
 ## Design system hardening — 2026-10-17
 

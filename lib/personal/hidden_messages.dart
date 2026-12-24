@@ -34,15 +34,15 @@ class PersonalHiddenMessagesStorage implements HiddenMessagesStorage {
       personal.writeLocalRecord(key, value);
 }
 
-/// "Remove for you" (Messenger) / "Delete for me" (Telegram), J 2026-10-24:
+/// "Remove for you" (Messenger) / "Delete for me" (Telegram), 2026-10-24:
 /// a message is hidden **in ChatLoom only**. Nothing is redacted, deleted or
 /// sent: no Matrix request, no bridge event, no journal entry. Everyone
-/// else, the network and J's other apps keep the message.
+/// else, the network and the user's other apps keep the message.
 ///
 /// One app-wide registry (the timeline filters are static, like
 /// [MessageDeletions]): per account a bounded, insertion-ordered set of
 /// `roomId␀eventId`, persisted in that account's encrypted private store.
-/// It is device-local on purpose: J's constraint is that hiding sends
+/// It is device-local on purpose: hiding must send
 /// nothing anywhere, and the private journal would be a write to the
 /// homeserver.
 ///

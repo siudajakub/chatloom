@@ -490,7 +490,7 @@ class EventVideoPlayerState extends State<EventVideoPlayer> {
 
   /// A reel, post or story shared from Instagram or Facebook plays edge to
   /// edge under glass controls that hide while it plays; no transcript
-  /// (shared reels are never transcribed, J 2026-11-18).
+  /// (shared reels are never transcribed, 2026-11-18).
   late final bool _reel = isSharedReel(widget.event);
 
   /// Reel controls on screen; a tap on the picture shows or hides them.

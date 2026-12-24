@@ -70,7 +70,7 @@ class InboxController extends ChangeNotifier {
   }
 
   /// How long an existing inbox waits for the network catch-up after the
-  /// local restore. Zero by default (J, 2026-11-24): saved chats show at
+  /// local restore. Zero by default (2026-11-24): saved chats show at
   /// once and the catch-up moves rows into place. Encrypted local metadata
   /// must still finish before rows can be classified.
   final Duration startupCatchUp;

@@ -1,8 +1,7 @@
-# Wave 11 — where sticker packs can come from
+# Where sticker packs can come from
 
-J (2026-10-27): "maybe connect some external sticker service, or simply allow
-adding new packs — research how to do it. It must all work reliably."
-Decision taken in this wave: **Telegram's own catalogue through our bridge
+Goal (2026-10-27): connect an external sticker source or let people add new
+packs, reliably. Decision: **Telegram's own catalogue through our bridge
 fork + Matrix pack rooms + packs from the user's images**. No third-party
 sticker API, no key, nothing on by default that sends data somewhere new.
 
@@ -15,7 +14,7 @@ apps keep working with one model.
 
 | | Source | Privacy | Reliability | Cost | Status |
 |---|---|---|---|---|---|
-| a | Telegram catalogue via the bridge fork | search text → Beeper relay → Telegram (the user's own login, like `@gif`) | Telegram's API; FLOOD_WAIT honoured, cached | none | **implemented** (app: feature-detected; bridge: patch, needs J's deploy) |
+| a | Telegram catalogue via the bridge fork | search text → Beeper relay → Telegram (the user's own login, like `@gif`) | Telegram's API; FLOOD_WAIT honoured, cached | none | **implemented** (app: feature-detected; bridge: patch, needs a bridge deploy) |
 | b | Matrix pack rooms (MSC2545, stickerpicker) | joining a room is visible to its members; peeking a public room is not | as good as the homeserver; Beeper's federation for foreign rooms UNVERIFIED | none | **implemented**, works without deploy |
 | c | Own packs from images | images uploaded unencrypted to the user's media repo; pack in account data (server-readable, like every pack) | uploads retried, one write, merge-on-write | none | **implemented**, works without deploy |
 | d | GIPHY / other public APIs | every query and view goes to a new third party (with analytics); needs an API key in the app | key quotas, terms, attribution; Tenor's API was shut down on 30 June 2026 | key/approval | **not advised, not implemented** |
@@ -97,10 +96,10 @@ has quotas for unapproved keys, requires attribution and sends every query
 plus usage pings to a new third party. That contradicts the product rule
 "no new third party receives user data unless opt-in and explained", and the
 Telegram route already gives a large catalogue with the user's own account.
-If J ever wants it: opt-in switch, off by default, key in a private build
+If it is ever added: opt-in switch, off by default, key in a private build
 config, never in the repo.
 
-## What needs J
+## What is still open
 
 - Deploy the fork patch (`wave11-packs-bridge.patch` on top of the deployed
   v1.4 + voice fix) for search/trending/covers. Until then the sheet shows

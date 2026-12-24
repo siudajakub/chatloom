@@ -18,7 +18,7 @@ import 'package:matrix/matrix.dart';
 // confirmed with a read-only `GET /v3/whoami` before it can sign in:
 //
 // 1. on Beeper, the account's bridges from Beeper's account API
-//    (`api.beeper.com/whoami`, BR-03 approved by J on 2026-10-25;
+//    (`api.beeper.com/whoami`, BR-03 approved 2026-10-25;
 //    `beeper_account_bridges.dart`);
 // 2. bridges the account's rooms declare (`m.bridge` & co., as search does);
 // 3. `--dart-define=CHATLOOM_BRIDGE_BOTS=@a:x,@b:y` for other names;

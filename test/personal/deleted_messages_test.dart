@@ -145,7 +145,7 @@ void main() {
       );
     });
 
-    test('somebody else deleting their own message is named (J 12-13)', () {
+    test('somebody else deleting their own message is named', () {
       // Bridges redact as the author's ghost: the author is the deleter.
       final label = deletedLabel(_message(dm, _anna, redactor: _anna));
       expect(label, 'Anna deleted this message');

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Bursts of incoming voice notes (2026-10-26, J: some showed an error, and
+// Bursts of incoming voice notes (2026-10-26: some showed an error, and
 // Retry then worked). Transient failures are retried by the worker itself;
 // only an exhausted or permanent failure is published as an error, and a
 // retry never charges the daily budget twice. The local adapter is a

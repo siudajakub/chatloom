@@ -234,7 +234,7 @@ abstract final class NotifiedMessages {
 
 /// The `/sync` a count-only push (read on another device, badge update) runs
 /// before it removes notifications of chats that are no longer unread
-/// (BP-06a). J reading chats one by one on the Mac used to cost the phone one
+/// (BP-06a). Reading chats one by one on the Mac used to cost the phone one
 /// wake-up sync per chat.
 ///
 /// Same bounds as [PushCatchUp]: a running sync is joined, and within

@@ -168,7 +168,7 @@ void main() {
 
   group('what is kept', () {
     test(
-      'on by default (J 12-13); off keeps, stores, announces nothing',
+      'on by default; off keeps, stores, announces nothing',
       () async {
         expect(AppSettings.keepDeletedMessages.value, isTrue);
         final defaults = KeepDeletedOptions.fromSettings();

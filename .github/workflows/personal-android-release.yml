@@ -1,6 +1,6 @@
 name: Personal Android release (unsigned)
 # Builds the arm64 release APK on a hosted runner so the small devbox does not
-# have to. The release key never leaves J's machines: the runner signs with a
+# have to. The release key never leaves the owner's machines: the runner signs with a
 # throwaway key, encrypts the APK to the devbox's public key and uploads it for
 # one day; scripts/android/sign-ci-apk.py downloads it, re-signs it with the
 # real key and checks the certificate.

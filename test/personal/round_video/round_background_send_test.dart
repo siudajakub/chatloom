@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A committed round finishes sending after the app is left or locked (J,
+// A committed round finishes sending after the app is left or locked (
 // 2026-10-27), still bound to its bridge, and holds the send lease only
 // while it is queued or sending. Synthetic room state; no live account.
 import 'dart:async';

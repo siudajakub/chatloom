@@ -674,7 +674,7 @@ void main() {
     await open(tester, room, files: [_CountingImage()]);
     expect(find.text('Photo'), findsOneWidget);
     expect(find.text('Fictional caption'), findsOneWidget);
-    // No compression question (J, 2026-10-24): only the labelled control.
+    // No compression question (2026-10-24): only the labelled control.
     expect(find.text('Compressed'), findsNothing);
     expect(find.textContaining('Original'), findsNothing);
     expect(find.byTooltip('Quality'), findsOneWidget);

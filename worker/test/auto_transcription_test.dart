@@ -271,7 +271,7 @@ void main() {
   );
 
   test('shared reels are manual only, even with a stale reel policy', () async {
-    // J (2026-11-18): no automatic and no on-demand transcription of
+    // 2026-11-18: no automatic and no on-demand transcription of
     // Instagram/Facebook shares, whatever an older client synced.
     putPolicy(
       const TranscriptionPolicy().withKind(AutoTranscriptionKind.reel, true),

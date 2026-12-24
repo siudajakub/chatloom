@@ -9,7 +9,7 @@ import 'package:personal_core/personal_core.dart';
 double notionInboxDockHeight(TextScaler scaler) =>
     62 + (scaler.scale(16) - 20).clamp(0, double.infinity);
 
-/// Settings and network controls: half again a touch target (J, 2026-11-24).
+/// Settings and network controls: half again a touch target (2026-11-24).
 const double _sideWidth = NotionSize.touchTarget * 1.5;
 
 class NotionInboxDock extends StatefulWidget {
@@ -52,7 +52,7 @@ class _NotionInboxDockState extends State<NotionInboxDock> {
       networks: widget.networks,
       selected: widget.selectedNetwork,
       onSelected: widget.onNetworkSelected,
-      // Network switching only (J, 2026-11-24): views live in the chips
+      // Network switching only (2026-11-24): views live in the chips
       // above the list.
     );
     if (!mounted) return;

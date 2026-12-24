@@ -131,7 +131,7 @@ List<InboxRecord> projectInbox(
         !record.labelKeys.any(hiddenLabelKeys.contains);
     // Chats moved to Groups (Telegram groups by default) still count as
     // unread, like Telegram's Unread folder; "All chats" and the main list
-    // keep leaving them out (code-client CC-37, J's decision).
+    // keep leaving them out (code-client CC-37, a product decision).
     final inGroups =
         placement == ChatPlacement.groups &&
         !record.metadata.archived &&

@@ -650,7 +650,7 @@ def reel_message(**change):
 
 
 class LocalReelPolicyTests(unittest.TestCase):
-    """J (2026-11-18): shared Instagram/Facebook reels, posts and stories are
+    """2026-11-18: shared Instagram/Facebook reels, posts and stories are
     never transcribed, automatically or on demand (supersedes 2026-10-20)."""
 
     def test_instagram_shares_are_never_exported(self):

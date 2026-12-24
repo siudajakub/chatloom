@@ -14,7 +14,7 @@
 /// deletedDisplayCopy(event);  // a redacted stand-in while a delete runs
 /// ```
 ///
-/// Rules (J, 2026-10-31; "who deleted it" 2026-12-13):
+/// Rules (2026-10-31; "who deleted it" 2026-12-13):
 /// - "Message disappeared": the redaction's reason is "Message disappeared"
 ///   (bridgev2 disappearing timers) or a bridge bot removed view-limited
 ///   media (`com.beeper.view_limited`, `bridgev2/viewlimited.go`).
@@ -26,13 +26,13 @@
 ///   a WhatsApp group admin does.
 /// - "{name} deleted this message": the author removed it (bridges redact
 ///   as the author's ghost), named when the name is known: a loaded member,
-///   or the other person of a direct chat. J asked to always see who
+///   or the other person of a direct chat. It always says who
 ///   deleted a message (2026-12-13), replacing the anonymous wording.
 /// - "Message deleted" in every other case (a bridge bot removed it, or the
 ///   name is unknown).
 ///
 /// `com.beeper.dont_render_redacted_placeholder` (sent by the Telegram
-/// bridge) is deliberately ignored: J wants to see deletions. "Hide deleted
+/// bridge) is deliberately ignored: deletions stay visible. "Hide deleted
 /// messages" in Settings → Chats is the only switch that hides them.
 library;
 

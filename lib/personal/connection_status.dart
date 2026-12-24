@@ -46,7 +46,7 @@ ConnectionPhase rawConnectionPhase({
   }
   // The answer is stored and the rows show it; what follows (device key
   // queries, to-device queue) is crypto housekeeping that can take seconds
-  // on a big account. Not "Updating…" (J, 2026-11-24).
+  // on a big account. Not "Updating…" (2026-11-24).
   if (status == SyncStatus.cleaningUp) return ConnectionPhase.online;
   if (failing) {
     return noNetwork

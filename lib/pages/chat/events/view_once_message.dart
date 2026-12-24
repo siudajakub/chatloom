@@ -16,7 +16,7 @@ typedef ViewOnceOpen =
     void Function(BuildContext context, Event event, Timeline timeline);
 
 /// An Instagram view-once ("raven") photo or video in a conversation, the
-/// ordinary and the merged chat alike (J, 2026-10-31).
+/// ordinary and the merged chat alike (2026-10-31).
 ///
 /// Until it is opened on this device it is a "Tap to view" card that shows
 /// nothing of the media. Its bytes load exactly as an ordinary photo or video

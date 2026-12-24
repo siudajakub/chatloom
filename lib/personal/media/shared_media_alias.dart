@@ -13,7 +13,7 @@ import 'package:matrix/matrix.dart';
 /// One shared Instagram/Facebook video delivered several times, played once.
 ///
 /// The Meta bridge turns every share of a reel, post or story (and the story
-/// card of every reply to J's story) into its own upload: each message has a
+/// card of every reply to one's own story) into its own upload: each message has a
 /// different `mxc://` and, in encrypted rooms, a different key, so the mxc
 /// keyed caches see unrelated files. The share's link (`external_url`, which
 /// the bridge takes from Meta's share data, `igconv/xma.go` `fetchXMA`)

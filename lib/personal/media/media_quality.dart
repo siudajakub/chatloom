@@ -16,7 +16,7 @@
 /// | Video | long side ≤ [videoMaxSide] (720p), ≤ [videoMaxFps] fps, H.264 ≈ [videoBitrate] bit/s, AAC; skipped when already that small |
 /// | Voice | Opus mono 48 kHz at [voiceOpusBitrate] bit/s (Ogg); AAC-LC mono 44.1 kHz at [voiceAacBitrate] bit/s (MP4) where the network's native voice is AAC |
 ///
-/// Sending never asks whether to compress (J, 2026-10-24): every photo and
+/// Sending never asks whether to compress (2026-10-24): every photo and
 /// video is compressed on the device before upload by the [MediaProfile]
 /// chosen in the send preview — [MediaProfile.standard] by default or
 /// [MediaProfile.hd] for more detail (2560 px JPEG q85, video 1080p30
@@ -93,7 +93,7 @@ abstract final class MediaQuality {
   /// How much more H.264 needs for the picture an HEVC source holds.
   static const videoConvertGain = 1.6;
 
-  /// Voice notes: 64 kbit/s mono Opus at 48 kHz (J, 2026-10-31). Telegram
+  /// Voice notes: 64 kbit/s mono Opus at 48 kHz (2026-10-31). Telegram
   /// records about 30 kbit/s, but a voice note is often forwarded again by a
   /// bridge (Signal re-encodes it to AAC), so the source keeps headroom;
   /// a minute is about 480 KB. High quality: 96 kbit/s.

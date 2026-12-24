@@ -271,7 +271,7 @@ class SettingsChatView extends StatelessWidget {
   }
 }
 
-/// "Keep deleted messages" (J 2026-10-31): off by default; while on, which
+/// "Keep deleted messages" (2026-10-31): off by default; while on, which
 /// deletions are kept, and "Clear kept messages" (also while off, for
 /// what was kept before).
 class _KeepDeletedSettings extends StatelessWidget {

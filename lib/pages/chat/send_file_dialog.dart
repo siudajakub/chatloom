@@ -214,7 +214,7 @@ class _SendPreviewRoute extends PageRoute<AttachmentSendResult> {
 /// thumbnail strip to pick and remove items, the caption composer at the
 /// bottom and the send button. Open it with [showSendFileDialog].
 ///
-/// It never asks whether to compress (J, 2026-10-24): photos and videos
+/// It never asks whether to compress (2026-10-24): photos and videos
 /// are compressed on the device before upload ([MediaProfile.standard]).
 /// One labelled control in the header changes that for this send (never
 /// remembered): Standard, HD ([MediaProfile.hd]) or Original file, which is

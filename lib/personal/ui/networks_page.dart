@@ -27,8 +27,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';
 
-// Settings → Networks (wave 4, J: "network management should be nicer and
-// simpler, you get lost in those options").
+// Settings → Networks (wave 4): network management kept simple, with few
+// options to get lost in.
 //
 // One list of networks, each with its logo, name, account (when the bridge
 // reported it) and one status pill. A tap opens the network: its status
@@ -36,7 +36,7 @@ import 'package:personal_core/personal_core.dart';
 // notifications, and everything technical behind "Advanced". The rules are
 // the same private `network-policy:<network>` metadata the old "Networks &
 // chat rules" page edited; nothing is written to Matrix or the bridges. The
-// one exception is "Sign out of <network>" (confirmed, J 2026-10-21), which
+// one exception is "Sign out of <network>" (confirmed, 2026-10-21), which
 // sends the bridge's `logout` command to its bot (`network_sign_out.dart`).
 
 /// The one status a network shows in the list. Only evidence makes a

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// "Mark listened" on an incoming Telegram voice note (J, 2026-10-31): only
+// "Mark listened" on an incoming Telegram voice note (2026-10-31): only
 // incoming voice notes in a portal whose bridge declares playback receipts,
 // and the final privacy gate lets exactly that request through. Synthetic
 // room state; no live account.

@@ -62,7 +62,7 @@ Playback banners retain their messenger before disposal and check messenger/play
 
 ## Profile content — 2026-10-16
 
-`NotionConversationContentPage(initialMedia: true)` exposes exactly Media / Files / Links. `initialMedia: false` is separate local message search. One `ConversationContentController` owns source cursors/errors and all projections; scope keys include client/account/room/event. `NotionConversationDetailsData.label` remains a compatibility-only field and is not rendered. UI label mutation/filter entry points are removed; journal data is retained. See [implementation and limits](../personal/profile-content-2026-10-16.md).
+`NotionConversationContentPage(initialMedia: true)` exposes exactly Media / Files / Links. `initialMedia: false` is separate local message search. One `ConversationContentController` owns source cursors/errors and all projections; scope keys include client/account/room/event. `NotionConversationDetailsData.label` remains a compatibility-only field and is not rendered. UI label mutation/filter entry points are removed; journal data is retained.
 
 ## Design system — 2026-10-17
 
@@ -217,7 +217,7 @@ Native Matrix presence is eligible by default; bridged puppet presence is
 excluded without independently verified native provenance. Unknown is hidden,
 never synthesized as offline. Legacy profile presence uses the same policy.
 
-Implementation and verification: `docs/personal/conversation-activity-implementation-2026-10-23.md`.
+
 
 ## Attachment destination — 2026-11-08
 

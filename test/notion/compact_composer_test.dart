@@ -652,7 +652,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  // J (wave 13): the merged chat's chip (glyph + chooser chevron) had its
+  // Wave 13: the merged chat's chip (glyph + chooser chevron) had its
   // glyph 8dp from the field's edge, the ordinary chat's lone glyph 14dp.
   for (final direction in TextDirection.values) {
     testWidgets('glyph keeps one start inset with or without a chevron '

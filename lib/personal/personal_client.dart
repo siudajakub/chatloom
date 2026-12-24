@@ -1751,7 +1751,7 @@ class PersonalClient extends ChangeNotifier {
   // own Matrix sync when it reports `autoTranscriptionLive`); a visible
   // message it missed is requested by this device on the policy's behalf.
   // Own messages are never picked up by the worker: the device that sent one
-  // asks at once (2026-10-21, J: "my own voice messages too, immediately").
+  // asks at once (2026-10-21: own voice messages too, immediately).
   // Old workers (no field) ignore `origin: auto` and would run such a
   // request as an unlimited manual job: never ask them.
 

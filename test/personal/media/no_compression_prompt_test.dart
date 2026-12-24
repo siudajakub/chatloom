@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// J, 2026-10-24: sending media never asks whether to compress. Every entry
+// 2026-10-24: sending media never asks whether to compress. Every entry
 // point (attach menu, gallery, camera, paste, drag and drop, sharing into
 // the app, merged person chat, keyboard-inserted images) compresses on the
 // device. The only choice is the labelled quality control of the send preview

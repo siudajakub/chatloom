@@ -34,7 +34,7 @@ const beeperMuteType = 'com.beeper.mute';
 const beeperMuteReleasedType = 'pl.personal.chat.beeper_mute_released';
 
 /// Networks whose bridge mutes new chats by default and whose chats the user
-/// wants to alert (J, 2026-11-02: every Slack message notifies).
+/// wants to alert (2026-11-02: every Slack message notifies).
 const beeperMuteReleaseNetworks = {'slack'};
 
 num? _mutedUntil(Room room) {

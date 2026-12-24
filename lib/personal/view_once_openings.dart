@@ -31,8 +31,8 @@ class PersonalViewOnceOpeningsStorage implements ViewOnceOpeningsStorage {
       personal.writeLocalRecord(key, value);
 }
 
-/// Instagram view-once ("raven") photos and videos J opened in ChatLoom
-/// (J, 2026-10-31). The bridge stores the media like any other and never
+/// Instagram view-once ("raven") photos and videos the user opened in ChatLoom
+/// (2026-10-31). The bridge stores the media like any other and never
 /// tells Instagram it was opened; ChatLoom shows it behind "Tap to view"
 /// until the first tap, then as ordinary media with a reminder that
 /// Instagram still counts it as unopened. Opening it again is allowed any

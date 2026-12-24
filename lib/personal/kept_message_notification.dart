@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/// "Anna deleted a message" (Keep deleted messages, J 2026-10-31): one extra
+/// "Anna deleted a message" (Keep deleted messages, 2026-10-31): one extra
 /// notification per message somebody else deleted, with its kept text,
 /// grouped with the chat's notifications. Notifications already shown are
 /// never rewritten. The same privacy rules as message notifications apply:

@@ -193,5 +193,5 @@ void main() {
     expect(tester.takeException(), isNull);
   });
   // Delete account and session export were removed from ChatLoom (wave 4,
-  // confirmed by J): the Beeper account is managed in Beeper.
+  // confirmed): the Beeper account is managed in Beeper.
 }

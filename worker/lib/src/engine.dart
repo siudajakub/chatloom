@@ -2166,7 +2166,7 @@ class WorkerEngine {
   }
 
   /// Current effective policy. Absent or deleted = defaults (automatic on);
-  /// unreadable = disabled. Shared reels are always off (J, 2026-11-18): a
+  /// unreadable = disabled. Shared reels are always off (2026-11-18): a
   /// stale client's synced reel switch is preserved but never honoured.
   /// Every scan and pre-upload gate uses it.
   TranscriptionPolicy autoPolicy() {

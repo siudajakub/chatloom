@@ -231,7 +231,7 @@ abstract class ClientManager {
   }
 
   /// macOS sync settings while the window is shown or has been hidden for
-  /// [DesktopSyncPause.delay] (BP-02/MAC-12; J declined Mac notifications, so
+  /// [DesktopSyncPause.delay] (BP-02/MAC-12; there are no Mac notifications, so
   /// nothing a hidden window syncs is seen). Stopping only ends the loop: a
   /// waiting long-poll answers within its 30 s and is processed, then no new
   /// one starts. Turning it back on starts a sync at once (the catch-up).

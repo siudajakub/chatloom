@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/// "Keep deleted messages" (J, 2026-10-31): a device-local copy of a message
+/// "Keep deleted messages" (2026-10-31): a device-local copy of a message
 /// taken the moment its deletion syncs, before the SDK wipes the content
 /// ([Client.onBeforeRedaction], vendored SDK).
 ///

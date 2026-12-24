@@ -12,9 +12,9 @@ import 'package:matrix/matrix.dart';
 /// Out of sight: the lifecycle is `hidden`/`paused` (closed with the red
 /// button, minimised, fully covered, another Space) or the window reports
 /// itself occluded. A window that is visible but not focused (`inactive`)
-/// keeps syncing: J can still see it. Telegram and Messenger for Mac keep
-/// syncing because they notify; ChatLoom shows no Mac notifications (J's
-/// decision), so a hidden window has nobody to sync for.
+/// keeps syncing: it can still be seen. Telegram and Messenger for Mac keep
+/// syncing because they notify; ChatLoom shows no Mac
+/// notifications by decision, so a hidden window has nobody to sync for.
 ///
 /// While paused, [paused] is true, so network changes do not restart sync
 /// (`SyncNetworkRecovery`). Sends, the outbox and one-shot syncs triggered by

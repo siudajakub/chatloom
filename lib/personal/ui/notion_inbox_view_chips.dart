@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:personal_core/personal_core.dart';
 
 /// The one-tap views above the inbox list (UX-16): the main list, Aside and
-/// message requests. Unread and Groups were dropped on J's request
+/// message requests. Unread and Groups were dropped
 /// (2026-11-24); networks are chosen from the dock.
 const notionInboxChipViews = [
   InboxFilter.inbox,

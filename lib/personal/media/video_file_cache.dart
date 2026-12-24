@@ -19,7 +19,7 @@ import 'private_directories_stub.dart'
 /// Disk cache of large E2EE videos and shared reels: reopening a video
 /// does not download it again (Telegram keeps a media cache too).
 ///
-/// At-rest posture (J, 2026-10-24): the cache holds **only the downloaded
+/// At-rest posture (2026-10-24): the cache holds **only the downloaded
 /// ciphertext** of encrypted attachments, never decrypted bytes. The key,
 /// IV and hash stay in the event inside the SQLCipher database, and the SDK
 /// checks the SHA-256 on every read before it decrypts, so a cached file is

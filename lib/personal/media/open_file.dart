@@ -26,7 +26,7 @@ import 'private_directories_stub.dart'
     as native;
 
 /// Short-lived decrypted copies of received files that the user opened in
-/// another app (MD-08, MAC-11; J, 2026-10-24). This is the only place where
+/// another app (MD-08, MAC-11; 2026-10-24). This is the only place where
 /// ChatLoom hands a plaintext file to another app on purpose:
 ///
 /// * one owner-only (0700) folder per open under the app's temporary

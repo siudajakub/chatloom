@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Wave 11 regression suite for J's "this reaction isn't supported": every
+// Wave 11 regression suite for "this reaction isn't supported": every
 // path that used to say "unsupported" while reacting, on a Telegram-like
 // room whose bridge declares `allowed_reactions` the way
 // mautrix-telegram does (`variationselector.Add`: 👍️ 👎️ ⚡️ 😐️ with

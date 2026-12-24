@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Wave 13 (J): an emoji tap in the composer's panel types the emoji and
+// Wave 13: an emoji tap in the composer's panel types the emoji and
 // closes the panel; the field takes focus again. Offline fixtures only.
 import 'package:chatloom/pages/chat/chat_emoji_picker.dart';
 import 'package:chatloom/pages/chat/conversation_source.dart';

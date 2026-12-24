@@ -7,7 +7,7 @@ import 'package:chatloom/personal/conversation_classification.dart';
 import 'package:chatloom/personal/ui/notion_network_filter.dart';
 import 'package:http/http.dart' as http;
 
-// The bridges of a Beeper account (wave 8, BR-03 approved by J 2026-10-25).
+// The bridges of a Beeper account (wave 8, BR-03 approved 2026-10-25).
 //
 // Beeper's account API answers `GET https://api.<beeper domain>/whoami`
 // with the account's bridges, the same call bbctl makes

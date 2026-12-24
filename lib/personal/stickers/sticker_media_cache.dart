@@ -31,7 +31,7 @@ import 'sticker_models.dart';
 /// before: 128 MB shared with every photo and avatar (stickers were pushed
 /// out by ordinary media) and every read queued behind sync statements.
 ///
-/// At-rest posture (J, 2026-10-24): pack media is mostly unencrypted mxc,
+/// At-rest posture (2026-10-24): pack media is mostly unencrypted mxc,
 /// so every file is sealed here with AES-256-GCM (a random nonce per file,
 /// its name as associated data) under a key in protected storage
 /// ([keyStorageName]); nothing readable reaches the disk. The GCM tag is the

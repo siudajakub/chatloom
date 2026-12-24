@@ -10,9 +10,9 @@ import 'package:chatloom/personal/network_login/network_login_api.dart';
 import 'package:flutter/foundation.dart';
 import 'package:matrix/matrix.dart';
 
-// "Sign out of <network>" (wave 4, decided by J on 2026-10-21).
+// "Sign out of <network>" (wave 4, decided 2026-10-21).
 //
-// Every bridge J runs is a mautrix bridgev2 bridge (mautrix-go v0.32.0).
+// Every supported bridge is a mautrix bridgev2 bridge (mautrix-go v0.32.0).
 // bridgev2 documents one sign-out command, `logout <login ID>`
 // (`bridgev2/commands/login.go`, `CommandLogout`: no aliases, no
 // confirmation; the bridge logs out remotely and deletes the login at

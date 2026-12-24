@@ -816,7 +816,7 @@ class TelegramRoundService extends ChangeNotifier
   /// Sends a durable draft in the background, in recording order per room.
   /// The bubble shows the upload and ends as sent, or as "Not sent" with
   /// Retry. The user committed it, so leaving the chat or the app, or the
-  /// app locking, does not stop it (J, 2026-10-27); the guard still checks
+  /// app locking, does not stop it (2026-10-27); the guard still checks
   /// the bridge, its capabilities and encryption before and after the
   /// upload. [lease] (a [sendLease] hold) is released when this ends.
   Future<ImmediateMediaResult?> _dispatch(

@@ -2,7 +2,7 @@
 
 /// The gist of a transcript: the cue a reply quote shows under "Voice
 /// message" so the reader knows which voice note a reply answers without
-/// playing it (J, 2026-11-13). Rules shared by the worker, which writes it,
+/// playing it (2026-11-13). Rules shared by the worker, which writes it,
 /// and the app, which shows it or falls back to the transcript itself.
 library;
 
