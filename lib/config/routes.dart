@@ -526,14 +526,11 @@ abstract class AppRoutes {
   static GoRoute _chatRoute() => GoRoute(
     path: ':roomid',
     pageBuilder: (context, state) {
-      final body = state.uri.queryParameters['body'];
-      var shareItems = state.extra is List<ShareItem>
+      // Shared items are sent when the chat opens, so they only ever come
+      // from inside the app, never from the address (a link could fill it).
+      final shareItems = state.extra is List<ShareItem>
           ? state.extra as List<ShareItem>
           : null;
-      if (body != null && body.isNotEmpty) {
-        shareItems ??= [];
-        shareItems.add(TextShareItem(body));
-      }
       return defaultPageBuilder(
         context,
         state,
@@ -549,7 +546,6 @@ abstract class AppRoutes {
           'chat',
           state.pathParameters['roomid'],
           state.uri.queryParameters['event'],
-          body,
           _Identity(state.extra),
         ),
       );

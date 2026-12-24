@@ -60,23 +60,20 @@ class ChatLoomApp extends StatelessWidget {
   static final GoRouter router = GoRouter(
     routes: AppRoutes.routes,
     debugLogDiagnostics: kDebugMode,
-    redirect: (context, state) {
-      // Workaround for content sharings passed to go router:
-      if ({
-        'content',
-        'sharemedia-im.fluffychat.app',
-      }.contains(state.uri.scheme)) {
-        Logs().d('Ignore content sharing handling in go router', state.uri);
-        return '/';
-      }
-
-      // Pass deep links to app:
-      if (state.uri.toString().startsWith(AppConfig.deepLinkPrefix)) {
-        return '/rooms/newprivatechat#${state.uri}';
-      }
-      return null;
-    },
+    redirect: (context, state) => externalRedirect(state.uri),
   );
+
+  /// Where an address from outside the app may lead. Inside the app routes
+  /// are plain paths. Anything with a scheme or host came from a web page or
+  /// another app, and go_router would match its path alone: only ChatLoom's
+  /// own chat links open something, the rest just opens the app.
+  @visibleForTesting
+  static String? externalRedirect(Uri uri) {
+    if (uri.toString().startsWith(AppConfig.deepLinkPrefix)) {
+      return '/rooms/newprivatechat#$uri';
+    }
+    return uri.hasScheme || uri.hasAuthority ? '/' : null;
+  }
 
   @override
   Widget build(BuildContext context) {

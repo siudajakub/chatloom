@@ -4,8 +4,11 @@ import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import pl.personal.chatloom.media.MediaStorePlugin
 import pl.personal.chatloom.round.TelegramRoundPlugin
+import pl.personal.chatloom.share.IncomingIntent
 
 class MainActivity : FlutterFragmentActivity() {
 
@@ -13,6 +16,15 @@ class MainActivity : FlutterFragmentActivity() {
         super.attachBaseContext(base)
     }
 
+    // Before Flutter and the share plugin see it: any app can start this one.
+    override fun onCreate(savedInstanceState: Bundle?) {
+        intent = IncomingIntent.clean(this, intent)
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(IncomingIntent.clean(this, intent))
+    }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? {
         return provideEngine(this)
