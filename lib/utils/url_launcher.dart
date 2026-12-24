@@ -22,6 +22,7 @@ import 'package:punycode/punycode.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../widgets/adaptive_dialogs/public_room_dialog.dart';
+import 'app_deep_link.dart';
 import 'platform_infos.dart';
 
 class UrlLauncher {
@@ -211,6 +212,12 @@ class UrlLauncher {
       if (!context.mounted) return;
       if (room != null) {
         if (room.isSpace) return;
+        // ChatLoom's own link opens what the inbox row opens.
+        if (AppDeepLink.matches(this.url!)) {
+          final location = await AppDeepLink.location(room, eventId: event);
+          if (context.mounted) context.go(location);
+          return;
+        }
         // we have the room, so....just open it
         if (event != null) {
           context.go(

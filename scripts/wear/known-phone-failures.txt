@@ -1,0 +1,20 @@
+# Fail on main too (compared 2026-12-23, run 51466032670). Remove a line when it is fixed.
+test/notion/composer_ux_integration_test.dart | details show one destination for shared content and one notification action
+test/notion/dictation_lifecycle_test.dart | background while native resume is pending pauses after completion
+test/notion/page_transitions_test.dart | Appearance slides in from the settings index on phones
+test/notion/undecryptable_golden_test.dart | waiting for this message: every key stage and the header hint
+test/notion/whatsapp_message_test.dart | WhatsApp actions and read-only poll golden dark
+test/notion/whatsapp_message_test.dart | WhatsApp actions and read-only poll golden light
+test/personal/inbox_pins_golden_test.dart | pinned grid golden (dark)
+test/personal/inbox_pins_golden_test.dart | pinned grid golden (light)
+test/personal/round_video/round_video_golden_test.dart | round video states dark-1x
+test/personal/round_video/round_video_golden_test.dart | round video states dark-2x
+test/personal/round_video/round_video_golden_test.dart | round video states light-1x
+test/personal/storage/media_permissions_test.dart | loading
+test/personal/storage/missing_cipher_test.dart | loading
+test/personal/storage/pending_missing_cipher_test.dart | loading
+test/readme/readme_capture_test.dart | readme chat: merged conversation and reactions
+test/readme/readme_capture_test.dart | readme send: pick the network, type, send
+test/readme/readme_capture_test.dart | readme stickers: the composer panel
+test/readme/readme_capture_test.dart | readme voice: transcribe a voice message
+test/widgets/mxc_image_media_test.dart | scanner deadline keeps SDK path and never duplicates a stalled scan

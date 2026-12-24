@@ -23,6 +23,7 @@ import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
 import 'package:chatloom/widgets/matrix.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/date_symbol_data_local.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';
@@ -172,6 +173,9 @@ void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     await AppSettings.init(loadWebConfigFile: false);
+    // The app gets these from its localizations. A mute that ends after
+    // midnight shows a day, not only a time.
+    await initializeDateFormatting('en');
   });
 
   group('single chat rows (gated by the timeline revision)', () {

@@ -34,6 +34,15 @@ class ImmediateTransportRejected implements Exception {
   String toString() => 'ImmediateTransportRejected';
 }
 
+/// The transport stopped before it handed anything to the server. What an
+/// earlier attempt of the same action did stays as uncertain as it was.
+class ImmediateTransportNotStarted implements Exception {
+  final String code;
+  const ImmediateTransportNotStarted([this.code = 'notStarted']);
+  @override
+  String toString() => 'ImmediateTransportNotStarted';
+}
+
 class ImmediateOutboxFailure implements Exception {
   final String code;
   const ImmediateOutboxFailure(this.code);
@@ -55,6 +64,8 @@ class ImmediateAttempt {
 }
 
 typedef ImmediateDurable = void Function(ImmediateAttempt attempt);
+
+typedef _Slot = ({String key, String id, bool created, bool named});
 
 typedef ImmediateGet = Future<Map<String, dynamic>?> Function(String key);
 typedef ImmediatePut =
@@ -95,6 +106,12 @@ class ImmediateOutbox {
   final String Function() _newActionId;
   final _tails = <String, Future<void>>{};
   final _submissions = <String, Future<ImmediateSendResult>>{};
+  final _actions = <String, Future<ImmediateSendResult>>{};
+  static final _validId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+
+  /// [ImmediateSendResult.errorCode] of a named action whose unsent bubble
+  /// the user deleted.
+  static const discardedCode = 'actionDiscarded';
 
   /// Live actions created by this instance (this process). Records of an
   /// earlier process are not in here and are resumed, never duplicated.
@@ -121,6 +138,16 @@ class ImmediateOutbox {
     String? actionId,
     bool fresh = false,
     ImmediateDurable? onDurable,
+  }) => _start(payload, actionId: actionId, fresh: fresh, onDurable: onDurable);
+
+  Future<ImmediateSendResult> _start(
+    Map<String, dynamic> payload, {
+    String? actionId,
+    bool fresh = false,
+    // [actionId] names a record that does not exist yet ([sendAction]).
+    bool isNew = false,
+    ImmediateDurable? onDurable,
+    ImmediateTransport? transport,
   }) async {
     late final Map<String, dynamic> frozen;
     late final String canonical;
@@ -141,7 +168,9 @@ class ImmediateOutbox {
       frozen,
       actionId,
       fresh && actionId == null,
+      isNew,
       onDurable,
+      transport ?? sendToTransport,
     );
     if (!coalesce) return operation;
     _submissions[indexKey] = operation;
@@ -154,6 +183,127 @@ class ImmediateOutbox {
     }
   }
 
+  /// Sends [payload] as the user action [actionId] another surface named
+  /// (a watch), whose request may be repeated after a lost answer or a
+  /// restart: however often it is called, one ID is one record and one
+  /// Matrix transaction. An accepted action returns its result; any other
+  /// one is tried again with its stored payload. The text never came from a
+  /// draft, so the attempt starts consumed: it neither resumes an attempt a
+  /// composer draft may still hold, nor is it resumed by one. An accepted
+  /// action is completed here. [transport] stands in for [sendToTransport]
+  /// in this call, for example one that asks again whether the other surface
+  /// may still send.
+  Future<ImmediateSendResult> sendAction(
+    String actionId,
+    Map<String, dynamic> payload, {
+    ImmediateDurable? onDurable,
+    ImmediateTransport? transport,
+  }) {
+    final running = _actions[actionId];
+    if (running != null) return running;
+    final operation = _sendAction(actionId, payload, onDurable, transport)
+        .whenComplete(() {
+          _actions.remove(actionId);
+        });
+    return _actions[actionId] = operation;
+  }
+
+  Future<ImmediateSendResult> _sendAction(
+    String actionId,
+    Map<String, dynamic> payload,
+    ImmediateDurable? onDurable,
+    ImmediateTransport? transport,
+  ) async {
+    if (!_validId.hasMatch(actionId)) return _failure('', 'invalidActionId');
+    Map<String, dynamic>? record;
+    try {
+      final pointer = await get('immediate:action:$actionId');
+      final ended = _endOf(actionId, pointer);
+      if (ended != null) return ended;
+      final key = pointer?['indexKey'];
+      final stored = key is String ? await get(key) : null;
+      // A pointer without its record: the process ended between the two
+      // writes, so nothing was sent and the action starts again.
+      if (stored?['actionId'] == actionId) record = stored;
+    } catch (_) {
+      return _failure(actionId, 'storageUnavailable');
+    }
+    final ImmediateSendResult result;
+    if (record == null) {
+      result = await _start(
+        payload,
+        actionId: actionId,
+        isNew: true,
+        onDurable: onDurable,
+        transport: transport,
+      );
+    } else if (record['state'] == 'accepted') {
+      result = _result(record);
+    } else {
+      final stored = record['payload'];
+      if (stored is! Map) return _failure(actionId, 'actionUnavailable');
+      result = await _start(
+        Map<String, dynamic>.from(stored),
+        actionId: actionId,
+        onDurable: onDurable,
+        transport: transport,
+      );
+      // Sent or deleted from its bubble while this was starting.
+      if (result.errorCode == 'actionCompleted') {
+        return await endedAction(actionId) ?? result;
+      }
+    }
+    if (result.state == ImmediateSendState.accepted) {
+      try {
+        // No draft waits for this text: free its slot right away.
+        await complete(actionId);
+      } catch (_) {
+        // Stays accepted; a repeat still finds the record.
+      }
+    }
+    return result;
+  }
+
+  /// How the named action [actionId] ended: accepted, or deleted by the user
+  /// ([discardedCode]). Null when it never started or may be tried again.
+  Future<ImmediateSendResult?> endedAction(String actionId) async {
+    try {
+      return _endOf(actionId, await get('immediate:action:$actionId'));
+    } catch (_) {
+      return _failure(actionId, 'storageUnavailable');
+    }
+  }
+
+  /// A finished record's slot is reused by the next identical text, so the
+  /// outcome of a named action also lives in its pointer.
+  static ImmediateSendResult? _endOf(
+    String actionId,
+    Map<String, dynamic>? pointer,
+  ) => switch (pointer?['ended']) {
+    null => null,
+    'completed' => ImmediateSendResult(
+      state: ImmediateSendState.accepted,
+      actionId: actionId,
+      transactionId: 'immediate-$actionId',
+      eventId: pointer?['eventId'] as String?,
+    ),
+    // Deleted by the user from its bubble: never sent behind their back.
+    _ => _failure(actionId, discardedCode),
+  };
+
+  /// Records in the pointer of a named action ([sendAction]) how it ended,
+  /// before its record becomes free for another message of the same text.
+  Future<void> _endNamed(
+    String actionId,
+    String ended,
+    Map<String, dynamic> record,
+  ) async {
+    final key = 'immediate:action:$actionId';
+    final pointer = await get(key);
+    if (pointer?['named'] != true || pointer!['ended'] != null) return;
+    await put(key, {...pointer, 'ended': ended, 'eventId': ?record['eventId']});
+  }
+
   /// Explicit same-device retry of [actionId] with its stored payload and
   /// the same Matrix transaction ID (a retry button, never a loop).
   Future<ImmediateSendResult> retry(
@@ -163,6 +313,9 @@ class ImmediateOutbox {
     Object? payload;
     try {
       final pointer = await get('immediate:action:$actionId');
+      // Before the record: one that is gone sends the caller elsewhere.
+      final ended = _endOf(actionId, pointer);
+      if (ended != null) return ended;
       final key = pointer?['indexKey'];
       final record = key is String ? await get(key) : null;
       if (record?['actionId'] == actionId) payload = record!['payload'];
@@ -212,18 +365,31 @@ class ImmediateOutbox {
     Map<String, dynamic> frozen,
     String? requestedId,
     bool fresh,
+    bool isNew,
     ImmediateDurable? onDurable,
+    ImmediateTransport transport,
   ) async {
     // Choosing (and creating) the record is serialized per content, so two
     // fresh sends of the same text never take the same slot. The transport
     // runs under the record's own key: different slots send concurrently.
     final slot = await _serialize(
       'alloc:$indexKey',
-      () => _allocate(indexKey, canonical, frozen, requestedId, fresh),
+      () => _allocate(indexKey, canonical, frozen, requestedId, fresh, isNew),
     );
     if (slot is ImmediateSendResult) return slot;
-    final (key, id) = slot as (String, String);
-    return _serialize(key, () => _transmit(key, id, frozen, onDurable));
+    final (:key, :id, :created, :named) = slot as _Slot;
+    return _serialize(
+      key,
+      () => _transmit(
+        key,
+        id,
+        frozen,
+        onDurable,
+        transport,
+        created: created,
+        named: named,
+      ),
+    );
   }
 
   Future<Object> _allocate(
@@ -232,10 +398,11 @@ class ImmediateOutbox {
     Map<String, dynamic> frozen,
     String? requestedId,
     bool fresh,
+    bool isNew,
   ) async {
     var id = requestedId ?? '';
     try {
-      if (requestedId != null) {
+      if (requestedId != null && !isNew) {
         final pointer = await get('immediate:action:$requestedId');
         final key = pointer?['indexKey'];
         if (key is! String || !_belongs(key, indexKey)) {
@@ -252,7 +419,12 @@ class ImmediateOutbox {
         if (record['deviceId'] != deviceId) {
           return _failure(id, 'differentDeviceNeedsReconciliation');
         }
-        return (key, requestedId);
+        return (
+          key: key,
+          id: requestedId,
+          created: false,
+          named: pointer!['named'] == true,
+        );
       }
       for (var slot = 0; slot < maxSlots; slot++) {
         final key = slot == 0 ? indexKey : '$indexKey#$slot';
@@ -262,6 +434,8 @@ class ImmediateOutbox {
         }
         if (record != null && !_terminal(record['state'])) {
           final existing = record['actionId'] as String;
+          // A named action is its own message, whatever else says the same.
+          if (isNew) continue;
           // The same text sent again in this process is another message.
           if (fresh && _created.contains(existing)) continue;
           // No draft holds that attempt's text any more: this is a new
@@ -272,16 +446,19 @@ class ImmediateOutbox {
           if (record['deviceId'] != deviceId) {
             return _failure(existing, 'differentDeviceNeedsReconciliation');
           }
-          return (key, existing);
+          return (key: key, id: existing, created: false, named: false);
         }
-        id = _newActionId();
-        if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(id)) {
-          return _failure('', 'invalidActionId');
+        if (!isNew) {
+          id = _newActionId();
+          if (!_validId.hasMatch(id)) return _failure('', 'invalidActionId');
+          if (await get('immediate:action:$id') != null) {
+            return _failure(id, 'actionIdAlreadyUsed');
+          }
         }
-        if (await get('immediate:action:$id') != null) {
-          return _failure(id, 'actionIdAlreadyUsed');
-        }
-        await put('immediate:action:$id', {'indexKey': key});
+        await put('immediate:action:$id', {
+          'indexKey': key,
+          if (isNew) ...{'consumed': true, 'named': true},
+        });
         // Created in its pre-transport state: [_transmit] then needs no
         // second write before the bubble and the network (one durable
         // commit fewer per message; same crash and retry semantics, since
@@ -297,7 +474,7 @@ class ImmediateOutbox {
           'state': 'inFlight',
         });
         _created.add(id);
-        return (key, id);
+        return (key: key, id: id, created: true, named: isNew);
       }
       return _failure('', 'tooManyPending');
     } catch (_) {
@@ -310,8 +487,11 @@ class ImmediateOutbox {
     String id,
     Map<String, dynamic> frozen,
     ImmediateDurable? onDurable,
-  ) async {
-    Map<String, dynamic>? record;
+    ImmediateTransport transport, {
+    required bool created,
+    required bool named,
+  }) async {
+    Map<String, dynamic>? record, before;
     var invokedTransport = false;
     try {
       record = await get(key);
@@ -319,7 +499,22 @@ class ImmediateOutbox {
         return _failure(id, 'actionUnavailable');
       }
       if (_terminal(record['state'])) return _failure(id, 'actionCompleted');
+      if (named && !created) {
+        // Ended, with the record still open: the process or the storage
+        // failed between the two writes of [discard] or [complete].
+        final pointer = await get('immediate:action:$id');
+        final ended = _endOf(id, pointer);
+        if (ended != null) {
+          try {
+            await put(key, {...record, 'state': pointer!['ended']});
+          } catch (_) {
+            // The pointer alone decides.
+          }
+          return ended;
+        }
+      }
       if (record['state'] == 'accepted') return _result(record);
+      before = record;
       // Explicit same-device retry of unknown/in-flight uses the exact same
       // Matrix transaction ID. Never retry automatically in a background loop.
       if (record['state'] != 'inFlight') {
@@ -337,7 +532,7 @@ class ImmediateOutbox {
         }
       }
       invokedTransport = true;
-      final eventId = await sendToTransport(frozen, transactionId);
+      final eventId = await transport(frozen, transactionId);
       if (eventId == null || !eventId.startsWith(r'$')) {
         record = {
           ...record,
@@ -349,6 +544,22 @@ class ImmediateOutbox {
         record.remove('errorCode');
       }
       await put(key, record);
+      return _result(record);
+    } on ImmediateTransportNotStarted catch (error) {
+      if (record == null || before == null) return _failure(id, error.code);
+      record = switch (before['state']) {
+        // An interrupted attempt may have reached the server.
+        'inFlight' when !created => {
+          ...before,
+          'state': 'unknown',
+          'errorCode': 'unconfirmed',
+        },
+        'inFlight' => {...before, 'state': 'failed', 'errorCode': error.code},
+        _ => before,
+      };
+      try {
+        await put(key, record);
+      } catch (_) {}
       return _result(record);
     } on ImmediateTransportRejected catch (error) {
       if (record == null) return _failure(id, 'rejected');
@@ -390,6 +601,7 @@ class ImmediateOutbox {
         if (record['state'] != 'accepted') {
           throw const ImmediateOutboxFailure('notAccepted');
         }
+        await _endNamed(actionId, 'completed', record);
         await put(indexKey, {...record, 'state': 'completed'});
       });
       _created.remove(actionId);
@@ -436,10 +648,9 @@ class ImmediateOutbox {
           );
         }
         if (_terminal(record['state'])) return;
-        await put(indexKey, {
-          ...record,
-          'state': record['state'] == 'accepted' ? 'completed' : 'discarded',
-        });
+        final ended = record['state'] == 'accepted' ? 'completed' : 'discarded';
+        await _endNamed(actionId, ended, record);
+        await put(indexKey, {...record, 'state': ended});
       });
       _created.remove(actionId);
     } on ImmediateOutboxFailure {

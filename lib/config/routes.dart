@@ -40,6 +40,7 @@ import 'package:chatloom/personal/ui/developer_settings_page.dart';
 import 'package:chatloom/personal/ui/networks_page.dart';
 import 'package:chatloom/personal/ui/push_diagnostics_page.dart';
 import 'package:chatloom/personal/ui/reminders_page.dart';
+import 'package:chatloom/personal/ui/watch_settings_page.dart';
 import 'package:chatloom/ui/notion/notion_motion.dart';
 import 'package:chatloom/widgets/config_viewer.dart';
 import 'package:chatloom/widgets/layouts/empty_page.dart';
@@ -386,6 +387,15 @@ abstract class AppRoutes {
                         ),
                       ],
                       redirect: loggedOutRedirect,
+                    ),
+                    GoRoute(
+                      path: 'watch',
+                      redirect: loggedOutRedirect,
+                      pageBuilder: (context, state) => defaultPageBuilder(
+                        context,
+                        state,
+                        const WatchSettingsPage(),
+                      ),
                     ),
                     GoRoute(
                       path: 'style',

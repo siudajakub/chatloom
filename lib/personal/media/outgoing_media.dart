@@ -274,7 +274,8 @@ abstract final class OutgoingMedia {
 
   /// Shows [file] in [room] at once and sends it in the background.
   /// Returns when the bubble is visible; throws (and shows nothing) only
-  /// when the bubble itself could not be stored.
+  /// when the bubble itself could not be stored. [allowed] is asked when its
+  /// turn has come, before the upload and before the message itself.
   static Future<OutgoingMediaTicket> send(
     Room room,
     MatrixFile file, {
@@ -287,6 +288,7 @@ abstract final class OutgoingMedia {
     Map<String, dynamic>? extraContent,
     OutgoingMediaPrepare? prepare,
     Future<void> Function()? cancelPrepare,
+    SendPermission? allowed,
   }) async {
     final client = room.client;
     client.fileSendCancelled = _cancelled.contains;
@@ -349,30 +351,34 @@ abstract final class OutgoingMedia {
     _hold(room, key, file, thumbnail);
     if (prepare != null) _prepares[key] = prepare;
     if (cancelPrepare != null) _cancelPrepares[key] = cancelPrepare;
-    final accepted = _enqueue(room, id, () async {
-      var upload = file;
-      var preview = thumbnail;
-      if (prepare != null) {
-        (upload, preview) = await _runPrepare(key, prepare);
-        preview ??= thumbnail;
-        // Retry sends what was prepared (the SDK caches the same bytes).
-        _hold(room, key, upload, preview);
-      }
-      return PersonalPrivacy.withFrozenRoundReadCutoff(
-        room,
-        readUpToEventId,
-        () => room.sendFileEvent(
-          upload,
-          txid: id,
-          inReplyTo: inReplyTo,
-          thumbnail: preview,
-          shrinkImageMaxDimension: shrinkImageMaxDimension,
-          extraContent: extra.isEmpty ? null : extra,
-          threadRootEventId: threadRootEventId,
-          threadLastEventId: threadLastEventId,
-        ),
-      );
-    });
+    final accepted = _enqueue(
+      room,
+      id,
+      _permitted(key, allowed, () async {
+        var upload = file;
+        var preview = thumbnail;
+        if (prepare != null) {
+          (upload, preview) = await _runPrepare(key, prepare);
+          preview ??= thumbnail;
+          // Retry sends what was prepared (the SDK caches the same bytes).
+          _hold(room, key, upload, preview);
+        }
+        return PersonalPrivacy.withFrozenRoundReadCutoff(
+          room,
+          readUpToEventId,
+          () => room.sendFileEvent(
+            upload,
+            txid: id,
+            inReplyTo: inReplyTo,
+            thumbnail: preview,
+            shrinkImageMaxDimension: shrinkImageMaxDimension,
+            extraContent: extra.isEmpty ? null : extra,
+            threadRootEventId: threadRootEventId,
+            threadLastEventId: threadLastEventId,
+          ),
+        );
+      }),
+    );
     return OutgoingMediaTicket(id, accepted);
   }
 
@@ -380,8 +386,12 @@ abstract final class OutgoingMedia {
   /// ID (never a second message): only its event when the file is already
   /// on the server (the final send failed), otherwise this device's copy
   /// with the original metadata, reply and thread. While its job still runs
-  /// this returns that job instead of starting another one.
-  static Future<OutgoingMediaTicket> retry(Event event) async {
+  /// this returns that job instead of starting another one. [allowed] as in
+  /// [send].
+  static Future<OutgoingMediaTicket> retry(
+    Event event, {
+    SendPermission? allowed,
+  }) async {
     final room = event.room;
     final id = _idOf(event);
     final key = _jobKey(room, id);
@@ -399,7 +409,7 @@ abstract final class OutgoingMedia {
       OutgoingEcho.own(room, id);
       owned = true;
       await OutgoingEcho.setStatus(room, id, EventStatus.sending);
-      final job = _enqueue(room, id, transport);
+      final job = _enqueue(room, id, _permitted(key, allowed, transport));
       reserved.complete(job);
       return OutgoingMediaTicket(id, job);
     } catch (error, stack) {
@@ -411,6 +421,18 @@ abstract final class OutgoingMedia {
       rethrow;
     }
   }
+
+  static Future<String?> Function() _permitted(
+    String key,
+    SendPermission? allowed,
+    Future<String?> Function() transport,
+  ) => allowed == null
+      ? transport
+      : () => PersonalPrivacy.withSendPermission(allowed, () {
+          // Deleted while the permission was checked.
+          _checkDiscarded(key);
+          return transport();
+        });
 
   static Future<(MatrixFile, MatrixImageFile?)> _runPrepare(
     String key,
@@ -543,9 +565,11 @@ abstract final class OutgoingMedia {
   /// preparation (video compression) is stopped, a running upload is
   /// aborted and its message is never sent. This device's copies of the
   /// file are dropped.
-  static Future<void> discard(Event event) async {
-    final room = event.room;
-    final id = _idOf(event);
+  static Future<void> discard(Event event) =>
+      discardSend(event.room, _idOf(event));
+
+  /// [discard] for a bubble that may be gone already.
+  static Future<void> discardSend(Room room, String id) async {
     final key = _jobKey(room, id);
     _failures.remove(id);
     _prepares.remove(key);
@@ -788,6 +812,7 @@ abstract final class OutgoingMedia {
   static String describeFailure(Object error) => switch (error) {
     MediaPreparationException() => error.message,
     _PrepareFailed() => 'The file could not be prepared for sending.',
+    SendNotPermitted() => SendNotPermitted.reason,
     _NotConfirmed() =>
       'ChatLoom could not confirm that the server received this file. '
           'Retry sends the same attempt, so it is never delivered twice.',

@@ -31,6 +31,7 @@ library;
 import 'dart:async';
 
 import 'package:chatloom/config/setting_keys.dart';
+import 'package:chatloom/personal/idle_sync.dart';
 import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/message_notification.dart';
@@ -196,20 +197,6 @@ Future<bool> replyNeedsTrustReview(Room room) async {
   });
 }
 
-/// Device lists come with sync. While the app is not in the foreground no sync
-/// loop runs (and a notification action's own client has none), so catch up
-/// once, bounded, before checking permissions/trust and encrypting. Restart a
-/// pending long-poll rather than waiting behind a socket from an old network.
-/// A failure still sends to known devices, like the composer while offline.
-Future<void> _syncIfIdle(Client client) async {
-  if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
-    return;
-  }
-  // Restart instead of joining a long poll that may be minutes old; the
-  // caller bounds the wait.
-  await client.restartSync(timeout: Duration.zero);
-}
-
 /// Sends [input] typed into the notification of [roomId] and updates that
 /// notification ([notificationId], the id the user replied on; otherwise the
 /// conversation's thread id). [eventId] is the notified message. Everything,
@@ -314,7 +301,7 @@ Future<NotificationReplyOutcome> _reply(
     final syncTime = budget.remaining - _sendReserve;
     if (syncTime > Duration.zero) {
       try {
-        await (debugNotificationReplySync ?? _syncIfIdle)(room.client).timeout(
+        await (debugNotificationReplySync ?? syncIfIdle)(room.client).timeout(
           syncTime < const Duration(seconds: 8)
               ? syncTime
               : const Duration(seconds: 8),

@@ -5,7 +5,6 @@ import 'package:chatloom/pages/chat_list/inbox_controller.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:matrix/matrix.dart';
 
 import 'conversation_test_support.dart';
 

@@ -75,6 +75,8 @@ jobs:
           test/personal/notion_search_page_test.dart
           test/utils/background_push_catch_up_test.dart
           test/utils/mobile_sync_lifecycle_test.dart
+          test/personal/external_input_test.dart
+          test/utils/app_deep_link_test.dart
       - name: Private build inputs
         shell: bash
         env:

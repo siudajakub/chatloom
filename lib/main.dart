@@ -18,6 +18,7 @@ import 'package:chatloom/personal/memory_trim.dart';
 import 'package:chatloom/personal/performance_probe.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/push_diagnostics.dart';
+import 'package:chatloom/personal/wear/watch_requests.dart';
 import 'package:chatloom/utils/background_startup_recovery.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:chatloom/utils/error_reporter.dart';
@@ -181,6 +182,8 @@ void main(List<String> args) => runZonedGuarded(() async {
         recovery.failed(closeBackgroundStartup(startup));
         return;
       }
+      // Follows the shared instance, so it also serves a later app surface.
+      backgroundPush.serveWatches();
       // To start the flutter engine afterwards we add an custom observer.
       WidgetsBinding.instance.removeObserver(recovery);
       final starter = AppStarter(clients, store, startup: startup);
@@ -223,6 +226,8 @@ Future<void> _cleanupPrivateMedia() async {
       'personal_media',
       // Renders of edited videos a closed preview or a crash left behind.
       'personal_media_edits',
+      // Voice messages on their way to the watch.
+      WatchRequests.mediaFolder,
     ]) {
       await MediaAccess.open(directory: Directory('${temporary.path}/$folder'));
     }

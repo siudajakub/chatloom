@@ -21,6 +21,7 @@ import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/push_diagnostics.dart';
 import 'package:chatloom/personal/push_registration.dart';
+import 'package:chatloom/personal/wear/watch_bridge.dart';
 import 'package:chatloom/utils/notification_background_handler.dart';
 import 'package:chatloom/utils/notification_client_routing.dart';
 import 'package:chatloom/utils/personal_secure_storage.dart';
@@ -84,6 +85,11 @@ class BackgroundPush {
     matrix = null;
     onFcmError = null;
   }
+
+  /// Answers ChatLoom on the watch from this isolate's clients, whichever
+  /// surface owns them at the time.
+  void serveWatches() =>
+      WatchBridge.install(clients: () => clients, active: () => matrix?.client);
 
   void forgetClients(Iterable<Client> abandoned) {
     final owned = abandoned.toSet();
@@ -712,6 +718,7 @@ class BackgroundPush {
       // Handle failures here without exposing a payload or account identifier.
       Logs().w('[Push] processing_failed', error.runtimeType.toString());
     } finally {
+      if (inBackground) await WatchBridge.pushHandled();
       // A push wake may end with the process: its diagnostics go to disk.
       if (inBackground) await DiagnosticsLog.flush();
       if (acquired) await ForegroundServices.stopService('background_push');

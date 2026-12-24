@@ -9,6 +9,7 @@ import android.os.Bundle
 import pl.personal.chatloom.media.MediaStorePlugin
 import pl.personal.chatloom.round.TelegramRoundPlugin
 import pl.personal.chatloom.share.IncomingIntent
+import pl.personal.chatloom.wear.WearBridgePlugin
 
 class MainActivity : FlutterFragmentActivity() {
 
@@ -18,12 +19,30 @@ class MainActivity : FlutterFragmentActivity() {
 
     // Before Flutter and the share plugin see it: any app can start this one.
     override fun onCreate(savedInstanceState: Bundle?) {
-        intent = IncomingIntent.clean(this, intent)
+        intent = received(intent)
         super.onCreate(savedInstanceState)
     }
 
     override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(IncomingIntent.clean(this, intent))
+        super.onNewIntent(received(intent))
+    }
+
+    private fun received(intent: Intent): Intent =
+        IncomingIntent.clean(this, intent).also(::dropBareLink)
+
+    /**
+     * `pl.personal.chat://chat` (the watch's "Open on phone" without a chat)
+     * only opens the app. Flutter would route it as a link to an unnamed chat
+     * and show the new-chat page.
+     */
+    private fun dropBareLink(intent: Intent) {
+        val link = intent.data ?: return
+        if (link.scheme == "pl.personal.chat" && link.host == "chat" && link.path.orEmpty().trim('/').isEmpty() &&
+            link.query == null && link.fragment == null
+        ) {
+            intent.data = null
+            intent.action = Intent.ACTION_MAIN
+        }
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine? {
@@ -47,6 +66,9 @@ class MainActivity : FlutterFragmentActivity() {
             }
             if (!eng.plugins.has(MediaStorePlugin::class.java)) {
                 eng.plugins.add(MediaStorePlugin())
+            }
+            if (!eng.plugins.has(WearBridgePlugin::class.java)) {
+                eng.plugins.add(WearBridgePlugin())
             }
             engine = eng
             return eng

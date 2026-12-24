@@ -20,6 +20,12 @@ class FakeEchoes implements OutgoingEchoWriter {
   /// Holds echo writes (a slow database) until completed.
   Completer<void>? writeGate;
 
+  /// Runs once, while this device's copy of a file is read.
+  Future<void> Function()? onGetFile;
+
+  /// Runs once, while a file is stored (its echo is written next).
+  Future<void> Function()? onStoreFile;
+
   @override
   Future<void> write(Room room, MatrixEvent event) async {
     final gate = writeGate;
@@ -41,13 +47,21 @@ class FakeEchoes implements OutgoingEchoWriter {
 
   @override
   Future<void> storeFile(Room room, Uri key, Uint8List bytes) async {
+    final hook = onStoreFile;
+    onStoreFile = null;
+    if (hook != null) await hook();
     log.add('file:$key');
     if (bytes.length > maxFileSize) return;
     files[key] = bytes;
   }
 
   @override
-  Future<Uint8List?> getFile(Room room, Uri key) async => files[key];
+  Future<Uint8List?> getFile(Room room, Uri key) async {
+    final hook = onGetFile;
+    onGetFile = null;
+    if (hook != null) await hook();
+    return files[key];
+  }
 
   @override
   Future<void> deleteFile(Room room, Uri key) async {
