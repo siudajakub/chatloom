@@ -141,6 +141,45 @@ void main() {
     await close(tester);
   });
 
+  testWidgets('a coming time the message names is offered first', (
+    tester,
+  ) async {
+    final event = Event(
+      room: room,
+      eventId: r'$named',
+      type: EventTypes.Message,
+      senderId: '@anna:example.invalid',
+      originServerTs: DateTime.now(),
+      content: {'msgtype': MessageTypes.Text, 'body': 'Dam znać za 3 dni o 15'},
+    );
+    final timeline = Timeline(
+      room: room,
+      chunk: TimelineChunk(events: [event]),
+    );
+    addTearDown(timeline.cancelSubscriptions);
+    await mount(
+      tester,
+      Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => requestMessageReminder(
+              context,
+              personal,
+              event,
+              timeline: timeline,
+              isCurrent: () => true,
+            ),
+            child: const Text('Remind'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Remind'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('from message'), findsOneWidget);
+    await close(tester);
+  });
+
   testWidgets('labels: sent messages delete for everyone, failed ones only '
       'here', (tester) async {
     final sent = room.message(r'$sent', 'Fictional sent', outgoing: true);

@@ -111,6 +111,9 @@ class Message extends StatelessWidget {
   /// nothing; null for an ordinary message.
   final StoryReplySlot? storyReply;
   final Widget? readerAvatars;
+
+  /// The place of a suggested reminder under this message.
+  final Widget? reminderSuggestion;
   final RoomReadReceipts? receiptSource;
 
   const Message(
@@ -118,6 +121,7 @@ class Message extends StatelessWidget {
     this.album,
     this.storyReply,
     this.readerAvatars,
+    this.reminderSuggestion,
     this.receiptSource,
     this.nextEvent,
     this.previousEvent,
@@ -655,6 +659,7 @@ class Message extends StatelessWidget {
                         backdrop: metaBackdrop,
                       ),
                     ?readerAvatars,
+                    ?reminderSuggestion,
                     ConversationReactionFeedback(event, timeline),
                     if (thread != null && thread.count > 0)
                       ChatThreadCard(

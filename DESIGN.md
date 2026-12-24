@@ -274,6 +274,13 @@ search turns the header into the search field and the composer slot into
 the "3 of 17" bar (`lib/pages/chat/conversation_search.dart`); each step
 scrolls the open timeline and flashes the hit.
 
+A message that names a time may carry one `ReminderSuggestionChip`
+("Remind me · Fri 14:00 ×", opaque `surface` pill, at most one per open
+chat) in its footer. `ReminderSuggestions` opens and closes its space only
+while the list rests at its bottom edge, where that moves older messages
+alone, as a new message does; elsewhere a chip never appears, and one that
+goes leaves its space empty. Nothing is parsed in a build or while scrolling.
+
 Text on colours you do not control (private chat palettes, chat
 backgrounds) goes through `NotionContrast`: `on(bg)` for body text,
 `readable(bg, preferred)` for muted text, never a hard-coded black or white.

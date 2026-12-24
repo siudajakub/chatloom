@@ -2142,6 +2142,7 @@ class _MergedChatPageState extends State<_MergedChatView>
               this.context,
               personal,
               event,
+              timeline: timelineFor(event),
               isCurrent: () =>
                   _stillHere() &&
                   group.members.any((m) => m.roomId == event.room.id),

@@ -170,6 +170,7 @@ List<ConversationMessageAction> chatMessageActions(
             controller.context,
             PersonalClient.of(room.client),
             event,
+            timeline: timeline,
             isCurrent: () =>
                 controller.mounted && identical(controller.room, room),
           ),

@@ -273,6 +273,41 @@ String reminderWhen(
   return '${reminderDay(at, now, localizations)} · $time';
 }
 
+const _weekdays = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
+
+/// For a small button: "14:00" (today), "Tomorrow 14:00", "Fri 14:00" (this
+/// coming week; "Friday 14:00" when [spoken]), "Jan 12, 09:00".
+String reminderShortWhen(
+  DateTime at,
+  DateTime now,
+  MaterialLocalizations localizations, {
+  bool use24h = true,
+  bool spoken = false,
+}) {
+  final time = localizations.formatTimeOfDay(
+    TimeOfDay.fromDateTime(at),
+    alwaysUse24HourFormat: use24h,
+  );
+  final day = DateTime(at.year, at.month, at.day);
+  final today = DateTime(now.year, now.month, now.day);
+  final days = (day.difference(today).inHours / 24).round();
+  final weekday = _weekdays[at.weekday - 1];
+  return switch (days) {
+    0 => spoken ? 'today $time' : time,
+    1 => '${spoken ? 'tomorrow' : 'Tomorrow'} $time',
+    > 1 && < 7 => '${spoken ? weekday : weekday.substring(0, 3)} $time',
+    _ => '${localizations.formatShortMonthDay(at)}, $time',
+  };
+}
+
 /// Stages a private-sync command; [PersonalClient.command] in the app.
 typedef ReminderCommand =
     Future<Object?> Function(

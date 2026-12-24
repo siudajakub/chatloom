@@ -24,7 +24,9 @@ import 'package:chatloom/pages/chat/typing_indicators.dart';
 import 'package:chatloom/personal/delivery_ticks.dart';
 import 'package:chatloom/personal/media/media_prefetcher.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/reminder_suggestion.dart';
 import 'package:chatloom/personal/story_reply.dart';
+import 'package:chatloom/personal/ui/reminder_suggestion_chip.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/account_config.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/filtered_timeline_extension.dart';
@@ -96,6 +98,12 @@ class _ChatEventListState extends State<ChatEventList>
   Set<int> _dayStarts = const {};
 
   final ValueNotifier<String?> _pillLabel = ValueNotifier(null);
+
+  /// At most one "Remind me · Fri 14:00" under a message.
+  late final _reminders = ReminderSuggestions(
+    () => controller,
+    held: () => _held,
+  );
 
   bool _futureCheckScheduled = false;
 
@@ -180,6 +188,7 @@ class _ChatEventListState extends State<ChatEventList>
       _hide();
     } else {
       _reveal();
+      _reminders.atBottomEdge();
     }
   }
 
@@ -242,7 +251,10 @@ class _ChatEventListState extends State<ChatEventList>
   /// visibility pass per frame, after layout; nothing is laid out for it.
   bool _onScroll(ScrollNotification notification) {
     if (notification.depth != 0) return false;
-    if (notification.metrics.extentBefore <= 1) _checkFutureAtBottom();
+    if (notification.metrics.extentBefore <= 1) {
+      _checkFutureAtBottom();
+      _reminders.atBottomEdge();
+    }
     if (notification is UserScrollNotification) {
       if (notification.direction == ScrollDirection.idle) {
         _hidePill();
@@ -372,6 +384,7 @@ class _ChatEventListState extends State<ChatEventList>
   void dispose() {
     _wideCacheTimer?.cancel();
     _prefetch?.dispose();
+    _reminders.dispose();
     _personal?.removeListener(_onPersonalChanged);
     _hold?.removeListener(_holdChanged);
     _appearCurve?.dispose();
@@ -428,6 +441,7 @@ class _ChatEventListState extends State<ChatEventList>
     _dayStarts = dayStarts;
     _scheduleWideCache();
     _attachPrefetch(events);
+    _reminders.schedule();
     final threadId = controller.activeThreadId;
     final chat = controller is ChatController
         ? controller as ChatController
@@ -703,6 +717,13 @@ class _ChatEventListState extends State<ChatEventList>
                                 event: event,
                                 positions: seenBy,
                                 source: threadReceipts,
+                              )
+                            : null,
+                        reminderSuggestion:
+                            threadId == null && _reminders.covers(i, event)
+                            ? ReminderSuggestionSlot(
+                                suggestions: _reminders,
+                                eventId: event.eventId,
                               )
                             : null,
                         bigEmojis: controller.bigEmojis,

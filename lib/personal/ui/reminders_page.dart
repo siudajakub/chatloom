@@ -12,6 +12,7 @@ import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/reminder_list.dart';
+import 'package:chatloom/personal/reminder_suggestion.dart';
 import 'package:chatloom/personal/ui/due_time_picker.dart';
 import 'package:chatloom/personal/ui/notion_network_filter.dart';
 import 'package:chatloom/personal/ui/notion_settings_body.dart';
@@ -49,6 +50,7 @@ Future<ReminderEditorResult?> showReminderEditor(
   ReminderEntry? editing,
   bool offerArchive = false,
   DateTime Function()? clock,
+  DateTime? suggestedAt,
 }) => showNotionSheet<ReminderEditorResult>(
   context: context,
   title: editing == null ? 'Remind me' : 'Edit reminder',
@@ -57,6 +59,13 @@ Future<ReminderEditorResult?> showReminderEditor(
     editing: editing,
     offerArchive: offerArchive,
     clock: clock ?? DateTime.now,
+    suggested: suggestedAt == null
+        ? null
+        : (
+            label:
+                '${reminderShortWhen(suggestedAt, (clock ?? DateTime.now)(), MaterialLocalizations.of(context), use24h: MediaQuery.alwaysUse24HourFormatOf(context))} · from message',
+            at: suggestedAt,
+          ),
   ),
 );
 
@@ -65,12 +74,16 @@ class ReminderEditor extends StatefulWidget {
   final ReminderEntry? editing;
   final bool offerArchive;
   final DateTime Function() clock;
+
+  /// The time the message names: the first preset, chosen at the start.
+  final ({String label, DateTime at})? suggested;
   const ReminderEditor({
     super.key,
     required this.chatName,
     this.editing,
     this.offerArchive = false,
     this.clock = DateTime.now,
+    this.suggested,
   });
 
   @override
@@ -79,7 +92,12 @@ class ReminderEditor extends StatefulWidget {
 
 class _ReminderEditorState extends State<ReminderEditor> {
   late final DateTime _opened = widget.clock();
-  late final _presets = reminderPresets(_opened);
+  late final _presets = [
+    if (widget.suggested case final suggested?
+        when reminderTimeValid(suggested.at, _opened))
+      suggested,
+    ...reminderPresets(_opened),
+  ];
   late DateTime _at;
   String? _preset;
   late bool _untilReply = widget.editing?.untilReply ?? false;
@@ -535,11 +553,14 @@ bool canRemindAbout(Event event) =>
 /// "Remind me" from a message's menu: [requestConversationReminder] anchored
 /// to [event]. "Only if they don't reply" counts replies from now on, not
 /// from that message: the worker compares with the reminder's own creation.
+/// A coming time the message names (read with its [timeline]) is offered
+/// first.
 Future<void> requestMessageReminder(
   BuildContext context,
   PersonalClient p,
   Event event, {
   required bool Function() isCurrent,
+  Timeline? timeline,
 }) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   try {
@@ -549,6 +570,9 @@ Future<void> requestMessageReminder(
       event.room,
       isCurrent: isCurrent,
       anchorEventId: event.eventId,
+      suggestedAt: timeline == null
+          ? null
+          : reminderTimeInMessage(event, timeline, p),
     );
   } catch (_) {
     _say(
@@ -567,6 +591,7 @@ Future<void> requestConversationReminder(
   Room room, {
   required bool Function() isCurrent,
   String? anchorEventId,
+  DateTime? suggestedAt,
 }) async {
   final anchor = _validAnchor(anchorEventId ?? room.lastEvent?.eventId);
   final account = p.client.userID;
@@ -586,6 +611,7 @@ Future<void> requestConversationReminder(
     context,
     chatName: InboxProjection(p).displayName(room),
     offerArchive: true,
+    suggestedAt: suggestedAt,
   );
   if (result == null || result.delete || !current()) return;
   if (!context.mounted) return;
