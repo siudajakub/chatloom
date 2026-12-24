@@ -151,13 +151,25 @@ class WatchRoom extends ConversationRoom {
   final sent = <({String txid, String text, String? reply, String? thread})>[];
   final failures = <Object>[];
   final files =
-      <({String txid, MatrixFile file, Map<String, dynamic>? extra})>[];
+      <
+        ({
+          String txid,
+          MatrixFile file,
+          Map<String, dynamic>? extra,
+          String? reply,
+          String? thread,
+        })
+      >[];
+  final votes = <Object?>[];
   final readMarkers = <({String id, bool? public})>[];
   final reactionTransactions = <String?>[];
 
   /// Holds sends on the "network" until completed.
   Completer<void>? gate;
   int timelines = 0;
+
+  /// Runs once, while the messages are read.
+  Future<void> Function()? onTimeline;
 
   /// Older messages, one page per history request.
   final pages = <List<Event>>[];
@@ -173,7 +185,11 @@ class WatchRoom extends ConversationRoom {
     int? limit = Room.defaultHistoryCount,
   }) async {
     timelines++;
-    return WatchTimeline(this, [...sourceEvents], [...pages]);
+    final timeline = WatchTimeline(this, [...sourceEvents], [...pages]);
+    final hook = onTimeline;
+    onTimeline = null;
+    await hook?.call();
+    return timeline;
   }
 
   @override
@@ -219,10 +235,35 @@ class WatchRoom extends ConversationRoom {
     String? threadLastEventId,
     bool displayPendingEvent = true,
   }) async {
-    files.add((txid: txid!, file: file, extra: extraContent));
+    files.add((
+      txid: txid!,
+      file: file,
+      extra: extraContent,
+      reply: inReplyTo?.eventId,
+      thread: threadRootEventId,
+    ));
     await gate?.future;
     if (failures.isNotEmpty) throw failures.removeAt(0);
     return '\$file-${files.length}';
+  }
+
+  @override
+  Future<String?> sendEvent(
+    Map<String, dynamic> content, {
+    String type = EventTypes.Message,
+    String? txid,
+    Event? inReplyTo,
+    String? editEventId,
+    String? threadRootEventId,
+    String? threadLastEventId,
+    bool displayPendingEvent = true,
+    bool retryOnTransportFailure = true,
+  }) async {
+    if (type != PollEventContent.responseType) {
+      throw StateError('Unexpected fixture send');
+    }
+    votes.add((content[type] as Map)['answers']);
+    return '\$vote-${votes.length}';
   }
 
   @override
@@ -268,11 +309,22 @@ class FakeTransport implements WatchTransport {
     WatchNode(id: 'watch-1', name: 'Fictional Watch', nearby: true),
   ];
   Object? nodeFailure;
+
+  /// Holds every question for the watches until completed.
+  Completer<void>? nodeGate;
   final published = <Map<String, dynamic>>[];
 
   /// Whether each of [published] was to wake the watch.
   final urgent = <bool>[];
   Object? publishFailure;
+  int publishCalls = 0;
+
+  /// Holds the next publication on its way, taken by it.
+  Completer<void>? publishGate;
+
+  /// How often files on their way were refused.
+  int revoked = 0;
+  Object? revokeFailure;
   final events = <({Map<String, dynamic> event, List<String> nodes})>[];
   final files = <({String request, String path, bool existed})>[];
   final shrunk = <int>[];
@@ -287,15 +339,26 @@ class FakeTransport implements WatchTransport {
   @override
   Future<List<WatchNode>> nodes() async {
     nodeCalls++;
+    await nodeGate?.future;
     if (nodeFailure != null) throw nodeFailure!;
     return connected;
   }
 
   @override
   Future<void> publishInbox(String json, {required bool urgent}) async {
+    publishCalls++;
+    final gate = publishGate;
+    publishGate = null;
+    await gate?.future;
     if (publishFailure != null) throw publishFailure!;
     published.add(jsonDecode(json) as Map<String, dynamic>);
     this.urgent.add(urgent);
+  }
+
+  @override
+  Future<void> revokeMedia() async {
+    revoked++;
+    if (revokeFailure != null) throw revokeFailure!;
   }
 
   @override
@@ -335,6 +398,9 @@ class FakePhone extends WatchPhone {
   int catchUps = 0;
   int loads = 0;
   Object? loadFailure;
+
+  /// Holds the reading of the inbox until completed.
+  Completer<void>? loadGate;
   final cleared = <String>[];
 
   @override
@@ -342,6 +408,7 @@ class FakePhone extends WatchPhone {
   @override
   Future<void> loadInbox(Client client) async {
     loads++;
+    await loadGate?.future;
     if (loadFailure != null) throw loadFailure!;
     await personalOf(client).loadLocal();
   }
@@ -477,6 +544,7 @@ class WatchFixture {
     phone = FakePhone(personal, temporary)
       ..review = phone.review
       ..loadFailure = phone.loadFailure
+      ..loadGate = phone.loadGate
       ..others.addAll(phone.others);
     bridge = _bridge();
     return attach();

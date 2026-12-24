@@ -2266,8 +2266,9 @@ class PersonalClient extends ChangeNotifier {
 
   Future<String?> _sendImmediateTransport(
     Map<String, dynamic> payload,
-    String txid,
-  ) async {
+    String txid, {
+    SendPermission? allowed,
+  }) async {
     final roomId = payload['roomId'] as String;
     final previous = _sendOrder[roomId];
     final queued = Completer<void>();
@@ -2300,18 +2301,25 @@ class PersonalClient extends ChangeNotifier {
         throw const ImmediateTransportRejected('replyUnavailable');
       }
       try {
-        return await PersonalPrivacy.withFrozenRoundReadCutoff(
-          sourceRoom,
-          payload['readUpToEventId'] as String?,
-          () => sourceRoom.sendTextEvent(
-            payload['text'] as String,
-            txid: txid,
-            inReplyTo: sourceReply,
-            editEventId: payload['editId'] as String?,
-            threadRootEventId: payload['threadId'] as String?,
-            parseCommands: false,
+        return await PersonalPrivacy.withSendPermission(
+          allowed,
+          () => PersonalPrivacy.withFrozenRoundReadCutoff(
+            sourceRoom,
+            payload['readUpToEventId'] as String?,
+            () => sourceRoom.sendTextEvent(
+              payload['text'] as String,
+              txid: txid,
+              inReplyTo: sourceReply,
+              editEventId: payload['editId'] as String?,
+              threadRootEventId: payload['threadId'] as String?,
+              parseCommands: false,
+            ),
           ),
         );
+      } on SendNotPermitted catch (refusal) {
+        // An earlier request of this attempt may have arrived.
+        if (refusal.requested) rethrow;
+        throw const ImmediateTransportNotStarted('notPermitted');
       } on PersonalCapabilityUnavailable {
         throw const ImmediateTransportRejected('bridge_unavailable');
       } on MatrixException catch (e) {
@@ -2368,7 +2376,9 @@ class PersonalClient extends ChangeNotifier {
 
   /// [sendImmediate] for a user action another surface (the watch) named:
   /// repeating the call with the same [actionId] never sends a second
-  /// message, also after a restart ([ImmediateOutbox.sendAction]).
+  /// message, also after a restart ([ImmediateOutbox.sendAction]). [allowed]
+  /// is asked again when its turn in the chat has come, right before it goes
+  /// to the server.
   Future<ImmediateSendResult> sendImmediateAction(
     String actionId,
     Room room,
@@ -2376,17 +2386,26 @@ class PersonalClient extends ChangeNotifier {
     Event? replyTo,
     String? threadId,
     ImmediateDurable? onDurable,
+    SendPermission? allowed,
   }) async {
     final readUpToEventId = PersonalPrivacy.frozenReadCutoff(room);
     final outbox = await _immediateOutbox();
-    return outbox.sendAction(actionId, {
-      'roomId': room.id,
-      'text': text,
-      'replyId': replyTo?.eventId,
-      'editId': null,
-      'threadId': threadId,
-      'readUpToEventId': readUpToEventId,
-    }, onDurable: onDurable);
+    return outbox.sendAction(
+      actionId,
+      {
+        'roomId': room.id,
+        'text': text,
+        'replyId': replyTo?.eventId,
+        'editId': null,
+        'threadId': threadId,
+        'readUpToEventId': readUpToEventId,
+      },
+      onDurable: onDurable,
+      transport: allowed == null
+          ? null
+          : (payload, txid) =>
+                _sendImmediateTransport(payload, txid, allowed: allowed),
+    );
   }
 
   /// How an action of [sendImmediateAction] ended, before anything else is

@@ -124,6 +124,105 @@ void main() {
     );
   });
 
+  test('how it ended is final, also while its record is still open', () async {
+    // The process or the storage failed between the two writes that end it.
+    for (final (index, (ended, state)) in [
+      ('discarded', ImmediateSendState.failed),
+      ('completed', ImmediateSendState.accepted),
+    ].indexed) {
+      final id = 'wear-$index';
+      failures.add(TimeoutException('fictional'));
+      await outbox().sendAction(id, payload);
+      final key = 'immediate:action:$id';
+      final record = store[key]!['indexKey'] as String;
+      store[key] = {...store[key]!, 'ended': ended};
+      expect(store[record]!['state'], 'unknown');
+      expect((await outbox().sendAction(id, payload)).state, state);
+      expect((await outbox().retry(id)).state, state);
+      expect(transactions, hasLength(index + 1));
+    }
+  });
+
+  test('deleted while a retry waits for its turn, it is not sent', () async {
+    failures.add(TimeoutException('fictional'));
+    await outbox().sendAction('wear-one', payload);
+    const key = 'immediate:action:wear-one';
+    for (final retry in [
+      (ImmediateOutbox outbox) => outbox.sendAction('wear-one', payload),
+      (ImmediateOutbox outbox) => outbox.retry('wear-one'),
+    ]) {
+      final open = {...store[key]!};
+      final record = {...store[open['indexKey']]!};
+      var readings = 0;
+      final racing = ImmediateOutbox(
+        deviceId: 'FIXTUREDEVICE',
+        get: (asked) async {
+          final value = store[asked];
+          // Before the last look, which is under the lock of the send.
+          if (asked == key && ++readings == 2) {
+            store[key] = {...open, 'ended': 'discarded'};
+          }
+          return value;
+        },
+        put: (key, value) async => store[key] = value,
+        delete: (key) async => store.remove(key),
+        sendToTransport: (_, transactionId) async {
+          transactions.add(transactionId);
+          return r'$late';
+        },
+      );
+      final result = await retry(racing);
+      expect(result.state, ImmediateSendState.failed);
+      expect(result.errorCode, ImmediateOutbox.discardedCode);
+      expect(transactions, hasLength(1));
+      expect(store[open['indexKey']]!['state'], 'discarded');
+      store[key] = open;
+      store[open['indexKey'] as String] = record;
+    }
+  });
+
+  test('a retry of a deleted message says so when its record already holds '
+      'the same words again', () async {
+    failures.add(TimeoutException('fictional'));
+    await outbox().sendAction('wear-one', payload);
+    await outbox().discard('wear-one');
+    await outbox().sendAction('wear-two', payload);
+    // Any other answer sends the caller to the SDK's own retry.
+    final again = await outbox().retry('wear-one');
+    expect(again.errorCode, ImmediateOutbox.discardedCode);
+    expect(transactions, hasLength(2));
+  });
+
+  test('a transport that did not start changes nothing about what an earlier '
+      'attempt did', () async {
+    Future<String?> refuse(Map<String, dynamic> payload, String id) async =>
+        throw const ImmediateTransportNotStarted('notPermitted');
+    final first = await outbox().sendAction(
+      'wear-one',
+      payload,
+      transport: refuse,
+    );
+    expect(first.state, ImmediateSendState.failed);
+    expect(first.errorCode, 'notPermitted');
+
+    failures.add(TimeoutException('fictional'));
+    await outbox().sendAction('wear-one', payload);
+    Future<ImmediateSendResult> refused() =>
+        outbox().sendAction('wear-one', payload, transport: refuse);
+    expect((await refused()).state, ImmediateSendState.unknown);
+    // The process ended during the attempt before.
+    final record = store['immediate:action:wear-one']!['indexKey'] as String;
+    store[record] = {...store[record]!, 'state': 'inFlight'};
+    expect((await refused()).state, ImmediateSendState.unknown);
+    expect(transactions, hasLength(1));
+    // Its own retry on the phone asks nobody.
+    expect(
+      (await outbox().retry('wear-one')).state,
+      ImmediateSendState.accepted,
+    );
+    expect(transactions, List.filled(2, 'immediate-wear-one'));
+  });
+
   test('without storage nothing is sent', () async {
     storageFails = true;
     final result = await outbox().sendAction('wear-one', payload);

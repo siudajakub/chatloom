@@ -13,14 +13,19 @@ import 'package:flutter/foundation.dart';
 class WatchPublished {
   const WatchPublished._({
     required this.account,
+    required this.signedOut,
     required this.hidden,
     required this.glance,
     required this.surface,
     required this.content,
   });
 
-  /// Whose chats they are; null when nobody is signed in.
+  /// Whose chats they are; null when nobody is signed in, or when that was
+  /// not known yet.
   final String? account;
+
+  /// The watch was told that nobody is signed in: it deletes the account.
+  final bool signedOut;
 
   /// Without names and text at all, or ([glance] false) none on the tile.
   final bool hidden, glance;
@@ -40,6 +45,7 @@ class WatchPublished {
     final glance = head['glance'] != false;
     return WatchPublished._(
       account: head['account'] as String?,
+      signedOut: head['signedOut'] == true,
       hidden: head['hidden'] == true,
       glance: glance,
       surface: _digest([head['unread'], if (glance) ..._drawn(rows)]),
@@ -63,7 +69,7 @@ class WatchPublished {
       compare: (a, b) => (b.json['ts']! as int).compareTo(a.json['ts']! as int),
     );
     return [
-      for (final row in recent.take(3)) ...[
+      for (final row in recent.take(2)) ...[
         for (final key in const [
           'id',
           'title',
@@ -87,12 +93,14 @@ class WatchPublished {
   /// Whether both belong to the same account and show as much of it.
   bool sameRules(WatchPublished other) =>
       account == other.account &&
+      signedOut == other.signedOut &&
       hidden == other.hidden &&
       glance == other.glance;
 
   /// This one, while the tile was last updated with [earlier].
   WatchPublished withSurfaceOf(WatchPublished earlier) => WatchPublished._(
     account: account,
+    signedOut: signedOut,
     hidden: hidden,
     glance: glance,
     surface: earlier.surface,
@@ -106,6 +114,7 @@ class WatchPublished {
     try {
       if (jsonDecode(raw) case {
         'account': final String? account,
+        'signedOut': final bool signedOut,
         'hidden': final bool hidden,
         'glance': final bool glance,
         'surface': final String surface,
@@ -113,6 +122,7 @@ class WatchPublished {
       }) {
         return WatchPublished._(
           account: account,
+          signedOut: signedOut,
           hidden: hidden,
           glance: glance,
           surface: surface,
@@ -128,6 +138,7 @@ class WatchPublished {
   Future<void> store() => AppSettings.personalWatchPublished.setItem(
     jsonEncode({
       'account': account,
+      'signedOut': signedOut,
       'hidden': hidden,
       'glance': glance,
       'surface': surface,
@@ -135,11 +146,10 @@ class WatchPublished {
     }),
   );
 
-  /// Never throws: hiding the chats must not depend on it.
+  /// From now on nobody knows what the watches have: should this process
+  /// end, the next one publishes whatever is right then.
   static Future<void> forget() async {
     if (AppSettings.personalWatchPublished.value.isEmpty) return;
-    try {
-      await AppSettings.personalWatchPublished.setItem('');
-    } catch (_) {}
+    await AppSettings.personalWatchPublished.setItem('');
   }
 }

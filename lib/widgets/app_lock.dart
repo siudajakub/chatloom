@@ -185,7 +185,7 @@ class AppLockController extends ChangeNotifier with WidgetsBindingObserver {
     _pincode = pincode;
     _notify();
     // A watch without a screen lock must stop showing chats now.
-    WatchBridge.lockChanged();
+    WatchBridge.lockChanged(set: pincode != null);
   }
 
   /// No account is signed in: the lock is cleared (FluffyChat behaviour).

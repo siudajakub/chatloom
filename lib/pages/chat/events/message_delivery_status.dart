@@ -9,6 +9,7 @@ import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/message_delivery.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
 import 'package:chatloom/personal/wear/watch_actions.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -199,6 +200,7 @@ abstract final class MessageDeliveryActions {
             'replyUnavailable' =>
               'The message you replied to is no longer available.',
             'sourceUnavailable' => 'This chat is no longer available.',
+            'notPermitted' => SendNotPermitted.reason,
             _ => 'The server did not accept this message.',
           };
         }
@@ -373,7 +375,10 @@ abstract final class MessageDeliveryActions {
     'replyUnavailable' =>
       'Not sent: the message you replied to is no longer available.',
     'sourceUnavailable' => 'Not sent: this chat is no longer available.',
-    'actionUnavailable' || 'requestMismatch' || 'actionCompleted' =>
+    'actionUnavailable' ||
+    'requestMismatch' ||
+    'actionCompleted' ||
+    ImmediateOutbox.discardedCode =>
       'This message can no longer be sent again. Delete it and send it as a new message.',
     'differentDeviceNeedsReconciliation' =>
       'This message was started on another device. Send it again as a new message.',

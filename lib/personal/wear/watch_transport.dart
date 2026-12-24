@@ -30,6 +30,10 @@ abstract interface class WatchTransport {
   Future<void> publishInbox(String json, {required bool urgent});
   Future<void> event(String json, Iterable<String> nodeIds);
 
+  /// Every file a watch has asked for so far stays on the phone, also one
+  /// that is on its way.
+  Future<void> revokeMedia();
+
   /// Completes when the native side has read the file completely.
   Future<void> sendFile(String nodeId, String requestId, String path);
   Future<Uint8List> shrinkImage(
@@ -76,6 +80,9 @@ class ChannelWatchTransport implements WatchTransport {
   @override
   Future<void> event(String json, Iterable<String> nodeIds) => _channel
       .invokeMethod<void>('event', {'json': json, 'nodeIds': nodeIds.toList()});
+
+  @override
+  Future<void> revokeMedia() => _channel.invokeMethod<void>('revokeMedia');
 
   @override
   Future<void> sendFile(String nodeId, String requestId, String path) =>

@@ -80,6 +80,17 @@ void main() {
     ),
   );
 
+  /// Waits for something that happens by itself, for less than ten seconds.
+  Future<void> until(bool Function() happened) async {
+    final clock = Stopwatch()..start();
+    while (!happened()) {
+      if (clock.elapsed > const Duration(seconds: 10)) {
+        fail('Nothing happened');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
   group('privacy', () {
     test('with the app lock set, a watch without a screen lock gets the '
         'number of unread chats and nothing else', () async {
@@ -1095,6 +1106,32 @@ void main() {
       expect(room.sent.single.reply, r'$one');
     });
 
+    test('an app lock set while it waits for its turn in the chat stops '
+        'it', () async {
+      await phone.ok('inbox', secure: false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      room.gate = Completer<void>();
+      final typed = phone.personal.sendImmediate(room, 'Typed on the phone');
+      await until(() => room.sent.isNotEmpty);
+      final answer = phone.error('sendText', params: text(1), secure: false);
+      await until(
+        () => phone.store.records.keys.any(
+          (key) => key.contains('immediate:action:wear-${action(1)}'),
+        ),
+      );
+      phone.appLock = true;
+      room.gate!.complete();
+      expect((await typed).state, ImmediateSendState.accepted);
+      expect(await answer, 'content_hidden');
+      expect(room.sent, hasLength(1));
+      // Nothing of it was sent: a watch that may send it does, once.
+      expect(await phone.ok('sendText', params: text(1)), {'state': 'sent'});
+      expect(room.sent.map((sent) => sent.text), [
+        'Typed on the phone',
+        'On my way',
+      ]);
+    });
+
     test('an action id used for something else is refused', () async {
       await phone.ok('sendText', params: text(1));
       expect(
@@ -1280,6 +1317,169 @@ void main() {
       });
     });
 
+    test('an app lock set while it waits for its turn in the chat stops '
+        'it', () async {
+      await phone.ok('inbox', secure: false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      room.gate = Completer<void>();
+      final first = await OutgoingMedia.send(
+        room,
+        MatrixAudioFile(
+          bytes: recording('phone.ogg').readAsBytesSync(),
+          name: 'phone.ogg',
+        ),
+      );
+      await until(() => room.files.isNotEmpty);
+      final answer = phone.error(
+        'sendVoice',
+        params: voice(1, recording().path),
+        secure: false,
+      );
+      // Its bubble is there; the upload waits for the one before.
+      await until(() => echoes.statusOf('wear-voice-${action(1)}') != null);
+      phone.appLock = true;
+      room.gate!.complete();
+      await first.accepted;
+      expect(await answer, 'content_hidden');
+      expect(room.files, hasLength(1));
+      expect(
+        echoes.statusOf('wear-voice-${action(1)}'),
+        EventStatus.error.intValue,
+      );
+      expect(await phone.ok('sendVoice', params: voice(1, recording().path)), {
+        'state': 'sent',
+      });
+      expect(room.files, hasLength(2));
+      expect(room.files.last.txid, 'wear-voice-${action(1)}');
+    });
+
+    test('deleted, it stays deleted however many actions follow', () async {
+      phone.client.fixtures.onRemove = echoes.events.remove;
+      room.failures.add(TimeoutException('fictional'));
+      await phone.ok('sendVoice', params: voice(1, recording().path));
+      final bubble = await echoes.read(room, 'wear-voice-${action(1)}');
+      // What cannot be noted is not deleted either.
+      phone.store.failing = true;
+      await expectLater(
+        MessageDeliveryActions.discard(bubble!),
+        throwsA(isA<WatchError>()),
+      );
+      phone.store.failing = false;
+      expect(echoes.events, isNotEmpty);
+      await MessageDeliveryActions.discard(bubble);
+      expect(echoes.events, isEmpty);
+
+      final actions = WatchActions.of(phone.personal);
+      for (var i = 0; i <= WatchActions.maxRecords; i++) {
+        await actions.markStarted(action(100 + i), WatchMethod.sendVoice);
+      }
+      expect(await actions.roomOf(action(1)), isNull, reason: 'pushed out');
+      for (var process = 0; process < 2; process++) {
+        expect(
+          await phone.ok('sendVoice', params: voice(1, recording().path)),
+          {'state': 'cancelled'},
+        );
+        await phone.restart();
+      }
+      expect(room.files, hasLength(1));
+      final record = phone.store.records.entries.singleWhere(
+        (entry) => entry.key.contains(WatchActions.deletedKey),
+      );
+      expect((record.value['actions'] as Map).keys, [action(1)]);
+    });
+
+    test('as a reply it goes to the chat and the thread of that '
+        'message', () async {
+      final other = WatchRoom(
+        phone.client,
+        '!anna-tg:example.invalid',
+        network: 'telegram',
+      )..last(r'$two', 'There', minute: 10);
+      phone.merge('anna', 'Anna Nowak', [room, other]);
+      chatId = 'p:anna';
+      expect(
+        await phone.ok(
+          'sendVoice',
+          params: {...voice(1, recording().path), 'replyTo': r'$two'},
+        ),
+        {'state': 'sent'},
+      );
+      expect(room.files, isEmpty);
+      expect(
+        (other.files.single.reply, other.files.single.thread),
+        (r'$two', null),
+      );
+      // Never to another chat because the message is not found.
+      expect(
+        await phone.error(
+          'sendVoice',
+          params: {...voice(2, recording().path), 'replyTo': r'$missing'},
+        ),
+        'not_found',
+      );
+      expect(room.files, isEmpty);
+      expect(other.files, hasLength(1));
+
+      final threads = WatchRoom(
+        phone.client,
+        '!threads:example.invalid',
+        network: 'slack',
+      )..last(r'$root', 'Question', minute: 20);
+      threads.state(bridgeFeaturesEventType, {
+        'reply': -2,
+        'thread': 2,
+      }, key: 'fixture');
+      chatId = 'r:${threads.id}';
+      await phone.ok(
+        'sendVoice',
+        params: {...voice(3, recording().path), 'replyTo': r'$root'},
+      );
+      expect(
+        (threads.files.single.reply, threads.files.single.thread),
+        (null, r'$root'),
+      );
+    });
+
+    test('a reply through another network is recorded for that '
+        'network', () async {
+      final other = WatchRoom(
+        phone.client,
+        '!anna-ig:example.invalid',
+        network: 'instagram',
+      )..last(r'$two', 'There', minute: 10);
+      phone.merge('anna', 'Anna Nowak', [room, other]);
+      other.state(bridgeFeaturesEventType, {
+        'reply': 2,
+        'file': {
+          'org.matrix.msc3245.voice': {
+            'mime_types': {'audio/mp4': 2, 'audio/ogg': -2},
+          },
+        },
+      }, key: 'fixture');
+      chatId = 'p:anna';
+      final thread = await phone.ok('messages', params: {'chatId': chatId});
+      expect((thread['chat'] as Map)['voice'], 'opus');
+      expect(
+        {
+          for (final message in thread['messages'] as List)
+            (message as Map)['id']: message['voice'],
+        },
+        {r'$one': null, r'$two': 'aac'},
+      );
+      // A watch that records Opus all the same hears it before anything is
+      // in the chat.
+      expect(
+        await phone.error(
+          'sendVoice',
+          params: {...voice(1, recording().path), 'replyTo': r'$two'},
+        ),
+        'unsupported',
+      );
+      expect(echoes.events, isEmpty);
+      expect(room.files, isEmpty);
+      expect(other.files, isEmpty);
+    });
+
     test('a file outside the cache or without audio is refused', () async {
       final outside = Directory.systemTemp.createTempSync('elsewhere');
       addTearDown(() => outside.deleteSync(recursive: true));
@@ -1307,6 +1507,64 @@ void main() {
       expect(room.files, isEmpty);
       expect(secret.existsSync(), isTrue);
     });
+  });
+
+  test('a poll with a repeated option shows it once, and a vote knows the '
+      'same options', () async {
+    final group = WatchRoom(
+      phone.client,
+      '!poll:example.invalid',
+      network: 'telegram',
+    );
+    group.sourceEvents.add(
+      Event(
+        room: group,
+        eventId: r'$poll',
+        senderId: anna,
+        type: PollEventContent.startType,
+        originServerTs: DateTime.utc(2026, 10, 16, 17),
+        content: PollEventContent(
+          mText: 'Which day?',
+          pollStartContent: PollStartContent(
+            kind: PollKind.disclosed,
+            maxSelections: 1,
+            question: PollQuestion(mText: 'Which day?'),
+            answers: [
+              PollAnswer(id: 'one', mText: 'Monday'),
+              PollAnswer(id: 'one', mText: 'Monday again'),
+              for (var i = 0; i < 25; i++)
+                PollAnswer(id: 'more-$i', mText: 'Day $i'),
+            ],
+          ),
+        ).toJson(),
+      ),
+    );
+    chatId = 'r:${group.id}';
+    final thread = await phone.ok('messages', params: {'chatId': chatId});
+    final options =
+        (((thread['messages'] as List).single as Map)['poll'] as Map)['options']
+            as List;
+    expect(options.map((option) => (option as Map)['text']).take(2), [
+      'Monday',
+      'Day 0',
+    ]);
+    expect(options, hasLength(20));
+
+    Map<String, Object?> vote(int number, String option) => {
+      'chatId': chatId,
+      'messageId': r'$poll',
+      'optionIds': [option],
+      'actionId': action(number),
+    };
+    // Not among those the watch was given.
+    expect(
+      await phone.error('vote', params: vote(1, 'more-24')),
+      'bad_request',
+    );
+    await phone.ok('vote', params: vote(2, 'one'));
+    expect(group.votes, [
+      ['one'],
+    ]);
   });
 
   group('reactions', () {
@@ -1407,7 +1665,7 @@ void main() {
       WatchBridge.debugInstance = phone.bridge;
       await phone.bridge.refresh();
       await phone.bridge.rulesChanged();
-      WatchBridge.lockChanged();
+      WatchBridge.lockChanged(set: true);
       WatchBridge.settingsChanged();
       WatchBridge.accountChanged();
       WatchBridge.appLeft();
@@ -1415,6 +1673,7 @@ void main() {
       phone.client.onSync.add(sync(room));
       await settle();
       expect(phone.transport.readyCalls, 1);
+      expect(phone.transport.revoked, 0);
       expect(phone.transport.nodeCalls, 0);
       expect(phone.transport.published, isEmpty);
       expect(phone.transport.events, isEmpty);
@@ -1531,6 +1790,7 @@ void main() {
       expect((switched['hidden'], switched['unread']), (true, 0));
       expect(switched['account'], phone.account);
       expect(switched['account'], isNot(before['account']));
+      expect(switched, isNot(contains('signedOut')));
 
       phone.active = null;
       await phone.bridge.rulesChanged();
@@ -1538,10 +1798,46 @@ void main() {
       phone.client.signOut();
       other.signOut();
       await settle();
-      final nobody = phone.transport.published.last;
-      expect(nobody, isNot(contains('account')));
-      expect((nobody['hidden'], nobody['unread']), (true, 0));
+      expect(phone.transport.published.last, {
+        'hidden': true,
+        'signedOut': true,
+        'updatedAt': isA<int>(),
+      });
       expect(phone.bridge.listening, isFalse);
+
+      // Told once, also by the next process.
+      final count = phone.transport.published.length;
+      await phone.restart();
+      await phone.bridge.refresh();
+      expect(phone.transport.published, hasLength(count));
+    });
+
+    test('its time never goes back, whatever the clock does', () async {
+      // The clock was an hour ahead when the process before published.
+      final ahead = DateTime.now().add(const Duration(hours: 1));
+      await AppSettings.personalWatchUpdatedAt.setItem(
+        ahead.millisecondsSinceEpoch,
+      );
+      await phone.ok('hello', secure: false);
+      await settle();
+      var last = ahead.millisecondsSinceEpoch;
+      void later(Map<String, dynamic> inbox) {
+        expect(inbox['updatedAt'], greaterThan(last));
+        last = inbox['updatedAt'] as int;
+      }
+
+      later(phone.transport.published.single);
+      later(await phone.ok('inbox', secure: false));
+      room.last(r'$new', 'Something new', minute: 55);
+      await phone.bridge.refresh();
+      later(phone.transport.published.last);
+      await phone.restart();
+      later(await phone.ok('inbox', secure: false));
+      phone.appLock = true;
+      await phone.bridge.rulesChanged();
+      expect(phone.transport.published.last['hidden'], isTrue);
+      later(phone.transport.published.last);
+      later(await phone.ok('inbox', secure: false));
     });
 
     test('the chats of an account that was left do not stay, even with no '
@@ -1576,6 +1872,7 @@ void main() {
       expect(hidden['chats'], isEmpty);
       // Not a sign-out: the watch must not delete anything.
       expect(hidden['account'], phone.account);
+      expect(hidden, isNot(contains('signedOut')));
     });
 
     test('switching the feature off and signing out hide it, also with no '
@@ -1689,6 +1986,7 @@ void main() {
       await AppSettings.personalWatchEnabled.setItem(false);
       await phone.bridge.rulesChanged();
       expect(phone.transport.published.last['account'], phone.account);
+      expect(phone.transport.published.last, isNot(contains('signedOut')));
       // As the app does: the client goes first, then its registered name.
       phone.client.loggedIn = false;
       phone.clients.clear();
@@ -1696,6 +1994,7 @@ void main() {
       WatchBridge.accountChanged();
       await settle();
       expect(phone.transport.published.last, isNot(contains('account')));
+      expect(phone.transport.published.last['signedOut'], isTrue);
       expect(phone.transport.urgent.last, isTrue);
     });
 
@@ -1762,12 +2061,15 @@ void main() {
       final publishing = phone.bridge.refresh();
       await reading.future;
       phone.appLock = true;
-      final hiding = phone.bridge.rulesChanged();
-      read.complete();
-      await Future.wait([publishing, hiding]);
+      // Ahead of what is still being read, however long that takes.
+      await phone.bridge.rulesChanged();
       expect(phone.transport.published, hasLength(2));
       expect(phone.transport.published.last['hidden'], isTrue);
       expect(phone.transport.urgent.last, isTrue);
+      read.complete();
+      await publishing;
+      await settle();
+      expect(phone.transport.published, hasLength(2));
 
       phone.appLock = false;
       await phone.bridge.rulesChanged();
@@ -1825,7 +2127,7 @@ void main() {
         'type': 'after_read',
         'timer': 60000,
       });
-      for (final (index, name) in ['ada', 'ben', 'cleo'].indexed) {
+      for (final (index, name) in ['ada', 'ben'].indexed) {
         other(name, 50 + index);
       }
       await phone.ok('hello');
@@ -1842,7 +2144,7 @@ void main() {
 
       expect(await wakes(() => quiet.last(r'$q', 'q', minute: 59)), isFalse);
       expect(await wakes(() => timed.last(r'$t', 't', minute: 58)), isFalse);
-      // The fourth chat of a tile with three.
+      // The third chat of a tile with two.
       expect(await wakes(() => room.last(r'$f', 'f', minute: 41)), isFalse);
       expect(await wakes(() => room.last(r'$g', 'g', minute: 56)), isTrue);
       expect(await wakes(() => quiet.notificationCount = 1), isTrue);
@@ -1885,6 +2187,113 @@ void main() {
       expect(phone.transport.published, hasLength(2));
       expect(phone.transport.published.last['hidden'], isTrue);
       expect(phone.transport.urgent.last, isTrue);
+    });
+
+    test('a hide does not wait for a list on its way, nor for the question '
+        'which watches there are', () async {
+      await phone.ok('hello', secure: false);
+      await settle();
+      phone.transport.publishGate = Completer<void>();
+      room.last(r'$new', 'Something new', minute: 55);
+      unawaited(phone.bridge.refresh());
+      await until(() => phone.transport.publishGate == null);
+      expect(phone.transport.published, hasLength(1));
+
+      phone.transport.nodeGate = Completer<void>();
+      final asked = phone.transport.nodeCalls;
+      phone.appLock = true;
+      await phone.bridge.rulesChanged();
+      expect(phone.transport.published, hasLength(2));
+      expect(phone.transport.published.last['hidden'], isTrue);
+      expect(phone.transport.nodeCalls, asked);
+    });
+
+    test('an ordinary list is given up after five retries, a hide '
+        'never', () async {
+      await phone.ok('hello', secure: false);
+      await settle();
+      phone.transport.publishFailure = StateError('No Play services');
+      var before = phone.transport.publishCalls;
+      room.last(r'$new', 'Something new', minute: 55);
+      await phone.bridge.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(phone.transport.publishCalls, before + 6);
+
+      phone.appLock = true;
+      before = phone.transport.publishCalls;
+      await phone.bridge.rulesChanged();
+      await until(() => phone.transport.publishCalls == before + 6);
+      phone.transport.publishFailure = null;
+      await until(() => phone.transport.published.length > 1);
+      expect(phone.transport.publishCalls, before + 7);
+      expect(phone.transport.published.last['hidden'], isTrue);
+      await settle();
+      expect(phone.transport.publishCalls, before + 7);
+    });
+
+    test('the next process begins with a hide that is owed, before any chat '
+        'is read', () async {
+      room.notificationCount = 1;
+      await phone.ok('hello', secure: false);
+      await settle();
+      phone.transport.publishFailure = StateError('No Play services');
+      phone.appLock = true;
+      await phone.bridge.rulesChanged();
+      phone.transport.publishFailure = null;
+      expect(phone.transport.published, hasLength(1));
+
+      final gate = phone.phone.loadGate = Completer<void>();
+      final starting = phone.restart();
+      await until(() => phone.transport.published.length > 1);
+      expect(phone.transport.published.last['hidden'], isTrue);
+      expect(phone.transport.published.last['account'], phone.account);
+      expect(phone.transport.readyCalls, 1, reason: 'still starting');
+      // The number follows once it is known.
+      gate.complete();
+      await starting;
+      await until(() => phone.transport.published.last['unread'] == 1);
+      expect(phone.transport.published.last['hidden'], isTrue);
+      expect(phone.transport.published, hasLength(3));
+    });
+
+    test('files on their way are refused at once when they may not leave any '
+        'more', () async {
+      WatchBridge.debugInstance = phone.bridge;
+      // Neither a slow nor an old native side holds anything up.
+      phone.transport.revokeFailure = StateError('Unknown method');
+      await phone.ok('hello');
+      await settle();
+      expect(phone.transport.revoked, 0);
+
+      phone.appLock = true;
+      WatchBridge.lockChanged(set: true);
+      expect(phone.transport.revoked, 1, reason: 'before anything is read');
+      // One that lost its screen lock.
+      await phone.ok('hello', secure: false);
+      expect(phone.transport.revoked, 2);
+      phone.appLock = false;
+      WatchBridge.lockChanged(set: false);
+      // Quick replies, or previews in notifications.
+      WatchBridge.settingsChanged();
+      expect(phone.transport.revoked, 2);
+
+      final second = phone.active = await phone.signIn('second');
+      WatchBridge.accountChanged();
+      expect(phone.transport.revoked, 3);
+      // Every new app surface names the account it shows.
+      WatchBridge.accountChanged();
+      expect(phone.transport.revoked, 3);
+
+      await AppSettings.personalWatchEnabled.setItem(false);
+      WatchBridge.settingsChanged();
+      expect(phone.transport.revoked, 4);
+      await AppSettings.personalWatchEnabled.setItem(true);
+      WatchBridge.settingsChanged();
+      expect(phone.transport.revoked, 4);
+
+      second.signOut();
+      await settle();
+      expect(phone.transport.revoked, greaterThan(4));
     });
   });
 
@@ -1950,6 +2359,54 @@ void main() {
       expect(inbox(), 2);
       await Future<void>.delayed(const Duration(milliseconds: 2200));
       expect(inbox(), 2, reason: 'nothing changed since');
+    });
+
+    test('a revision tells a watch what it missed', () async {
+      final other = WatchRoom(phone.client, '!other:example.invalid')
+        ..last(r'$other', 'Other');
+      Future<Map<String, dynamic>> thread([String? before]) => phone.ok(
+        'messages',
+        params: {'chatId': chatId, 'limit': 1, 'before': ?before},
+      );
+      Future<Object?> revision([String? chat]) async =>
+          (await phone.ok('subscribe', params: {'chatId': ?chat}))['rev'];
+      Future<void> receive(SyncUpdate update) {
+        phone.client.onSync.add(update);
+        return Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      room.last(r'$newer', 'Newer', minute: 55);
+      await phone.ok('hello');
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      final opened = await thread();
+      final chat = opened['rev'], list = (await phone.ok('inbox'))['rev'];
+      expect([chat, list], everyElement(isA<String>()));
+      expect((await revision(chatId), await revision()), (chat, list));
+      // An older page says nothing about the newest messages.
+      final cursor = opened['cursor'] as String;
+      expect(await thread(cursor), isNot(contains('rev')));
+
+      await receive(sync(room, typing: true));
+      expect((await revision(chatId), await revision()), (chat, list));
+      await receive(sync(other));
+      expect(await revision(chatId), chat);
+      expect(await revision(), isNot(list));
+      await receive(sync(room));
+      expect(await revision(chatId), isNot(chat));
+
+      // What changes while the messages are read may be missing in them.
+      room.onTimeline = () => receive(sync(room));
+      final during = (await thread())['rev'];
+      expect(await revision(chatId), isNot(during));
+      final after = (await thread())['rev'];
+      expect(await revision(chatId), after);
+
+      // Nobody has counted while no process ran.
+      await phone.restart();
+      expect((await thread())['rev'], isNot(after));
+
+      phone.appLock = true;
+      expect(await phone.ok('inbox', secure: false), isNot(contains('rev')));
     });
 
     test('are held back from the moment the app lock is set', () async {

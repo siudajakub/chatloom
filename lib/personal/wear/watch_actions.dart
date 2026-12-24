@@ -10,7 +10,9 @@ import 'package:matrix/matrix.dart';
 ///
 /// The record lives in the account's encrypted store, one per account, and
 /// holds only action ids, method names, the room and event id of a message
-/// and times: no text, no names. It is bounded in number and age.
+/// and times: no text, no names. It is bounded in number and age. Deleted
+/// voice messages have a record of their own, which other actions never
+/// push out.
 ///
 /// Only a confirmed outcome is final: sent, or deleted on the phone before
 /// it was sent. Anything else may be tried again with the same action id,
@@ -39,6 +41,10 @@ class WatchActions {
 
   static const recordKey = 'watch-actions-v1';
   static const maxRecords = 200;
+  static const deletedKey = 'watch-deleted-v1';
+  static const maxDeleted = 1000;
+
+  /// Longer than a watch keeps a message it could not send (three days).
   static const keepFor = Duration(days: 14);
 
   final PersonalClient _personal;
@@ -214,13 +220,48 @@ class WatchActions {
 
   /// The user deletes the unsent bubble [event]. Recorded before it goes, so
   /// that a watch asking again does not send the recording after all (the
-  /// outbox keeps the same record of a text).
+  /// outbox keeps the same record of a text). Throws when it cannot be
+  /// stored; the bubble then stays.
   static Future<void> deleting(Event event) async {
     final id = event.transactionId ?? event.eventId;
     final actionId = id.startsWith(_voice) ? actionOfTransaction(id) : null;
     if (actionId == null) return;
-    await of(
-      PersonalClient.of(event.room.client),
-    ).markStarted(actionId, WatchMethod.sendVoice);
+    await of(PersonalClient.of(event.room.client))._markDeleted(actionId);
   }
+
+  /// Whether the user deleted the unsent voice message of [actionId].
+  Future<bool> isDeleted(String actionId) async =>
+      (await _deleted()).containsKey(actionId);
+
+  /// Action id → when, oldest first. Rarely needed, so never kept in memory.
+  Future<Map<String, int>> _deleted() async {
+    try {
+      final stored = (await _personal.readLocalRecord(deletedKey))?['actions'];
+      return {
+        if (stored is Map)
+          for (final MapEntry(:key, :value) in stored.entries)
+            if (key is String && value is int) key: value,
+      };
+    } catch (_) {
+      // It could be one of them: not sending is the safe answer.
+      throw WatchError.notReady;
+    }
+  }
+
+  Future<void> _markDeleted(String actionId) =>
+      _writes = _writes.catchError((Object _) {}).then((_) async {
+        final now = DateTime.now();
+        final oldest = now.subtract(keepFor).millisecondsSinceEpoch;
+        final deleted = await _deleted()
+          ..removeWhere((_, at) => at < oldest)
+          ..remove(actionId)
+          ..[actionId] = now.millisecondsSinceEpoch;
+        while (deleted.length > maxDeleted) {
+          deleted.remove(deleted.keys.first);
+        }
+        await _personal.writeLocalRecord(deletedKey, {
+          'v': 1,
+          'actions': deleted,
+        });
+      });
 }

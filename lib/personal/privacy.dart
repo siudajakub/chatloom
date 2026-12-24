@@ -21,6 +21,46 @@ import 'whatsapp/whatsapp_action_policy.dart';
 
 final _roundReadCutoffKey = Object();
 final _committedRoundKey = Object();
+final _sendPermissionKey = Object();
+
+/// Whether the surface that asked for a message (the watch) may still send
+/// it.
+typedef SendPermission = Future<bool> Function();
+
+/// A message stopped by its [SendPermission]. The SDK takes it for a refusal
+/// by the server: a bubble that is there already stays with Retry, and
+/// nothing is tried again by itself.
+class SendNotPermitted extends MatrixException {
+  /// An earlier request with the same message was made, and may have
+  /// arrived.
+  final bool requested;
+
+  /// What its bubble on the phone says.
+  static const reason =
+      'The watch was no longer allowed to send this message. Retry sends it '
+      'from this phone.';
+
+  SendNotPermitted({this.requested = false})
+    : super.fromJson(const {
+        'errcode': 'M_FORBIDDEN',
+        'error': 'No longer allowed to send',
+      });
+}
+
+class _Permission {
+  _Permission(this._allowed);
+  final SendPermission _allowed;
+  bool _requested = false;
+
+  Future<void> check() async {
+    if (!await _allowed()) throw SendNotPermitted(requested: _requested);
+  }
+
+  Future<void> request() async {
+    await check();
+    _requested = true;
+  }
+}
 
 abstract final class PersonalPrivacy {
   static bool _surfaceUnlocked = true;
@@ -138,6 +178,20 @@ abstract final class PersonalPrivacy {
     return room.hasNewMessages;
   }
 
+  /// Runs [send] only if it is [allowed], which is asked first and again
+  /// right before every request with the message: in the SDK's queue of the
+  /// chat it may wait for minutes. Without [allowed] this is just [send].
+  static Future<T> withSendPermission<T>(
+    SendPermission? allowed,
+    Future<T> Function() send,
+  ) {
+    if (allowed == null) return send();
+    final permission = _Permission(allowed);
+    return permission.check().then(
+      (_) => runZoned(send, zoneValues: {_sendPermissionKey: permission}),
+    );
+  }
+
   static final _observed = Expando<String>('observed read positions');
   static String? frozenReadCutoff(Room room) => _observed[room];
 
@@ -204,6 +258,8 @@ abstract final class PersonalPrivacy {
       WhatsAppActionPolicy.authorizeOutgoing(room, type, content);
       final server = client.baseUri;
       if (server == null) throw const PrivacySuppressed();
+      final permission = Zone.current[_sendPermissionKey];
+      if (permission is _Permission) await permission.request();
       if (isTelegramMediaControl(type) ||
           RoundVideoDescriptor.fromContent(content) != null) {
         await client.authorizeOutgoingEvent?.call(room, type, content);

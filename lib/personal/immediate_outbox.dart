@@ -34,6 +34,15 @@ class ImmediateTransportRejected implements Exception {
   String toString() => 'ImmediateTransportRejected';
 }
 
+/// The transport stopped before it handed anything to the server. What an
+/// earlier attempt of the same action did stays as uncertain as it was.
+class ImmediateTransportNotStarted implements Exception {
+  final String code;
+  const ImmediateTransportNotStarted([this.code = 'notStarted']);
+  @override
+  String toString() => 'ImmediateTransportNotStarted';
+}
+
 class ImmediateOutboxFailure implements Exception {
   final String code;
   const ImmediateOutboxFailure(this.code);
@@ -55,6 +64,8 @@ class ImmediateAttempt {
 }
 
 typedef ImmediateDurable = void Function(ImmediateAttempt attempt);
+
+typedef _Slot = ({String key, String id, bool created, bool named});
 
 typedef ImmediateGet = Future<Map<String, dynamic>?> Function(String key);
 typedef ImmediatePut =
@@ -136,6 +147,7 @@ class ImmediateOutbox {
     // [actionId] names a record that does not exist yet ([sendAction]).
     bool isNew = false,
     ImmediateDurable? onDurable,
+    ImmediateTransport? transport,
   }) async {
     late final Map<String, dynamic> frozen;
     late final String canonical;
@@ -158,6 +170,7 @@ class ImmediateOutbox {
       fresh && actionId == null,
       isNew,
       onDurable,
+      transport ?? sendToTransport,
     );
     if (!coalesce) return operation;
     _submissions[indexKey] = operation;
@@ -177,19 +190,21 @@ class ImmediateOutbox {
   /// one is tried again with its stored payload. The text never came from a
   /// draft, so the attempt starts consumed: it neither resumes an attempt a
   /// composer draft may still hold, nor is it resumed by one. An accepted
-  /// action is completed here.
+  /// action is completed here. [transport] stands in for [sendToTransport]
+  /// in this call, for example one that asks again whether the other surface
+  /// may still send.
   Future<ImmediateSendResult> sendAction(
     String actionId,
     Map<String, dynamic> payload, {
     ImmediateDurable? onDurable,
+    ImmediateTransport? transport,
   }) {
     final running = _actions[actionId];
     if (running != null) return running;
-    final operation = _sendAction(actionId, payload, onDurable).whenComplete(
-      () {
-        _actions.remove(actionId);
-      },
-    );
+    final operation = _sendAction(actionId, payload, onDurable, transport)
+        .whenComplete(() {
+          _actions.remove(actionId);
+        });
     return _actions[actionId] = operation;
   }
 
@@ -197,6 +212,7 @@ class ImmediateOutbox {
     String actionId,
     Map<String, dynamic> payload,
     ImmediateDurable? onDurable,
+    ImmediateTransport? transport,
   ) async {
     if (!_validId.hasMatch(actionId)) return _failure('', 'invalidActionId');
     Map<String, dynamic>? record;
@@ -219,16 +235,18 @@ class ImmediateOutbox {
         actionId: actionId,
         isNew: true,
         onDurable: onDurable,
+        transport: transport,
       );
     } else if (record['state'] == 'accepted') {
       result = _result(record);
     } else {
       final stored = record['payload'];
       if (stored is! Map) return _failure(actionId, 'actionUnavailable');
-      result = await send(
+      result = await _start(
         Map<String, dynamic>.from(stored),
         actionId: actionId,
         onDurable: onDurable,
+        transport: transport,
       );
       // Sent or deleted from its bubble while this was starting.
       if (result.errorCode == 'actionCompleted') {
@@ -295,6 +313,9 @@ class ImmediateOutbox {
     Object? payload;
     try {
       final pointer = await get('immediate:action:$actionId');
+      // Before the record: one that is gone sends the caller elsewhere.
+      final ended = _endOf(actionId, pointer);
+      if (ended != null) return ended;
       final key = pointer?['indexKey'];
       final record = key is String ? await get(key) : null;
       if (record?['actionId'] == actionId) payload = record!['payload'];
@@ -346,6 +367,7 @@ class ImmediateOutbox {
     bool fresh,
     bool isNew,
     ImmediateDurable? onDurable,
+    ImmediateTransport transport,
   ) async {
     // Choosing (and creating) the record is serialized per content, so two
     // fresh sends of the same text never take the same slot. The transport
@@ -355,8 +377,19 @@ class ImmediateOutbox {
       () => _allocate(indexKey, canonical, frozen, requestedId, fresh, isNew),
     );
     if (slot is ImmediateSendResult) return slot;
-    final (key, id) = slot as (String, String);
-    return _serialize(key, () => _transmit(key, id, frozen, onDurable));
+    final (:key, :id, :created, :named) = slot as _Slot;
+    return _serialize(
+      key,
+      () => _transmit(
+        key,
+        id,
+        frozen,
+        onDurable,
+        transport,
+        created: created,
+        named: named,
+      ),
+    );
   }
 
   Future<Object> _allocate(
@@ -386,7 +419,12 @@ class ImmediateOutbox {
         if (record['deviceId'] != deviceId) {
           return _failure(id, 'differentDeviceNeedsReconciliation');
         }
-        return (key, requestedId);
+        return (
+          key: key,
+          id: requestedId,
+          created: false,
+          named: pointer!['named'] == true,
+        );
       }
       for (var slot = 0; slot < maxSlots; slot++) {
         final key = slot == 0 ? indexKey : '$indexKey#$slot';
@@ -408,7 +446,7 @@ class ImmediateOutbox {
           if (record['deviceId'] != deviceId) {
             return _failure(existing, 'differentDeviceNeedsReconciliation');
           }
-          return (key, existing);
+          return (key: key, id: existing, created: false, named: false);
         }
         if (!isNew) {
           id = _newActionId();
@@ -436,7 +474,7 @@ class ImmediateOutbox {
           'state': 'inFlight',
         });
         _created.add(id);
-        return (key, id);
+        return (key: key, id: id, created: true, named: isNew);
       }
       return _failure('', 'tooManyPending');
     } catch (_) {
@@ -449,8 +487,11 @@ class ImmediateOutbox {
     String id,
     Map<String, dynamic> frozen,
     ImmediateDurable? onDurable,
-  ) async {
-    Map<String, dynamic>? record;
+    ImmediateTransport transport, {
+    required bool created,
+    required bool named,
+  }) async {
+    Map<String, dynamic>? record, before;
     var invokedTransport = false;
     try {
       record = await get(key);
@@ -458,7 +499,22 @@ class ImmediateOutbox {
         return _failure(id, 'actionUnavailable');
       }
       if (_terminal(record['state'])) return _failure(id, 'actionCompleted');
+      if (named && !created) {
+        // Ended, with the record still open: the process or the storage
+        // failed between the two writes of [discard] or [complete].
+        final pointer = await get('immediate:action:$id');
+        final ended = _endOf(id, pointer);
+        if (ended != null) {
+          try {
+            await put(key, {...record, 'state': pointer!['ended']});
+          } catch (_) {
+            // The pointer alone decides.
+          }
+          return ended;
+        }
+      }
       if (record['state'] == 'accepted') return _result(record);
+      before = record;
       // Explicit same-device retry of unknown/in-flight uses the exact same
       // Matrix transaction ID. Never retry automatically in a background loop.
       if (record['state'] != 'inFlight') {
@@ -476,7 +532,7 @@ class ImmediateOutbox {
         }
       }
       invokedTransport = true;
-      final eventId = await sendToTransport(frozen, transactionId);
+      final eventId = await transport(frozen, transactionId);
       if (eventId == null || !eventId.startsWith(r'$')) {
         record = {
           ...record,
@@ -488,6 +544,22 @@ class ImmediateOutbox {
         record.remove('errorCode');
       }
       await put(key, record);
+      return _result(record);
+    } on ImmediateTransportNotStarted catch (error) {
+      if (record == null || before == null) return _failure(id, error.code);
+      record = switch (before['state']) {
+        // An interrupted attempt may have reached the server.
+        'inFlight' when !created => {
+          ...before,
+          'state': 'unknown',
+          'errorCode': 'unconfirmed',
+        },
+        'inFlight' => {...before, 'state': 'failed', 'errorCode': error.code},
+        _ => before,
+      };
+      try {
+        await put(key, record);
+      } catch (_) {}
       return _result(record);
     } on ImmediateTransportRejected catch (error) {
       if (record == null) return _failure(id, 'rejected');

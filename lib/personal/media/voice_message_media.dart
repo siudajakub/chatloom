@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/media/voice_format.dart';
+import 'package:chatloom/personal/privacy.dart';
 import 'package:matrix/matrix.dart';
 import 'package:mime/mime.dart';
 
@@ -28,7 +29,8 @@ import 'package:mime/mime.dart';
 /// Sends a finished recording as a voice message, from the composer or from
 /// the watch. Returns once the bubble (and this device's copy of the audio)
 /// is in the chat; the upload continues in the bubble, and a failure stays
-/// there with Retry (same transaction, never a second message).
+/// there with Retry (same transaction, never a second message). [allowed] is
+/// for a surface whose permission may end before that ([OutgoingMedia.send]).
 Future<OutgoingMediaTicket> sendVoiceMessage(
   Room target,
   Uint8List bytes, {
@@ -40,6 +42,7 @@ Future<OutgoingMediaTicket> sendVoiceMessage(
   Event? inReplyTo,
   String? threadRootEventId,
   String? threadLastEventId,
+  SendPermission? allowed,
 }) {
   final file = MatrixAudioFile(
     bytes: bytes,
@@ -53,6 +56,7 @@ Future<OutgoingMediaTicket> sendVoiceMessage(
     inReplyTo: inReplyTo,
     threadRootEventId: threadRootEventId,
     threadLastEventId: threadLastEventId,
+    allowed: allowed,
     extraContent: {
       'info': {...file.info, 'duration': durationMs},
       'org.matrix.msc3245.voice': {},

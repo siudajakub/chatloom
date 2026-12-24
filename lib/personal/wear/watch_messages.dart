@@ -51,6 +51,7 @@ class WatchMessages {
     final kind = kindOf(event, display);
     final text = deleted ? personalPreviewLabel(event) : _text(kind, display);
     final strict = _chat.merged;
+    final canReply = ConversationMessageActions.canReply(event, strict: strict);
     return {
       'id': event.eventId,
       'sender': own ? 'You' : _sender(event),
@@ -72,11 +73,23 @@ class WatchMessages {
         event,
         strict: strict,
       ),
-      'canReply': ConversationMessageActions.canReply(event, strict: strict),
+      'canReply': canReply,
+      if (strict && canReply) 'voice': ?_replyVoice(event),
       if (!deleted) 'media': ?_media(event, display, kind),
       if (!deleted) 'transcript': ?transcript(event),
       if (kind == 'poll') 'poll': ?_poll(event, timeline),
     };
+  }
+
+  /// How the chat itself says a voice message is recorded (`Chat.voice`).
+  late final String _voice = WatchChats.voiceFormat(chats.routed(_chat));
+
+  /// How a voice reply to [event] is recorded, when its network takes
+  /// another format than the one the next message goes to. The phone cannot
+  /// convert a recording.
+  String? _replyVoice(Event event) {
+    final voice = WatchChats.voiceFormat(chats.routed(_chat, replyTo: event));
+    return voice == _voice ? null : voice;
   }
 
   /// The tap on a watch this message came from. The local echo and the
@@ -411,6 +424,16 @@ class WatchMessages {
     }
   }
 
+  /// The options of [poll] the watch shows and may vote for, each id once:
+  /// neither the watch nor a vote can tell two with the same id apart.
+  static List<PollAnswer> optionsOf(PollStartContent poll) {
+    final ids = <String>{};
+    return [
+      for (final answer in poll.answers)
+        if (ids.length < 20 && ids.add(answer.id)) answer,
+    ];
+  }
+
   static Map<String, Object?>? _poll(Event event, Timeline timeline) {
     final poll = pollOf(event);
     if (poll == null) return null;
@@ -425,7 +448,7 @@ class WatchMessages {
       'closed': ended,
       'multi': poll.maxSelections > 1,
       'options': [
-        for (final answer in poll.answers.take(20))
+        for (final answer in optionsOf(poll))
           {
             'id': answer.id,
             'text': watchClip(answer.mText, 200),

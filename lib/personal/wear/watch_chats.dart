@@ -356,6 +356,22 @@ class WatchChats {
     return preferOpusVoice(RoomCapabilities.declared(target)) ? 'opus' : 'aac';
   }
 
+  /// Whether the network of [target] may take a recording of [mimeType];
+  /// false only when it is known to refuse it.
+  static bool takesVoice(Room target, String mimeType) =>
+      RoomCapabilities.forFeature(
+        BridgeFeature.voice,
+        target,
+        media: BridgeMediaRequest(
+          mimeType: mimeType,
+          sizeBytes: 0,
+          durationSeconds: 0,
+          width: 0,
+          height: 0,
+        ),
+      ).status !=
+      CapabilityStatus.unavailable;
+
   /// The avatar as an opaque reference. It names the conversation, never an
   /// address; the hash makes a changed photo a new reference.
   String? avatarRef(WatchChat chat) {

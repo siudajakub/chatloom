@@ -25,7 +25,7 @@ the running Matrix client, encrypted store, outbox
 | `watch_bridge.dart` | One instance per isolate: answers requests, decides what may be shown, publishes the inbox, reports live changes |
 | `watch_requests.dart` | The content and action methods |
 | `watch_chats.dart`, `watch_messages.dart`, `watch_history.dart` | Chats, messages and pages by the phone's own rules |
-| `watch_published.dart` | What the watches were given last, as digests |
+| `watch_published.dart`, `watch_clock.dart` | What the watches were given last, as digests, and its time, which never goes back |
 | `watch_actions.dart` | One tap is one action, also when repeated |
 | `watch_account.dart` | Whose chats the watch gets, and the name it knows that account by |
 | `watch_protocol.dart`, `watch_transport.dart`, `watch_settings.dart` | Message format, platform channel, settings |
@@ -47,7 +47,7 @@ remembered at first. The phone then looks at its list in memory, at most every
 | Change | When | Wakes the watch |
 |---|---|---|
 | What may be seen: hiding, showing again, switching off, sign-out, another account, names on the tile | at once | yes |
-| The number of unread chats, or one of the three chats on the tile | at most once a minute | yes |
+| The number of unread chats, or one of the two chats on the tile | at most once a minute | yes |
 | Anything else: muted, ephemeral or older chats, times, pins | at most once a minute | no, Play services may take up to 30 minutes |
 | Nothing visible | never | no |
 
@@ -57,13 +57,21 @@ remembered at first. The phone then looks at its list in memory, at most every
   watch, and wakes it when its turn comes.
 - An inbox without content always wakes the watch, and so does any change within
   a minute after what may be seen has changed: a slow item could take the place
-  of one that has not left the phone yet. What was computed before a hide is
-  thrown away. A failed publication is tried again, up to five times.
+  of one that has not left the phone yet. A list on its way to the watch is
+  tried again up to five times.
+- A change of what may be seen goes ahead of a list that is still being read or
+  sent under the old rules; that one is thrown away. Hiding waits for nothing it
+  can do without: it goes out with 0 unread chats when the store is slow, and the
+  number follows. If it fails it is tried again for as long as the process lives,
+  after pauses that grow to ten minutes, and the next process begins with it
+  before it reads any chat.
 - Digests of the last publication, without names or text, survive the process, so
   a new one does not publish the same again.
 - A watch with the app open does not depend on this: it hears about changes and
   asks. Changes of an open chat are reported after half a second, changes of the
-  list too, and then at most every two seconds, always with the last one.
+  list too, and then at most every two seconds, always with the last one. The
+  list, a chat and a renewed subscription carry a revision (`rev`), so that a
+  watch that missed an event loads again, and any other one does not.
 
 ### Accounts
 
@@ -73,7 +81,8 @@ carry it, and every request except `hello` and `subscribe` names the account it
 is about. If that is not the phone's current account, or nobody is signed in,
 the phone does nothing and answers `signed_out`, and the watch deletes what it
 has. `signed_out` therefore needs certainty: while an account is still opening,
-or cannot be opened, the answer is `not_ready`.
+or cannot be opened, the answer is `not_ready`. A sign-out also reaches a watch
+that asks nothing: the published inbox then says `signedOut`.
 
 The current account is the one open in the app. Without the app it is the one the
 watch already has. Records of actions and unsent messages are kept per account,
@@ -92,7 +101,14 @@ only after the server confirmed the message; an unclear outcome is
 `unconfirmed`.
 
 An unsent message deleted on the phone stays deleted: a later repeat is answered
-with `cancelled` and sends nothing. An action that never started is sent as usual.
+with `cancelled` and sends nothing. This is noted before its bubble goes, apart
+from the other actions, for longer than a watch keeps a message. An action that
+never started is sent as usual.
+
+A voice message can be a reply like a text: it goes to the chat, network and
+thread of the message it answers, or nowhere. The phone cannot convert a
+recording, so in a merged chat a message names its format (`voice`) when it is
+not the one of the chat, and a recording its network refuses is `unsupported`.
 
 Own messages that came from a watch carry the `actionId`, taken from the
 transaction id or, when the server no longer returns it, from the record. The
@@ -111,7 +127,12 @@ network's limits and, in encrypted chats, whether a device needs a trust review
   leaves: an answer, an event, a file, or a message to be sent. If the app lock
   was set, the feature switched off or the account changed meanwhile, the answer
   is the refusal, no file is sent, and a decrypted copy made for it is deleted.
-  A message already on its way to the server is not taken back.
+  A file that is already being transferred is cut off.
+- A message may wait behind others of the same chat, so the rules are checked once
+  more when its turn comes, before every request to the server. If they no longer
+  allow it, it is not sent, and one the phone already shows in the chat stays
+  there with Retry. One already on its way to the server is not taken back.
+  Messages written on the phone are not affected.
 - The published inbox (tile, complication, offline list) is stored by Play
   services. It is hidden while the app lock is on unless every known and paired
   watch has a screen lock, when the feature is switched off, and after signing
@@ -141,7 +162,8 @@ ChatLoom, what the app lock means for them, and the quick replies.
 
 ```sh
 flutter test test/personal/wear test/personal/outbox_action_test.dart \
-  test/utils/app_deep_link_test.dart test/notion/watch_settings_test.dart
+  test/personal/send_permission_test.dart test/utils/app_deep_link_test.dart \
+  test/notion/watch_settings_test.dart
 cd wear && ./gradlew :app:testDebugUnitTest
 ```
 

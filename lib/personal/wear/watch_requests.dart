@@ -28,6 +28,7 @@ import 'package:chatloom/personal/text_split.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_actions.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
+import 'package:chatloom/personal/wear/watch_clock.dart';
 import 'package:chatloom/personal/wear/watch_history.dart';
 import 'package:chatloom/personal/wear/watch_messages.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
@@ -86,6 +87,8 @@ class WatchInbox {
   /// The page as a protocol `Inbox`.
   Future<Map<String, Object?>> complete() async => {
     ...head,
+    // Before anything is awaited: a list read later is never older.
+    'updatedAt': WatchClock.next(),
     'chats': await Future.wait(rows.map(_chats.complete)),
     'hasMore': hasMore,
   };
@@ -160,7 +163,6 @@ class WatchRequests {
     // it shows a number only.
     if (!AppSettings.personalNotificationPreviews.value) 'glance': false,
     'unread': unread,
-    'updatedAt': DateTime.now().millisecondsSinceEpoch,
   };
 
   /// One page of the phone's inbox, as far as memory tells. [onDisk] is the
@@ -458,6 +460,7 @@ class WatchRequests {
           replyTo: target.reply,
           threadId: target.thread,
           onDurable: (_) => stored = true,
+          allowed: call.allowed,
         );
         final ImmediateSendResult result;
         try {
@@ -517,9 +520,11 @@ class WatchRequests {
           return {'state': state};
         }
         final target = await _target(call, actionId);
+        // Deleted on the phone while the chat was brought up to date.
+        if (await actions.isDeleted(actionId)) return {'state': 'cancelled'};
         var ticket = earlier.bubble == null
             ? null
-            : await _resume(earlier.bubble!);
+            : await _resume(earlier.bubble!, call.allowed);
         if (ticket == null) {
           if (WatchChats.voiceFormat(target.room) == 'none') {
             throw WatchError.unsupported;
@@ -538,6 +543,11 @@ class WatchRequests {
             bytes,
             fileName: p.basename(recording.path),
           );
+          // Recorded for another network of this person, and this one is
+          // known to refuse it: said now instead of after an upload.
+          if (!WatchChats.takesVoice(target.room, format.mimeType)) {
+            throw WatchError.unsupported;
+          }
           await call.guard.allow();
           ticket = await sendVoiceMessage(
             target.room,
@@ -549,6 +559,7 @@ class WatchRequests {
             waveform: waveform,
             inReplyTo: target.reply,
             threadRootEventId: target.thread,
+            allowed: call.allowed,
           );
         }
         final accepted = ticket.accepted;
@@ -623,35 +634,40 @@ class WatchRequests {
 
   /// What an earlier attempt of [actionId] left: how it ended, or its
   /// [bubble], which is sent again with the same transaction id. Both null:
-  /// it never started.
+  /// it never started. One the user deleted is never sent, also when the
+  /// phone no longer knows where it went or stopped before its bubble was
+  /// gone.
   static Future<({String? state, String? eventId, Event? bubble})>
   _earlierVoice(_Call call, String actionId) async {
     const none = (state: null, eventId: null, bubble: null);
     final actions = WatchActions.of(call.personal);
+    const cancelled = (state: 'cancelled', eventId: null, bubble: null);
+    final deleted = await actions.isDeleted(actionId);
     final roomId = await actions.roomOf(actionId);
     final room = roomId == null ? null : call.client.getRoomById(roomId);
-    if (room == null) return none;
+    if (room == null) return deleted ? cancelled : none;
     final transactionId = WatchActions.voiceTransaction(actionId);
     final echo = await OutgoingEcho.stored(room, transactionId);
     if (echo != null && !echo.status.isSent) {
-      return (state: null, eventId: null, bubble: echo);
+      return deleted ? cancelled : (state: null, eventId: null, bubble: echo);
     }
     final sent = echo ?? await _sentAs(room, transactionId);
     if (sent != null) {
       return (state: 'sent', eventId: sent.eventId, bubble: null);
     }
     // Its bubble was there and is gone: deleted on the phone.
-    return await actions.hasStarted(actionId)
-        ? (state: 'cancelled', eventId: null, bubble: null)
-        : none;
+    return deleted || await actions.hasStarted(actionId) ? cancelled : none;
   }
 
   /// Sends the unsent [bubble] again. Null when its audio is gone; the
   /// recording that came with the request then replaces it under the same
   /// transaction id.
-  static Future<OutgoingMediaTicket?> _resume(Event bubble) async {
+  static Future<OutgoingMediaTicket?> _resume(
+    Event bubble,
+    SendPermission allowed,
+  ) async {
     try {
-      return await OutgoingMedia.retry(bubble);
+      return await OutgoingMedia.retry(bubble, allowed: allowed);
     } on OutgoingMediaUnavailable {
       return null;
     }
@@ -676,6 +692,9 @@ class WatchRequests {
   ) async {
     if (OutgoingMedia.isDiscard(error)) return 'cancelled';
     if (error is PersonalCapabilityUnavailable) return 'failed';
+    if (error is SendNotPermitted) {
+      return error.requested ? 'unconfirmed' : 'failed';
+    }
     if (error is MatrixException && error.errcode == 'M_FORBIDDEN') {
       return 'failed';
     }
@@ -780,10 +799,9 @@ class WatchRequests {
         throw WatchError.notAllowed;
       }
       if (chosen.length > poll.maxSelections ||
-          !poll.answers
-              .map((answer) => answer.id)
-              .toSet()
-              .containsAll(chosen)) {
+          !WatchMessages.optionsOf(
+            poll,
+          ).map((answer) => answer.id).toSet().containsAll(chosen)) {
         throw WatchError.badRequest;
       }
       await call.guard.allow();
@@ -1196,6 +1214,16 @@ class _Call {
   bool get stands {
     try {
       guard.current();
+      return true;
+    } on WatchError {
+      return false;
+    }
+  }
+
+  /// [WatchGuard.allow] as a question, for a message whose turn has come.
+  Future<bool> allowed() async {
+    try {
+      await guard.allow();
       return true;
     } on WatchError {
       return false;

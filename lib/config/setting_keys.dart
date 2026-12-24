@@ -162,6 +162,9 @@ enum AppSettings<T> {
   /// no names, no text.
   personalWatchPublished<String>('pl.personal.watch.published', ''),
 
+  /// The time of the newest inbox a watch was given (`WatchClock`).
+  personalWatchUpdatedAt<int>('pl.personal.watch.updated_at', 0),
+
   /// Inbox encryption notice dismissed until its issues change: an account
   /// hash and issue signatures (see `E2eeNoticeDismissal`), no ids.
   personalE2eeNoticeDismissed<String>('pl.personal.e2ee_notice.dismissed', ''),
@@ -240,13 +243,20 @@ enum AppSettings<T> {
     return _defaultValue;
   }
 
-  /// Keys that record this device's push registration, not a preference:
-  /// [resetPreferences] keeps them so the registration stays consistent.
+  /// Keys that record this device's push registration and what its watches
+  /// were given, not a preference: [resetPreferences] keeps them so the
+  /// registration stays consistent and an app lock set later still hides
+  /// the chats on a watch.
   static const deviceStateSettings = {
     unifiedPushRegistered,
     unifiedPushEndpoint,
     pushNotificationsGatewayUrl,
     pushNotificationsPusherFormat,
+    personalWatchNodes,
+    personalWatchAccountKey,
+    personalWatchAccount,
+    personalWatchPublished,
+    personalWatchUpdatedAt,
   };
 
   /// Restores every app preference to its default. It never clears the
