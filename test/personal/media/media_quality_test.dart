@@ -150,6 +150,21 @@ void main() {
       expect(plan.targetSizeMb, 4);
     });
 
+    test('a converted HEVC clip gets more bits than its source', () {
+      int? bitrate({required bool compatible}) => VideoPlan.decide(
+        width: 1920,
+        height: 1080,
+        durationMs: 60000,
+        bytes: 11250 * 1000,
+        bitrate: 1500000,
+        frameRate: 60,
+        mimeType: 'video/mp4',
+        compatible: compatible,
+      ).videoBitrate;
+      expect(bitrate(compatible: true), 1500000);
+      expect(bitrate(compatible: false), 2400000);
+    });
+
     test('a lean 720p clip is sent as is', () {
       final plan = VideoPlan.decide(
         width: 1280,

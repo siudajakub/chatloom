@@ -90,6 +90,9 @@ abstract final class MediaQuality {
   /// container and for a rate control that overshoots a little.
   static const videoLimitShare = 0.94;
 
+  /// How much more H.264 needs for the picture an HEVC source holds.
+  static const videoConvertGain = 1.6;
+
   /// Voice notes: 64 kbit/s mono Opus at 48 kHz (J, 2026-10-31). Telegram
   /// records about 30 kbit/s, but a voice note is often forwarded again by a
   /// bridge (Signal re-encodes it to AAC), so the source keeps headroom;
@@ -565,9 +568,11 @@ class VideoPlan {
         rate <= profile.videoSkipBitrate) {
       return keep;
     }
-    // Never more than the source holds.
+    // Never more than the source holds. A codec that has to be converted
+    // (HEVC) holds more in the same bits than the H.264 made of it.
+    final held = compatible ? 1.0 : MediaQuality.videoConvertGain;
     var video = rate != null && rate > 0
-        ? math.min(profile.videoBitrate, rate)
+        ? math.min(profile.videoBitrate, (rate * held).round())
         : profile.videoBitrate;
     // What the limit leaves for the picture, and what that can show.
     final room = cap != null && seconds > 0
@@ -604,7 +609,7 @@ class VideoPlan {
         : 0.0;
     var target = math.max(1, budget.ceil());
     // Never ask for more than the source holds (a very short or lean clip).
-    final sourceMb = (bytes / 1e6).ceil();
+    final sourceMb = (bytes * held / 1e6).ceil();
     if (target > sourceMb) target = math.max(1, sourceMb);
     // Nor more than the network takes (whole MB, rounded down).
     if (cap != null) {
