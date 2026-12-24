@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: 2019-Present Contributors to FluffyChat
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import 'dart:async';
+
+import 'package:chatloom/config/themes.dart';
 import 'package:chatloom/pages/chat/message_deletion.dart';
 import 'package:chatloom/pages/chat_list/chat_list.dart';
 import 'package:chatloom/pages/chat_list/chat_list_item.dart';
@@ -118,10 +121,11 @@ class _ChatListViewBodyState extends State<ChatListViewBody> {
             );
           });
         }
-        return NotionInboxPage(
+        final page = NotionInboxPage(
           unreadCount: usable ? controller.unreadViewCount() : 0,
           requestCount: usable ? controller.requestViewCount() : 0,
           scrollController: controller.scrollController,
+          onScrollToTop: () => unawaited(controller.scrollToTop()),
           rowCount: rooms.length,
           rowOrder: _order,
           rowBuilder: (context, index) {
@@ -202,6 +206,15 @@ class _ChatListViewBodyState extends State<ChatListViewBody> {
           onViewSelected: (view) => controller.setPersonalFilter(view, null),
           onNetworkSelected: controller.setNetwork,
           onReorderPins: controller.reorderPins,
+        );
+        // Beside a chat (two columns) Back belongs to the chat.
+        return PopScope(
+          canPop:
+              controller.atInboxStart || ChatLoomThemes.isColumnMode(context),
+          onPopInvokedWithResult: (popped, _) {
+            if (!popped) controller.backInInbox();
+          },
+          child: page,
         );
       },
     );

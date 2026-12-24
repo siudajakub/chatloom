@@ -859,6 +859,7 @@ class SearchMessageCandidate {
     required this.time,
     String? preview,
     this.senderId,
+    this.transcript = false,
   }) : preview = preview ?? text;
 
   final String roomId;
@@ -875,6 +876,9 @@ class SearchMessageCandidate {
   /// rendered only when the row is built.
   final String? senderId;
   final DateTime time;
+
+  /// [text] is the transcript of a voice message or a video.
+  final bool transcript;
 }
 
 enum SearchPersonSource { chat, contact, search, lookup }

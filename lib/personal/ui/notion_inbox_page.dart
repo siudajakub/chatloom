@@ -2,6 +2,7 @@
 import 'package:chatloom/personal/ui/notion_inbox_dock.dart';
 import 'package:chatloom/personal/ui/notion_inbox_pins.dart';
 import 'package:chatloom/personal/ui/notion_inbox_view_chips.dart';
+import 'package:chatloom/personal/ui/notion_network_filter.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:personal_core/personal_core.dart';
@@ -36,6 +37,9 @@ class NotionInboxPage extends StatelessWidget {
   /// New order of the pin keys after a drag (FX-17); null: pins stay put.
   final Future<void> Function(List<String> keys)? onReorderPins;
   final ScrollController? scrollController;
+
+  /// Taps on the title and on the chip that is already selected.
+  final VoidCallback? onScrollToTop;
   final Widget? status;
 
   /// A one-line status inside the glass header, under the title (for
@@ -68,6 +72,7 @@ class NotionInboxPage extends StatelessWidget {
     this.onViewSelected,
     this.onReorderPins,
     this.scrollController,
+    this.onScrollToTop,
     this.status,
     this.headerStatus,
     this.loading = false,
@@ -139,14 +144,10 @@ class NotionInboxPage extends StatelessWidget {
                         children: [
                           // New chats start from Search (dock), like Telegram
                           // and Messenger; the title keeps the touch-row height.
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(
-                              minHeight: NotionSize.touchTarget,
-                            ),
-                            child: Align(
-                              alignment: AlignmentDirectional.centerStart,
-                              child: Text('Chats', style: NotionTokens.title),
-                            ),
+                          _InboxTitle(
+                            onTap: onScrollToTop,
+                            network: selectedNetwork,
+                            onClearNetwork: () => onNetworkSelected(null),
                           ),
                           _RetainedReveal(
                             revealOnMount: false,
@@ -193,6 +194,7 @@ class NotionInboxPage extends StatelessWidget {
                     child: NotionInboxViewChips(
                       selected: selectedView,
                       onViewSelected: onViewSelected,
+                      onReselected: onScrollToTop,
                       unreadCount: unavailable ? 0 : unreadCount,
                       requestCount: unavailable ? 0 : requestCount,
                     ),
@@ -230,12 +232,17 @@ class NotionInboxPage extends StatelessWidget {
                             ? emptyText
                             : 'Saved chats could not be loaded',
                         message: onRetryLoading == null ? null : emptyText,
-                        action: onRetryLoading == null
-                            ? null
-                            : NotionButton(
+                        action: onRetryLoading != null
+                            ? NotionButton(
                                 label: 'Retry',
                                 onPressed: onRetryLoading,
-                              ),
+                              )
+                            : selectedNetwork != null
+                            ? NotionButton(
+                                label: 'Show all networks',
+                                onPressed: () => onNetworkSelected(null),
+                              )
+                            : null,
                       ),
                     ),
                   ),
@@ -294,6 +301,67 @@ class NotionInboxPage extends StatelessWidget {
             selectedNetwork: selectedNetwork,
             selectedView: selectedView,
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// "Chats" in the glass header. A tap scrolls the list to its top. While one
+/// network is selected its removable chip follows the title: the header
+/// stays on screen, so a filtered list never looks like the whole inbox.
+class _InboxTitle extends StatelessWidget {
+  const _InboxTitle({
+    required this.onTap,
+    required this.network,
+    required this.onClearNetwork,
+  });
+
+  final VoidCallback? onTap;
+  final String? network;
+  final VoidCallback onClearNetwork;
+
+  @override
+  Widget build(BuildContext context) {
+    final network = this.network;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: NotionSize.touchTarget),
+        child: Row(
+          children: [
+            Semantics(
+              onTap: onTap,
+              onTapHint: onTap == null ? null : 'scroll to the top',
+              child: Text('Chats', style: NotionTokens.title),
+            ),
+            Flexible(
+              child: NotionFadeThrough(
+                alignment: AlignmentDirectional.centerStart,
+                child: network == null
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        key: ValueKey('network-$network'),
+                        padding: const EdgeInsetsDirectional.only(
+                          start: NotionSpace.sm,
+                        ),
+                        child: NotionGlassPill(
+                          key: const ValueKey('notion_inbox_network_chip'),
+                          label: notionNetworkLabel(network),
+                          tooltip: 'Show all networks',
+                          selected: true,
+                          trailing: const Icon(
+                            Icons.close,
+                            size: NotionSize.iconSm,
+                          ),
+                          onPressed: onClearNetwork,
+                        ),
+                      ),
+              ),
+            ),
+          ],
         ),
       ),
     );

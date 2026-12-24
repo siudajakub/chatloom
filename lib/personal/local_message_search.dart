@@ -5,11 +5,18 @@ import 'dart:math' as math;
 
 import 'package:chatloom/personal/bridge_contact_search.dart'
     show searchFold, searchTerms;
+import 'package:chatloom/personal/deleted_messages.dart'
+    show isDeletedForDisplay;
+import 'package:chatloom/personal/disappearing_state.dart';
 import 'package:chatloom/personal/hidden_messages.dart';
+import 'package:chatloom/personal/media_transcript.dart';
+import 'package:chatloom/personal/network_chat_actions.dart' show isViewLimited;
+import 'package:chatloom/personal/personal_client.dart';
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:matrix/matrix.dart';
+import 'package:personal_core/personal_core.dart' show RoundMediaPolicy;
 
 /// Search over the messages already stored on this device (FX-03 in-chat
 /// search, FX-04 "Messages" in the global search).
@@ -38,6 +45,55 @@ import 'package:matrix/matrix.dart';
   final body = event.body;
   if (body.trim().isEmpty) return null;
   return (targetId: event.eventId, text: body, edit: false);
+}
+
+/// The finished transcript of a media message, or null.
+typedef TranscriptReader = String? Function(Event event);
+
+/// The finished transcript of [event] as this device already holds it. It
+/// only reads the private replica: nothing is requested, queued or sent, and
+/// media without a transcript simply has none. Hidden, deleted, view-once
+/// and disappearing messages never contribute one.
+String? storedTranscript(Event event) {
+  if (event.type != EventTypes.Message ||
+      !const {
+        MessageTypes.Audio,
+        MessageTypes.Video,
+        MessageTypes.File,
+      }.contains(event.messageType) ||
+      event.relationshipType == RelationshipTypes.edit ||
+      !event.eventId.startsWith(r'$') ||
+      isDeletedForDisplay(event) ||
+      HiddenMessages.hides(event) ||
+      isViewLimited(event) ||
+      !RoundMediaPolicy.fromContent(event.content).canTranscribe) {
+    return null;
+  }
+  try {
+    final personal = PersonalClient.of(event.room.client);
+    if (!personal.ready) return null;
+    final id = personal.transcriptId(event);
+    if (personal.isTranscriptCancellationPending(id)) return null;
+    return MediaTranscript.of(personal.transcripts[id])?.text;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// [storedTranscript] for the search. A chat with a disappearing timer, or
+/// whose timer is not known yet, gives none (see [loadTranscriptRoom]).
+String? searchableTranscript(Event event) {
+  final text = storedTranscript(event);
+  return text == null || roomMayDisappear(event.room) ? null : text;
+}
+
+/// Reads [room]'s stored state when [page] holds a transcript, so that
+/// [searchableTranscript] can tell whether its messages disappear. Local
+/// database only, and only for the chats that have transcripts.
+Future<void> loadTranscriptRoom(Room room, List<Event> page) async {
+  if (room.partial && page.any((event) => storedTranscript(event) != null)) {
+    await loadRoomState(room);
+  }
 }
 
 /// Search terms of [query]: folded (lower case, no diacritics) and split on
@@ -96,14 +152,21 @@ List<(int, int)> localMatchRanges(String text, List<String> terms) {
 /// One message found on the device.
 @immutable
 class LocalMessageHit {
-  const LocalMessageHit({required this.event, required this.text});
+  const LocalMessageHit({
+    required this.event,
+    required this.text,
+    this.transcript = false,
+  });
 
   /// The message itself (sender, time and room for the row; its id is the
   /// jump target).
   final Event event;
 
-  /// Its current text (the latest edit).
+  /// Its current text (the latest edit), or what was said in it.
   final String text;
+
+  /// [text] is the transcript of a voice message or a video.
+  final bool transcript;
 
   String get eventId => event.eventId;
   Room get room => event.room;
@@ -115,17 +178,23 @@ class _PoolEntry {
   String? text;
   String? editText;
   DateTime? editTime;
-  String? _folded;
+  String? transcript;
+  String? _folded, _foldedTranscript;
 
   String? get current => editText ?? text;
 
   String get folded => _folded ??= searchFold(current ?? '');
+  String get foldedTranscript =>
+      _foldedTranscript ??= searchFold(transcript ?? '');
 }
 
 /// The messages of one search session: every event read for it, merged per
 /// message (an edit replaces the text of the message it edits). Bounded by
 /// what the owner feeds it; dropped with the owner.
 class LocalMessagePool {
+  LocalMessagePool({this.transcriptOf = searchableTranscript});
+
+  final TranscriptReader transcriptOf;
   final _entries = <String, _PoolEntry>{};
 
   static String _key(Room room, String eventId) => '${room.id}\u0000$eventId';
@@ -162,7 +231,9 @@ class LocalMessagePool {
         entry
           ..original = event
           ..text = text.text
-          .._folded = null;
+          ..transcript = transcriptOf(event)
+          .._folded = null
+          .._foldedTranscript = null;
       }
       changed = true;
     }
@@ -178,9 +249,17 @@ class LocalMessagePool {
         if (entry.original != null &&
             entry.current != null &&
             // Removed for you after it was read into this search (FX-16).
-            !HiddenMessages.hides(entry.original!) &&
-            localTextMatches(entry.folded, terms))
-          LocalMessageHit(event: entry.original!, text: entry.current!),
+            !HiddenMessages.hides(entry.original!))
+          if (localTextMatches(entry.folded, terms))
+            LocalMessageHit(event: entry.original!, text: entry.current!)
+          else if (entry.transcript case final transcript?
+              when !isDeletedForDisplay(entry.original!) &&
+                  localTextMatches(entry.foldedTranscript, terms))
+            LocalMessageHit(
+              event: entry.original!,
+              text: transcript,
+              transcript: true,
+            ),
     ];
     hits.sort(compareLocalHits);
     return hits;
@@ -223,10 +302,14 @@ class DeviceMessageHit {
     required this.senderId,
     required this.text,
     required this.time,
+    this.transcript = false,
   });
 
   final String roomId, eventId, senderId, text;
   final DateTime time;
+
+  /// [text] is the transcript of a voice message or a video.
+  final bool transcript;
 }
 
 /// The global search's "Messages on this device" (FX-04 option A). Once per
@@ -239,6 +322,7 @@ class DeviceMessageSearch extends ChangeNotifier {
   DeviceMessageSearch({
     required this.rooms,
     this.read = readStoredEvents,
+    this.transcriptOf = searchableTranscript,
     this.perRoom = 200,
     this.maxRooms = 100,
     this.sliceSize = 2000,
@@ -250,6 +334,7 @@ class DeviceMessageSearch extends ChangeNotifier {
   /// joined, not technical, not the private journal).
   final List<Room> Function() rooms;
   final StoredEventReader read;
+  final TranscriptReader transcriptOf;
   final int perRoom, maxRooms, sliceSize;
   final Future<void> Function() _yield;
 
@@ -340,12 +425,17 @@ class DeviceMessageSearch extends ChangeNotifier {
           var page = const <Event>[];
           try {
             page = await read(room, 0, perRoom);
+            await loadTranscriptRoom(room, page);
           } catch (_) {
             // A room whose store cannot be read is skipped.
           }
           if (_disposed || _query.isEmpty) return;
           final edits = <String, (DateTime, String)>{};
-          final entries = compactMessages(page, edits: edits);
+          final entries = compactMessages(
+            page,
+            edits: edits,
+            transcriptOf: transcriptOf,
+          );
           _entries.addAll(entries);
           _loadedRooms++;
           if (page.length >= perRoom) _older.add((room, perRoom, edits));
@@ -366,11 +456,14 @@ class DeviceMessageSearch extends ChangeNotifier {
             List<Event> page;
             try {
               page = await read(room, start, perRoom);
+              await loadTranscriptRoom(room, page);
             } catch (_) {
               break;
             }
             if (!_current(generation)) return;
-            match(compactMessages(page, edits: edits));
+            match(
+              compactMessages(page, edits: edits, transcriptOf: transcriptOf),
+            );
             if (page.length < perRoom) break;
             start += perRoom;
           }
@@ -429,10 +522,12 @@ class DeviceMessageSearch extends ChangeNotifier {
 
 /// [events] of one room as (folded text, hit) pairs: one per message, with
 /// the text of its latest edit; edits of messages not in [events] and
-/// everything that is not a readable message are left out.
+/// everything that is not a readable message are left out. A message with a
+/// finished transcript gives a second pair for what was said in it.
 List<(String, DeviceMessageHit)> compactMessages(
   List<Event> events, {
   Map<String, (DateTime, String)>? edits,
+  TranscriptReader transcriptOf = searchableTranscript,
 }) {
   final pendingEdits = edits ?? <String, (DateTime, String)>{};
   final originals = <Event>[];
@@ -461,6 +556,19 @@ List<(String, DeviceMessageHit)> compactMessages(
         time: event.originServerTs,
       ),
     ));
+    if (transcriptOf(event) case final transcript?) {
+      result.add((
+        searchFold(transcript),
+        DeviceMessageHit(
+          roomId: event.room.id,
+          eventId: event.eventId,
+          senderId: event.senderId,
+          text: transcript,
+          time: event.originServerTs,
+          transcript: true,
+        ),
+      ));
+    }
   }
   return result;
 }

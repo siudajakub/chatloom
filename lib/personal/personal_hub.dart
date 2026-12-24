@@ -8,8 +8,10 @@ import 'package:chatloom/pages/chat/conversation_search.dart'
     show ConversationSearchScope;
 import 'package:chatloom/personal/automatic_push.dart';
 import 'package:chatloom/personal/capabilities.dart';
+import 'package:chatloom/personal/conversation_inbox_actions.dart';
 import 'package:chatloom/personal/conversation_mute.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
+import 'package:chatloom/personal/inbox_row_actions.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/reminder_list.dart' show reminderWhen;
@@ -627,17 +629,14 @@ class RoomPersonalButton extends StatelessWidget {
     entries: () {
       final p = PersonalClient.of(room.client);
       final canUseAssistant = canUseConversationAssistant(room);
+      final joined = room.membership == Membership.join;
+      final entity = InboxProjection(p).entityFor(room);
       return conversationQuickActions(
         editing: isEditing?.call() == true,
         canSummarize: canUseAssistant && !room.isDirectChatForDisplay,
         canAsk: canUseAssistant,
-        mute: room.membership == Membership.join
-            ? conversationMuteState(
-                context,
-                p,
-                InboxProjection(p).entityFor(room),
-              )
-            : null,
+        inbox: joined ? conversationInboxState(p, entity, [room]) : null,
+        mute: joined ? conversationMuteState(context, p, entity) : null,
       );
     },
     onSelected: (kind) => run(context, kind),
@@ -697,6 +696,20 @@ class RoomPersonalButton extends StatelessWidget {
       );
       return;
     }
+    if (kind == 'archive' || kind == 'unarchive') {
+      await runConversationArchive(
+        context,
+        p,
+        InboxProjection(p).entityFor(room),
+        archive: kind == 'archive',
+        sources: inboxSources(p, room),
+      );
+      return;
+    }
+    if (kind == 'unread') {
+      await leaveAndMarkUnread(context, () => markSourceUnread(p, room));
+      return;
+    }
     if (kind == 'schedule') {
       await _sendLater(context, p);
       return;
@@ -710,10 +723,7 @@ class RoomPersonalButton extends StatelessWidget {
         return;
       }
       if (kind == 'read') {
-        final id = room.lastEvent?.eventId;
-        if (id != null) {
-          await PersonalPrivacy.markRead(room, id, manual: true);
-        }
+        await markSourceRead(room);
         return;
       }
       if (kind == 'reminder') {
@@ -806,13 +816,16 @@ class RoomPersonalButton extends StatelessWidget {
 
 /// The same short menu is used by ordinary and merged conversations
 /// (glass `showNotionMenu` rows keyed `menu-<value>`). [mute] adds Mute… /
-/// Unmute; a timed mute shows its end under Unmute (FX-07).
+/// Unmute; a timed mute shows its end under Unmute (FX-07). [inbox] adds
+/// Mark as read or unread (whichever applies) and Archive / Unarchive, as in
+/// the inbox row's menu; without it (not a joined chat) neither is offered.
 List<NotionMenuEntry<String>> conversationQuickActions({
   bool editing = false,
   bool merged = false,
   bool canSummarize = false,
   bool canAsk = false,
   ConversationMuteState? mute,
+  ConversationInboxState? inbox,
 }) => [
   const NotionMenuEntry(
     key: ValueKey('menu-source.search'),
@@ -847,12 +860,20 @@ List<NotionMenuEntry<String>> conversationQuickActions({
     label: 'Remind me',
     icon: Icons.alarm_outlined,
   ),
-  NotionMenuEntry(
-    key: const ValueKey('menu-read'),
-    value: 'read',
-    label: merged ? 'Mark all sources as read' : 'Mark as read',
-    icon: Icons.mark_chat_read_outlined,
-  ),
+  if (inbox != null)
+    inbox.unread
+        ? NotionMenuEntry(
+            key: const ValueKey('menu-read'),
+            value: 'read',
+            label: merged ? 'Mark all sources as read' : 'Mark as read',
+            icon: Icons.mark_chat_read_outlined,
+          )
+        : const NotionMenuEntry(
+            key: ValueKey('menu-unread'),
+            value: 'unread',
+            label: 'Mark as unread',
+            icon: Icons.mark_chat_unread_outlined,
+          ),
   if (mute != null)
     mute.muted
         ? NotionMenuEntry(
@@ -870,6 +891,14 @@ List<NotionMenuEntry<String>> conversationQuickActions({
             icon: Icons.notifications_off_outlined,
             enabled: mute.canChange,
           ),
+  if (inbox != null)
+    NotionMenuEntry(
+      key: ValueKey(inbox.archived ? 'menu-unarchive' : 'menu-archive'),
+      value: inbox.archived ? 'unarchive' : 'archive',
+      label: inbox.archived ? 'Unarchive' : 'Archive',
+      icon: inbox.archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+      enabled: inbox.canChange,
+    ),
   const NotionMenuEntry.divider(),
   const NotionMenuEntry(
     key: ValueKey('menu-source.details'),

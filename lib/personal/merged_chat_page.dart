@@ -44,6 +44,7 @@ import 'package:chatloom/pages/chat/undecryptable_fix_sheet.dart';
 import 'package:chatloom/pages/chat/voice_message_sender.dart';
 import 'package:chatloom/pages/chat_list/chat_list_item.dart';
 import 'package:chatloom/personal/capabilities.dart';
+import 'package:chatloom/personal/conversation_inbox_actions.dart';
 import 'package:chatloom/personal/conversation_mute.dart';
 import 'package:chatloom/personal/developer_options.dart';
 import 'package:chatloom/personal/copy_notice.dart';
@@ -51,6 +52,7 @@ import 'package:chatloom/personal/encryption/undecryptable_messages.dart';
 import 'package:chatloom/personal/hidden_messages.dart';
 import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
+import 'package:chatloom/personal/inbox_row_actions.dart';
 import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/matrix_error_text.dart';
 import 'package:chatloom/personal/media/gallery_content.dart';
@@ -85,6 +87,8 @@ import 'package:chatloom/personal/ui/notion_network_filter.dart'
 import 'package:chatloom/personal/ui/person_page.dart';
 import 'package:chatloom/personal/ui/person_sheets.dart'
     show personSourceActivity;
+import 'package:chatloom/personal/ui/reminders_page.dart'
+    show canRemindAbout, requestMessageReminder;
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/error_reporter.dart';
 import 'package:chatloom/utils/file_selector.dart';
@@ -2129,6 +2133,21 @@ class _MergedChatPageState extends State<_MergedChatView>
               : 'Bookmark',
           onSelected: () => _bookmark(event),
         ),
+      if (canRemindAbout(event))
+        ConversationMessageAction(
+          icon: Icons.alarm_outlined,
+          label: 'Remind me',
+          onSelected: () => unawaited(
+            requestMessageReminder(
+              this.context,
+              personal,
+              event,
+              isCurrent: () =>
+                  _stillHere() &&
+                  group.members.any((m) => m.roomId == event.room.id),
+            ),
+          ),
+        ),
       // Stickers: favourite, view pack; GIFs: save (Telegram).
       ...stickerMessageActions(context, display),
       // Save (gallery/Downloads on Android), Save as…, Copy image (macOS).
@@ -2156,7 +2175,7 @@ class _MergedChatPageState extends State<_MergedChatView>
       if (!failed && _canRedact(event))
         ConversationMessageAction(
           icon: Icons.delete_outlined,
-          label: l10n.delete,
+          label: deleteForEveryoneLabel,
           destructive: true,
           onSelected: () => _redact(event),
         ),
@@ -3150,6 +3169,26 @@ class _MergedChatPageState extends State<_MergedChatView>
       await _allRead();
       return;
     }
+    if (action == 'unread') {
+      final source = _readSources.firstOrNull;
+      if (source == null) return;
+      await leaveAndMarkUnread(
+        context,
+        () => markInboxRowUnread(personal, source),
+      );
+      return;
+    }
+    if (action == 'archive' || action == 'unarchive') {
+      if (_readSources.isEmpty) return;
+      await runConversationArchive(
+        context,
+        personal,
+        'person:${group.id}',
+        archive: action == 'archive',
+        sources: inboxSources(personal, _readSources.first),
+      );
+      return;
+    }
     if (action == 'source.details') {
       await showPersonPage(context, personal: personal, group: group);
       return;
@@ -3531,6 +3570,13 @@ class _MergedChatPageState extends State<_MergedChatView>
                       editing: editEvent != null,
                       canSummarize: canUseAssistant,
                       canAsk: canUseAssistant,
+                      inbox: _readSources.isEmpty
+                          ? null
+                          : conversationInboxState(
+                              personal,
+                              'person:${group.id}',
+                              _readSources,
+                            ),
                       mute: conversationMuteState(
                         context,
                         personal,

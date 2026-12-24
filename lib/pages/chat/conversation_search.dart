@@ -27,6 +27,7 @@ class ConversationSearchController extends ChangeNotifier {
     required this.loaded,
     required this.jump,
     this.read = readStoredEvents,
+    this.transcriptOf = searchableTranscript,
     this.older,
     this.pageSize = 200,
     this.maxStoredPerRoom = 2000,
@@ -43,6 +44,9 @@ class ConversationSearchController extends ChangeNotifier {
   final Future<void> Function(Event event) jump;
   final StoredEventReader read;
 
+  /// What was said in a voice message or a video, when already transcribed.
+  final TranscriptReader transcriptOf;
+
   /// One older page of a room from the server (test seam); by default the
   /// room's history with the SDK's decryption.
   final Future<({List<Event> events, String? next})> Function(
@@ -56,7 +60,7 @@ class ConversationSearchController extends ChangeNotifier {
   late final TextEditingController text = TextEditingController();
   late final FocusNode focus = FocusNode(debugLabel: 'Conversation search');
 
-  LocalMessagePool _pool = LocalMessagePool();
+  late LocalMessagePool _pool = LocalMessagePool(transcriptOf: transcriptOf);
   bool _disposed = false;
   bool _active = false;
   bool _listOpen = false;
@@ -143,7 +147,7 @@ class ConversationSearchController extends ChangeNotifier {
     _remoteBusy = _remoteFailed = false;
     _remoteCursors.clear();
     _remoteEnded.clear();
-    _pool = LocalMessagePool();
+    _pool = LocalMessagePool(transcriptOf: transcriptOf);
     text.clear();
     focus.unfocus();
     _notify();
@@ -227,6 +231,7 @@ class ConversationSearchController extends ChangeNotifier {
         List<Event> page;
         try {
           page = await read(room, start, pageSize);
+          await loadTranscriptRoom(room, page);
         } catch (_) {
           if (!_current(generation)) return;
           _storeFailed = true;
@@ -660,7 +665,27 @@ class ConversationSearchResultRow extends StatelessWidget {
                   ),
                   const SizedBox(height: NotionSpace.xxs),
                   Text.rich(
-                    TextSpan(children: spans),
+                    TextSpan(
+                      children: [
+                        // Found in what was said, not in what was written.
+                        if (hit.transcript)
+                          WidgetSpan(
+                            alignment: PlaceholderAlignment.middle,
+                            child: Padding(
+                              padding: const EdgeInsetsDirectional.only(
+                                end: NotionSpace.xxs,
+                              ),
+                              child: Icon(
+                                Icons.mic_none,
+                                size: NotionSize.iconSm,
+                                color: notion.colors.textSecondary,
+                                semanticLabel: 'Transcript',
+                              ),
+                            ),
+                          ),
+                        ...spans,
+                      ],
+                    ),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: typography.footnoteMuted,

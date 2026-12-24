@@ -527,16 +527,48 @@ class _ChatPickerState extends State<_ChatPicker> {
   }
 }
 
+/// Whether "Remind me" can point at [event]: a sent message that still has
+/// its content.
+bool canRemindAbout(Event event) =>
+    event.status.isSent && !event.redacted && event.eventId.startsWith(r'$');
+
+/// "Remind me" from a message's menu: [requestConversationReminder] anchored
+/// to [event]. "Only if they don't reply" counts replies from now on, not
+/// from that message: the worker compares with the reminder's own creation.
+Future<void> requestMessageReminder(
+  BuildContext context,
+  PersonalClient p,
+  Event event, {
+  required bool Function() isCurrent,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    await requestConversationReminder(
+      context,
+      p,
+      event.room,
+      isCurrent: isCurrent,
+      anchorEventId: event.eventId,
+    );
+  } catch (_) {
+    _say(
+      messenger,
+      'The reminder could not be saved. Check private sync and try again.',
+    );
+  }
+}
+
 /// "Remind me" from a conversation (ordinary chat or a merged chat's chosen
-/// source). The reminder is anchored to the latest message, which the
-/// notification shows.
+/// source). The reminder is anchored to [anchorEventId], by default the latest
+/// message: the notification shows it and opens the chat there.
 Future<void> requestConversationReminder(
   BuildContext context,
   PersonalClient p,
   Room room, {
   required bool Function() isCurrent,
+  String? anchorEventId,
 }) async {
-  final anchorEventId = _validAnchor(room.lastEvent?.eventId);
+  final anchor = _validAnchor(anchorEventId ?? room.lastEvent?.eventId);
   final account = p.client.userID;
   final generation = PersonalPrivacy.surfaceGeneration;
   bool current() =>
@@ -570,7 +602,7 @@ Future<void> requestConversationReminder(
     conversation: p.ref(room).toJson(),
     dueAt: due,
     untilReply: result.untilReply,
-    anchorEventId: anchorEventId,
+    anchorEventId: anchor,
   );
   _say(
     messenger,

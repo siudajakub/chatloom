@@ -24,40 +24,45 @@ List<Room> inboxSources(PersonalClient owner, Room room) {
   return rooms.isEmpty ? [room] : rooms;
 }
 
-/// Marks [room]'s inbox row read without opening it: each unread source
-/// gets a manual read marker through the privacy filter (the same rule as
-/// the chat's own "Mark as read": incognito allows an explicit action, the
-/// receipt is public only when public receipts are on) and loses a manual
-/// unread flag (room account data, no receipt). [privateReceipt] keeps the
-/// receipt private whatever the receipt setting says (bulk "Mark all as
-/// read" under incognito, FX-17).
+/// Marks [room]'s inbox row read without opening it: every source of the
+/// row through [markSourceRead].
 Future<void> markInboxRowRead(
   PersonalClient owner,
   Room room, {
   bool privateReceipt = false,
 }) async {
   for (final source in inboxSources(owner, room)) {
-    if (source.membership != Membership.join || !personalRoomUnread(source)) {
-      continue;
-    }
-    // A chat ChatLoom silences on the server has no count (push_rule_mirror).
-    // A counted chat needs its newest event of any kind: a reaction to the
-    // user's message counts but never becomes the preview.
-    final id = source.notificationCount > 0
-        ? await newestServerEventId(source)
-        : chatLoomSilencedUnread(source)
-        ? source.lastEvent?.eventId
-        : null;
-    if (id != null) {
-      await PersonalPrivacy.markRead(
-        source,
-        id,
-        manual: true,
-        privateReceipt: privateReceipt,
-      );
-    }
-    if (source.markedUnread) await source.markUnread(false);
+    await markSourceRead(source, privateReceipt: privateReceipt);
   }
+}
+
+/// Marks one unread chat read on the user's request: it gets a manual read
+/// marker through the privacy filter (incognito allows an explicit action,
+/// the receipt is public only when public receipts are on) and loses a
+/// manual unread flag (room account data, no receipt). [privateReceipt]
+/// keeps the receipt private whatever the receipt setting says (bulk "Mark
+/// all as read" under incognito, FX-17).
+Future<void> markSourceRead(Room source, {bool privateReceipt = false}) async {
+  if (source.membership != Membership.join || !personalRoomUnread(source)) {
+    return;
+  }
+  // A chat ChatLoom silences on the server has no count (push_rule_mirror).
+  // A counted chat needs its newest event of any kind: a reaction to the
+  // user's message counts but never becomes the preview.
+  final id = source.notificationCount > 0
+      ? await newestServerEventId(source)
+      : chatLoomSilencedUnread(source)
+      ? source.lastEvent?.eventId
+      : null;
+  if (id != null) {
+    await PersonalPrivacy.markRead(
+      source,
+      id,
+      manual: true,
+      privateReceipt: privateReceipt,
+    );
+  }
+  if (source.markedUnread) await source.markUnread(false);
 }
 
 /// The cutoff of a "Move down" made now: the later of the row's newest
@@ -181,9 +186,19 @@ Future<void> clearInboxMovedDown(PersonalClient owner, String entity) async {
 Future<void> markInboxRowUnread(PersonalClient owner, Room room) async {
   final projection = InboxProjection(owner);
   final group = projection.groupFor(room);
-  final target =
-      (group == null ? null : owner.client.getRoomById(group.defaultRoomId)) ??
-      room;
-  await target.markUnread(true);
-  await clearInboxMovedDown(owner, projection.entityFor(room));
+  final preferred = group == null
+      ? null
+      : owner.client.getRoomById(group.defaultRoomId);
+  // A left default chat takes no flag; the row's own chat does.
+  await markSourceUnread(
+    owner,
+    preferred?.membership == Membership.join ? preferred! : room,
+  );
+}
+
+/// Sets the manual-unread flag on exactly [source] (its own menu) and
+/// forgets a "Move down" of its row.
+Future<void> markSourceUnread(PersonalClient owner, Room source) async {
+  await source.markUnread(true);
+  await clearInboxMovedDown(owner, InboxProjection(owner).entityFor(source));
 }

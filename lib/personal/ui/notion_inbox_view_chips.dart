@@ -27,12 +27,16 @@ class NotionInboxViewChips extends StatefulWidget {
     super.key,
     required this.selected,
     required this.onViewSelected,
+    this.onReselected,
     this.unreadCount = 0,
     this.requestCount = 0,
   });
 
   final InboxFilter selected;
   final ValueChanged<InboxFilter>? onViewSelected;
+
+  /// A tap on the chip that is already selected (the list goes to its top).
+  final VoidCallback? onReselected;
 
   /// Unread chats of the current network selection; shown on "Unread".
   final int unreadCount;
@@ -125,7 +129,11 @@ class _NotionInboxViewChipsState extends State<NotionInboxViewChips> {
                 onPressed: onViewSelected == null
                     ? null
                     : () {
-                        if (view != selected) onViewSelected(view);
+                        if (view != selected) {
+                          onViewSelected(view);
+                        } else {
+                          widget.onReselected?.call();
+                        }
                       },
               ),
             ],

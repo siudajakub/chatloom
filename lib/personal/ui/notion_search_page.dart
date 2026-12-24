@@ -26,6 +26,9 @@ import 'package:chatloom/personal/ui/notion_network_selector.dart'
 import 'package:chatloom/personal/ui/notion_search_controls.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/date_time_extension.dart';
+import 'package:chatloom/utils/platform_infos.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart' show ChatPlacement;
@@ -54,6 +57,7 @@ class NotionSearchPage extends StatefulWidget {
     required this.onSearchHistory,
     this.onSelectView,
     this.closeOnOpen,
+    this.keyboardResults,
     this.initialQuery = '',
   });
 
@@ -76,6 +80,11 @@ class NotionSearchPage extends StatefulWidget {
   /// two-column layout, where the chat opens beside the inbox; on phones the
   /// search stays under the chat, so Back returns to the results (Telegram).
   final bool? closeOnOpen;
+
+  /// Highlight the first result, move with the arrows and open with Enter
+  /// (by default on the Mac). Only rows that open an existing chat or a
+  /// message take part: no key sends the query to a network or starts a chat.
+  final bool? keyboardResults;
   final String initialQuery;
 
   /// Typing applies after this pause (as in the history search).
@@ -99,6 +108,9 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
   final _expanded = <String>{};
   final _starting = <String>{};
   bool _calloutDismissed = false;
+
+  /// The result the arrows moved to; null or gone: the first one.
+  Key? _picked;
 
   final _bridgesMemo = PersonalSearchMemo<List<BridgeEndpoint>>();
   final _peopleMemo = PersonalSearchMemo<List<BridgePerson>>();
@@ -264,6 +276,7 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     _messageHitsMemo.clear();
     setState(() {
       _applied = text;
+      _picked = null;
       _expanded.clear();
     });
     if (text.isNotEmpty) _loadContacts();
@@ -271,6 +284,65 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
   }
 
   void _close() => Navigator.of(context).maybePop();
+
+  // -------------------------------------------------------------------------
+  // Keyboard (Mac): a highlighted result, the arrows and Enter
+  // -------------------------------------------------------------------------
+
+  bool get _keyboardResults => widget.keyboardResults ?? PlatformInfos.isMacOS;
+
+  /// The results a key may open, in list order.
+  List<_Item> _openable() {
+    if (!_keyboardResults || _applied.isEmpty) return const [];
+    final results = _results();
+    return [
+      for (final item in _items(results, _messageHits(results.messages)))
+        if (item.open != null) item,
+    ];
+  }
+
+  int _highlighted(List<_Item> openable) {
+    final at = openable.indexWhere((item) => item.key == _picked);
+    return at < 0 ? 0 : at;
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent event) {
+    final step = switch (event.logicalKey) {
+      LogicalKeyboardKey.arrowDown => 1,
+      LogicalKeyboardKey.arrowUp => -1,
+      _ => 0,
+    };
+    final keyboard = HardwareKeyboard.instance;
+    final composing = _query.value.composing;
+    if (step == 0 ||
+        event is KeyUpEvent ||
+        // The arrows choose an input method's candidate while composing.
+        (composing.isValid && !composing.isCollapsed) ||
+        keyboard.isMetaPressed ||
+        keyboard.isAltPressed ||
+        keyboard.isControlPressed ||
+        keyboard.isShiftPressed) {
+      return KeyEventResult.ignored;
+    }
+    final openable = _openable();
+    if (openable.isEmpty) return KeyEventResult.ignored;
+    final next = (_highlighted(openable) + step).clamp(0, openable.length - 1);
+    setState(() => _picked = openable[next].key);
+    return KeyEventResult.handled;
+  }
+
+  /// Enter applies what was typed and, on the Mac, opens the highlighted
+  /// result. Without one it does nothing more.
+  void _submit() {
+    _apply();
+    if (!_keyboardResults) return;
+    final openable = _openable();
+    if (openable.isEmpty) {
+      _focus.requestFocus();
+      return;
+    }
+    openable[_highlighted(openable)].open!();
+  }
 
   // -------------------------------------------------------------------------
   // Data (memoised per inbox generation; typing reuses it)
@@ -408,8 +480,15 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
       final projection = widget.inbox.projection;
       final roomNames = <String, String?>{};
       final result = <SearchMessageCandidate>[...previews];
+      final shown = {for (final m in previews) m.eventId};
       for (final hit in device.hits) {
-        if (latest.contains(hit.eventId)) continue;
+        // A chat's latest message is matched by its live preview, which
+        // does not hold what was said in a voice message.
+        if (hit.transcript
+            ? shown.contains(hit.eventId)
+            : latest.contains(hit.eventId)) {
+          continue;
+        }
         final name = roomNames.putIfAbsent(hit.roomId, () {
           final room = _client.getRoomById(hit.roomId);
           if (room == null ||
@@ -429,6 +508,7 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
             text: hit.text,
             senderId: hit.senderId,
             time: hit.time,
+            transcript: hit.transcript,
           ),
         );
       }
@@ -632,13 +712,17 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
             onPressed: _close,
           ),
           titleSpacing: 0,
-          title: NotionSearchField(
-            controller: _query,
-            focusNode: _focus,
-            autofocus: true,
-            onChanged: _typed,
-            onSubmitted: (_) => _apply(),
-            onClose: _close,
+          title: Focus(
+            canRequestFocus: false,
+            onKeyEvent: _keyboardResults ? _onKey : null,
+            child: NotionSearchField(
+              controller: _query,
+              focusNode: _focus,
+              autofocus: true,
+              onChanged: _typed,
+              onSubmitted: (_) => _submit(),
+              onClose: _close,
+            ),
           ),
           actions: const [SizedBox(width: NotionSpace.sm)],
         ),
@@ -683,6 +767,15 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     final keys = <Key, int>{
       for (final (index, item) in items.indexed) item.key: index,
     };
+    final openable = _keyboardResults
+        ? [
+            for (final item in items)
+              if (item.open != null) item,
+          ]
+        : const <_Item>[];
+    final highlighted = openable.isEmpty
+        ? null
+        : openable[_highlighted(openable)].key;
     final padding = MediaQuery.paddingOf(context);
     // Results that stay glide to their new places as the query or a slower
     // source (contacts, a bridge) changes the list; new ones fade in.
@@ -710,7 +803,12 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
             child: NotionEntrance(
               playKey: item.key,
               rise: NotionMotion.riseList,
-              child: item.build(context),
+              child: item.open == null
+                  ? item.build(context, false)
+                  : _RevealWhenPicked(
+                      picked: item.key == _picked,
+                      child: item.build(context, item.key == highlighted),
+                    ),
             ),
           );
         },
@@ -767,7 +865,11 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
           : results.chats.take(NotionSearchPage.chatLimit);
       for (final hit in shown) {
         items.add(
-          _Item('chat:${hit.record.entityId}', (c) => _chatRow(c, hit)),
+          _Item.result(
+            'chat:${hit.record.entityId}',
+            (c, selected) => _chatRow(c, hit, selected),
+            _roomOpener(hit.record.representativeRoomId),
+          ),
         );
       }
       final hidden = results.chats.length - NotionSearchPage.chatLimit;
@@ -784,7 +886,11 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     final shown = all ? messages : messages.take(NotionSearchPage.messageLimit);
     for (final message in shown) {
       items.add(
-        _Item('msg:${message.eventId}', (c) => _messageRow(c, message)),
+        _Item.result(
+          'msg:${message.eventId}',
+          (c, selected) => _messageRow(c, message, selected),
+          () => _openMessage(message),
+        ),
       );
     }
     final hidden = messages.length - NotionSearchPage.messageLimit;
@@ -820,7 +926,14 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
           ? group.people
           : group.people.take(NotionSearchPage.peopleLimit);
       for (final hit in shown) {
-        items.add(_Item('$key:${hit.key}', (c) => _personRow(c, hit, group)));
+        items.add(
+          _Item.result(
+            '$key:${hit.key}',
+            (c, selected) => _personRow(c, hit, group, selected),
+            // Someone without a chat needs a tap: that starts one.
+            _roomOpener(hit.roomId),
+          ),
+        );
       }
       final hidden = group.people.length - NotionSearchPage.peopleLimit;
       if (!all && hidden > 0) items.add(_more(key, 'Show $hidden more'));
@@ -845,6 +958,12 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     );
     return items;
   }
+
+  /// Opens the existing chat [roomId]; null when there is none.
+  VoidCallback? _roomOpener(String? roomId) =>
+      roomId == null || _client.getRoomById(roomId) == null
+      ? null
+      : () => _openRoomId(roomId);
 
   bool _anyChecking() => _bridges().any((bridge) {
     final status = _directory.stateOf(bridge).status;
@@ -901,7 +1020,7 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     ),
   );
 
-  Widget _chatRow(BuildContext context, SearchChatHit hit) {
+  Widget _chatRow(BuildContext context, SearchChatHit hit, bool selected) {
     final record = hit.record;
     final room = _client.getRoomById(record.representativeRoomId);
     if (room == null) return const SizedBox.shrink();
@@ -929,6 +1048,7 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
           : null,
       time: record.lastActivity?.localizedTimeShort(context),
       unreadCount: record.unreadCount,
+      selected: selected,
       onTap: () => _openRoom(room),
     );
   }
@@ -980,6 +1100,7 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     BuildContext context,
     SearchPersonHit hit,
     SearchNetworkGroup group,
+    bool selected,
   ) {
     final secondary = context.notion.colors.textSecondary;
     final starting = _starting.contains(hit.key);
@@ -1014,6 +1135,7 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
       name: hit.name,
       preview: hit.subtitle ?? '',
       action: action,
+      selected: selected,
       onTap: () => unawaited(_tapPerson(hit, group)),
     );
   }
@@ -1102,14 +1224,28 @@ class _NotionSearchPageState extends State<NotionSearchPage> {
     );
   }
 
-  Widget _messageRow(BuildContext context, SearchMessageCandidate message) {
+  Widget _messageRow(
+    BuildContext context,
+    SearchMessageCandidate message,
+    bool selected,
+  ) {
     final room = _client.getRoomById(message.roomId);
     if (room == null) return const SizedBox.shrink();
     return NotionInboxRow(
       avatar: notionInboxAvatar(widget.personal, widget.inbox.projection, room),
       name: message.chatName,
       preview: _messagePreview(room, message),
+      // Found in what was said, not in what was written.
+      previewLeading: message.transcript
+          ? Icon(
+              Icons.mic_none,
+              size: NotionSize.iconSm,
+              color: context.notion.colors.textSecondary,
+              semanticLabel: 'Transcript',
+            )
+          : null,
       time: message.time.localizedTimeShort(context),
+      selected: selected,
       onTap: () => _openMessage(message),
     );
   }
@@ -1134,9 +1270,79 @@ String _retryHint(String error) =>
 /// One row of the result list; [key] keeps rows (and their elements) while
 /// typing reorders them.
 class _Item {
-  _Item(String id, this.build) : key = ValueKey('search:$id');
+  _Item(String id, WidgetBuilder build)
+    : this.result(id, (context, _) => build(context), null);
+
+  /// A row the keyboard may open: [open] shows something that already
+  /// exists. Null: this row needs a tap.
+  _Item.result(String id, this.build, this.open) : key = ValueKey('search:$id');
+
   final Key key;
-  final WidgetBuilder build;
+  final Widget Function(BuildContext context, bool selected) build;
+  final VoidCallback? open;
+}
+
+/// Scrolls its row into view when the arrows move to it, clear of the glass
+/// header the list scrolls under.
+class _RevealWhenPicked extends StatefulWidget {
+  const _RevealWhenPicked({required this.picked, required this.child});
+
+  final bool picked;
+  final Widget child;
+
+  @override
+  State<_RevealWhenPicked> createState() => _RevealWhenPickedState();
+}
+
+class _RevealWhenPickedState extends State<_RevealWhenPicked> {
+  @override
+  void didUpdateWidget(_RevealWhenPicked oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.picked && !oldWidget.picked) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _reveal());
+    }
+  }
+
+  void _reveal() {
+    if (!mounted || !widget.picked) return;
+    final row = context.findRenderObject();
+    final position = Scrollable.maybeOf(context)?.position;
+    final viewport = RenderAbstractViewport.maybeOf(row);
+    if (row == null || position == null || viewport == null) return;
+    final covered = MediaQuery.paddingOf(context);
+    final top =
+        viewport.getOffsetToReveal(row, 0).offset -
+        covered.top -
+        NotionSpace.xs;
+    final bottom =
+        viewport.getOffsetToReveal(row, 1).offset +
+        covered.bottom +
+        NotionSpace.xs;
+    final target = position.pixels > top
+        ? top
+        : position.pixels < bottom
+        ? bottom
+        : null;
+    if (target == null) return;
+    final offset = target.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (NotionMotion.reduced(context)) {
+      position.jumpTo(offset);
+    } else {
+      unawaited(
+        position.animateTo(
+          offset,
+          duration: NotionMotion.short,
+          curve: NotionMotion.standard,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Before typing: inbox views to jump to and what each connected
