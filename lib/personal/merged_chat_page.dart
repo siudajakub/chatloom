@@ -35,6 +35,7 @@ import 'package:chatloom/pages/chat/message_deletion.dart';
 import 'package:chatloom/pages/chat/message_link_actions.dart';
 import 'package:chatloom/pages/chat/notion_conversation.dart';
 import 'package:chatloom/pages/chat/reply_display.dart';
+import 'package:chatloom/pages/chat/reply_to_latest.dart';
 import 'package:chatloom/pages/chat/send_file_dialog.dart';
 import 'package:chatloom/pages/chat/send_location_dialog.dart';
 import 'package:chatloom/pages/chat/start_poll_bottom_sheet.dart';
@@ -368,6 +369,17 @@ class _MergedChatPageState extends State<_MergedChatView>
           },
           scrollToBottom: () => unawaited(_jumpToLatest()),
           typeIntoComposer: (text) => typeIntoComposer(this, text),
+          // ⌘R; an edit in progress stays. Only with the newest messages of
+          // every source loaded and no page over the chat.
+          replyToLatest: () {
+            if (!mounted ||
+                editEvent != null ||
+                ModalRoute.of(context)?.isCurrent == false ||
+                timelines.values.any((t) => !t.allowNewEvent)) {
+              return;
+            }
+            replyAction(replyTo: latestMessageToReply(_rows, strict: true));
+          },
           // Esc = Back: PopScope cancels a reply, edit or panel first.
           escape: () {
             if (!mounted) return false;

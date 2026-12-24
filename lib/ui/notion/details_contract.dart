@@ -58,6 +58,10 @@ class NotionConversationDetailsActions {
   final VoidCallback? contact;
   final VoidCallback? overflow;
 
+  /// Changes the disappearing-message timer, for everyone in the chat; null
+  /// where the network does not take it.
+  final VoidCallback? disappearing;
+
   /// Mute… / Unmute anchored at the tapped row (a menu of durations).
   final ValueChanged<BuildContext>? muteFrom;
 
@@ -77,6 +81,7 @@ class NotionConversationDetailsActions {
     this.contact,
     this.overflow,
     this.muteFrom,
+    this.disappearing,
     this.overflowFrom,
   });
 }

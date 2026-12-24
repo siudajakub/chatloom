@@ -133,6 +133,46 @@ void main() {
     expect(slack.media, isTrue, reason: 'images still go');
   });
 
+  test('Discord without a declaration offers no location or poll', () {
+    ConversationRoom undeclared(String network) => ConversationRoom(
+      ConversationClient(),
+      '!$network:example.invalid',
+      network: network,
+    )..states.remove(bridgeFeaturesEventType);
+
+    final discord = undeclared('discordgo');
+    expect(composerAttachOffers(discord), (
+      media: true,
+      file: true,
+      photo: true,
+      video: true,
+      location: false,
+      poll: false,
+    ));
+    // Forwarding a location or a vote there is refused with a reason too.
+    for (final feature in [BridgeFeature.location, BridgeFeature.poll]) {
+      final result = RoomCapabilities.forFeature(feature, discord);
+      expect(result.status, CapabilityStatus.unavailable);
+      expect(result.reason, contains('Discord'));
+    }
+    // Text, files and reactions stay as they were (not declared).
+    expect(
+      RoomCapabilities.forFeature(BridgeFeature.upload, discord).status,
+      CapabilityStatus.unverified,
+    );
+    // An unknown bridge without a declaration keeps every entry.
+    final other = composerAttachOffers(undeclared('fixture-network'));
+    expect(other.location && other.poll, isTrue);
+    // A declaration, once the bridge publishes one, decides.
+    discord.state(bridgeFeaturesEventType, {
+      'id': 'fixture.discord',
+      'location_message': 2,
+      'file': _files(['m.image']),
+    }, key: 'fixture');
+    expect(composerAttachOffers(discord).location, isTrue);
+    expect(composerAttachOffers(discord).poll, isFalse);
+  });
+
   test('an omitted level refuses threads and replies only when declared', () {
     final whatsapp = _room('wa-thread', _whatsapp);
     expect(ConversationMessageActions.canThread(whatsapp), isFalse);

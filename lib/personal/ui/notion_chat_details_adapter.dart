@@ -10,6 +10,7 @@ import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/conversation_mute.dart';
 import 'package:chatloom/personal/developer_options.dart';
 import 'package:chatloom/personal/disappearing_label.dart';
+import 'package:chatloom/personal/disappearing_timer.dart';
 import 'package:chatloom/personal/hidden_messages.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/network_chat_actions.dart';
@@ -20,6 +21,7 @@ import 'package:chatloom/personal/round_video/round_availability.dart';
 import 'package:chatloom/personal/ui/capabilities_dialog.dart';
 import 'package:chatloom/personal/ui/chat_preferences_page.dart';
 import 'package:chatloom/personal/ui/contact_sheet.dart';
+import 'package:chatloom/personal/ui/disappearing_timer_sheet.dart';
 import 'package:chatloom/personal/ui/network_action_flows.dart';
 import 'package:chatloom/personal/ui/notion_chat_details_content.dart';
 import 'package:chatloom/personal/ui/notion_chat_details_notifications.dart';
@@ -828,6 +830,11 @@ class _NotionLiveChatDetailsState extends State<NotionLiveChatDetails> {
         .map(disappearingTimerLabel)
         .nonNulls
         .firstOrNull;
+    // Each source of a merged person has its own timer.
+    final timerRooms = [
+      for (final source in sourceRooms)
+        if (canSetDisappearingTimer(source)) source,
+    ];
     final networkAvatar = room != null
         ? projection.avatarFor(room)
         : projection.avatarForGroup(group!);
@@ -938,6 +945,9 @@ class _NotionLiveChatDetailsState extends State<NotionLiveChatDetails> {
                 isCurrent: () => mounted && this.entity == entity,
               )
             : null,
+        disappearing: timerRooms.isEmpty
+            ? null
+            : () => changeDisappearingTimer(context, timerRooms),
         overflowFrom: _overflow,
       ),
     );

@@ -4,11 +4,14 @@ import 'dart:async';
 import 'package:chatloom/pages/chat/message_deletion.dart';
 import 'package:chatloom/personal/message_delivery.dart';
 import 'package:matrix/matrix.dart';
+import 'package:personal_core/personal_core.dart'
+    show beeperDisappearingTimerKey;
 
-/// Bridge rejections of the user's reactions, edits and deletions in the
-/// open chat (`com.beeper.message_send_status` `FAIL_*` relating to that
-/// event, not to the message): mautrix sends them for every bridged Matrix
-/// event, and they used to be dropped. A rejected reaction or edit is
+/// Bridge rejections of the user's reactions, edits, deletions and
+/// disappearing-message timer in the open chat
+/// (`com.beeper.message_send_status` `FAIL_*` relating to that event, not to
+/// the message): mautrix sends them for every bridged Matrix event, and they
+/// used to be dropped. A rejected reaction or edit is
 /// reverted on Matrix too, so ChatLoom shows what the other person sees; a
 /// deletion cannot be undone, so the user is told it is still there. A
 /// message's own rejection stays on its bubble ("Not delivered").
@@ -38,6 +41,18 @@ class NetworkRejectionWatcher {
 
   StreamSubscription<Event>? _sub;
   final _handled = <String>{};
+
+  /// Marks a timer event that only puts an earlier one back, with the id of
+  /// the refused event. Such an event is never put back itself, on no device
+  /// of the account, so a bridge that refuses everything starts no loop.
+  static const timerRevertKey = 'pl.personal.chat.timer_revert';
+
+  /// The timer the network used before each refused event: the next change
+  /// may have been made on top of a refused one.
+  final _timerBefore = <String, Map<String, Object?>>{};
+
+  /// Timer events whose uncertain outcome was already said.
+  final _timerUncertain = <String>{};
 
   void dispose() {
     unawaited(_sub?.cancel());
@@ -79,6 +94,22 @@ class NetworkRejectionWatcher {
       await _revert(target);
       return;
     }
+    if (target.type == beeperDisappearingTimerKey) {
+      if (target.content.containsKey(timerRevertKey)) return;
+      if (status.retriable || status.uncertain) {
+        // A final answer about the same event may still come.
+        _handled.remove('${room.id}\u0000$targetId');
+        if (!_timerUncertain.add(targetId)) return;
+        notify(
+          'It isn’t known whether $network changed the disappearing-message '
+          'timer. Check it there.',
+        );
+        return;
+      }
+      notify('$network didn’t change the disappearing-message timer.');
+      await _revertTimer(target);
+      return;
+    }
     if (target.type == EventTypes.Redaction) {
       final redacted = target.redacts == null
           ? null
@@ -98,6 +129,25 @@ class NetworkRejectionWatcher {
       );
       await _revert(target);
     }
+  }
+
+  /// Shows the timer the network still uses again, unless the bridge has
+  /// already put it back.
+  Future<void> _revertTimer(Event target) async {
+    final room = target.room;
+    final current = room.getState(beeperDisappearingTimerKey);
+    final replaced = target.unsigned?['replaces_state'];
+    final previous = _timerBefore[replaced] ?? target.prevContent;
+    // Without the earlier timer nothing is written: "off" would be a guess.
+    if (previous == null && replaced != null) return;
+    final before = _timerBefore[target.eventId] = {...?previous};
+    if (current is! Event || current.eventId != target.eventId) return;
+    await room.client.setRoomStateWithKey(
+      room.id,
+      beeperDisappearingTimerKey,
+      '',
+      {...before, timerRevertKey: target.eventId},
+    );
   }
 
   /// Redacts a rejected reaction or edit on Matrix; the bridge's report

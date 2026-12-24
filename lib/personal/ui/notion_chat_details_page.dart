@@ -255,15 +255,18 @@ class NotionChatDetailsPage extends StatelessWidget {
                             : () => actions.muteFrom!(context),
                       ),
                     ),
-                  if (data.disappearing != null)
+                  if (data.disappearing != null || actions.disappearing != null)
                     NotionListRow(
                       key: const ValueKey('details-disappearing'),
                       leading: const Icon(Icons.timer_outlined),
                       title: 'Disappearing messages',
-                      subtitle:
-                          'New messages disappear after this time. Set on the '
-                          'network.',
-                      trailing: NotionValueTag(data.disappearing!),
+                      subtitle: actions.disappearing == null
+                          ? 'New messages disappear after this time. Set on '
+                                'the network.'
+                          : 'New messages disappear after this time, for '
+                                'everyone in the chat.',
+                      trailing: NotionValueTag(data.disappearing ?? 'Off'),
+                      onTap: actions.disappearing,
                     ),
                   const NotionDetailsSection(title: 'Inbox'),
                   NotionListRow(

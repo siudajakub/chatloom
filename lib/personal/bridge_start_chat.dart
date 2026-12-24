@@ -8,15 +8,21 @@ import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
 /// Asks before a bridge creates a chat: starting one is never a side effect
-/// of searching or of a single stray tap.
+/// of searching or of a single stray tap. [number] is the one looked up,
+/// [account] the own account that starts the chat, when there are several.
 Future<bool> confirmBridgedChat(
   BuildContext context, {
   required String name,
   required String network,
+  String? number,
+  String? account,
 }) => showNotionConfirmDialog(
   context: context,
   title: 'Start a $network chat with $name?',
-  message: 'ChatLoom asks your $network bridge to open the chat.',
+  message:
+      'ChatLoom asks your $network bridge to open the chat'
+      '${number == null ? '' : ' with $number'}'
+      '${account == null ? '' : ', from your account $account'}.',
   confirmLabel: 'Start chat',
 );
 

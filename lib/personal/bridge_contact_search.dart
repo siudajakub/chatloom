@@ -753,8 +753,10 @@ class BridgeDirectory extends ChangeNotifier {
           for (final hit in hits) BridgeRemoteContact(hit, loginId),
         ];
       } on BridgeProvisioningException catch (e) {
-        state.actionError = state.searchErrors[key] =
-            humanErrorText(e, network: bridge.label);
+        state.actionError = state.searchErrors[key] = humanErrorText(
+          e,
+          network: bridge.label,
+        );
       } catch (e) {
         state.actionError = state.searchErrors[key] = humanErrorText(e);
       }
@@ -763,11 +765,22 @@ class BridgeDirectory extends ChangeNotifier {
     });
   }
 
+  /// Where [BridgeRemoteState.lookups] keeps the answer of [lookUp].
+  static String lookupKey(SearchIdentifier identifier, [String? loginId]) =>
+      loginId == null ? identifier.value : '${identifier.value} $loginId';
+
   /// Explicit lookup of a phone number or username on [bridge].
-  Future<void> lookUp(BridgeEndpoint bridge, SearchIdentifier identifier) {
+  ///
+  /// [loginId] asks through that login instead of the default one; its answer
+  /// is kept under [lookupKey].
+  Future<void> lookUp(
+    BridgeEndpoint bridge,
+    SearchIdentifier identifier, {
+    String? loginId,
+  }) {
     final state = stateOf(bridge);
     final api = this.api;
-    final key = identifier.value;
+    final key = lookupKey(identifier, loginId);
     if (api == null ||
         state.status != BridgeRemoteStatus.ready ||
         state.lookups.containsKey(key)) {
@@ -780,20 +793,20 @@ class BridgeDirectory extends ChangeNotifier {
         ..actionError = null;
       _changed();
       try {
-        final loginId = state.defaultLoginId;
+        final login = loginId ?? state.defaultLoginId;
         final contact = await api.resolveIdentifier(
           bridge,
           identifier.value,
-          loginId: (state.whoami?.usableLogins.length ?? 0) > 1
-              ? loginId
-              : null,
+          loginId: (state.whoami?.usableLogins.length ?? 0) > 1 ? login : null,
         );
         state.lookups[key] = contact == null
             ? null
-            : BridgeRemoteContact(contact, loginId);
+            : BridgeRemoteContact(contact, login);
       } on BridgeProvisioningException catch (e) {
-        state.actionError = state.lookupErrors[key] =
-            humanErrorText(e, network: bridge.label);
+        state.actionError = state.lookupErrors[key] = humanErrorText(
+          e,
+          network: bridge.label,
+        );
       } catch (e) {
         state.actionError = state.lookupErrors[key] = humanErrorText(e);
       }

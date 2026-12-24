@@ -48,6 +48,7 @@ Future<ReminderEditorResult?> showReminderEditor(
   required String chatName,
   ReminderEntry? editing,
   bool offerArchive = false,
+  DateTime? suggested,
   DateTime Function()? clock,
 }) => showNotionSheet<ReminderEditorResult>(
   context: context,
@@ -56,6 +57,7 @@ Future<ReminderEditorResult?> showReminderEditor(
     chatName: chatName,
     editing: editing,
     offerArchive: offerArchive,
+    suggested: suggested,
     clock: clock ?? DateTime.now,
   ),
 );
@@ -64,12 +66,16 @@ class ReminderEditor extends StatefulWidget {
   final String chatName;
   final ReminderEntry? editing;
   final bool offerArchive;
+
+  /// The time a new reminder starts from (an event's), when still ahead.
+  final DateTime? suggested;
   final DateTime Function() clock;
   const ReminderEditor({
     super.key,
     required this.chatName,
     this.editing,
     this.offerArchive = false,
+    this.suggested,
     this.clock = DateTime.now,
   });
 
@@ -88,7 +94,7 @@ class _ReminderEditorState extends State<ReminderEditor> {
   @override
   void initState() {
     super.initState();
-    final due = widget.editing?.dueAt;
+    final due = widget.editing?.dueAt ?? widget.suggested;
     if (due != null && reminderTimeValid(due, _opened)) {
       _at = due;
     } else {
@@ -528,15 +534,17 @@ class _ChatPickerState extends State<_ChatPicker> {
 }
 
 /// "Remind me" from a conversation (ordinary chat or a merged chat's chosen
-/// source). The reminder is anchored to the latest message, which the
-/// notification shows.
+/// source). The reminder is anchored to [anchorEventId], by default the latest
+/// message: the notification shows it and opens the chat there.
 Future<void> requestConversationReminder(
   BuildContext context,
   PersonalClient p,
   Room room, {
   required bool Function() isCurrent,
+  String? anchorEventId,
+  DateTime? suggested,
 }) async {
-  final anchorEventId = _validAnchor(room.lastEvent?.eventId);
+  final anchor = _validAnchor(anchorEventId ?? room.lastEvent?.eventId);
   final account = p.client.userID;
   final generation = PersonalPrivacy.surfaceGeneration;
   bool current() =>
@@ -554,6 +562,7 @@ Future<void> requestConversationReminder(
     context,
     chatName: InboxProjection(p).displayName(room),
     offerArchive: true,
+    suggested: suggested,
   );
   if (result == null || result.delete || !current()) return;
   if (!context.mounted) return;
@@ -570,7 +579,7 @@ Future<void> requestConversationReminder(
     conversation: p.ref(room).toJson(),
     dueAt: due,
     untilReply: result.untilReply,
-    anchorEventId: anchorEventId,
+    anchorEventId: anchor,
   );
   _say(
     messenger,

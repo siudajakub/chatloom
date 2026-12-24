@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'dart:async';
 
+import 'package:chatloom/pages/chat/events/poll_voters.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/url_launcher.dart';
 import 'package:flutter/services.dart';
@@ -249,7 +250,7 @@ class _WhatsAppPollMessageState extends State<WhatsAppPollMessage> {
               : hasResults
               ? 'Vote in WhatsApp · Results from available votes'
               : 'Vote in WhatsApp · No votes available');
-    return NotionReadOnlyPoll(
+    final card = NotionReadOnlyPoll(
       question: widget.poll.question,
       options: [
         for (final option in widget.poll.options)
@@ -265,6 +266,29 @@ class _WhatsAppPollMessageState extends State<WhatsAppPollMessage> {
       status: status,
       textColor: widget.textColor,
       linkColor: widget.linkColor,
+    );
+    if (!hasResults) return card;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        card,
+        PollVotersButton(
+          room: event.room,
+          question: widget.poll.question,
+          foreground: widget.textColor,
+          options: [
+            for (final option in widget.poll.options)
+              (
+                label: option.label,
+                voters: [
+                  for (final entry in bySender.entries)
+                    if (entry.value.contains(option.id)) entry.key,
+                ],
+              ),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -6,6 +6,7 @@
 import 'package:async/async.dart';
 import 'package:chatloom/config/app_config.dart';
 import 'package:chatloom/l10n/l10n.dart';
+import 'package:chatloom/pages/chat/events/poll_voters.dart';
 import 'package:chatloom/personal/whatsapp/whatsapp_action_policy.dart';
 import 'package:chatloom/utils/url_launcher.dart';
 import 'package:chatloom/widgets/avatar.dart';
@@ -19,11 +20,16 @@ class PollWidget extends StatelessWidget {
   final Timeline timeline;
   final Color textColor;
   final Color linkColor;
+
+  /// False for a poll the bridge cannot deliver votes for: it stays
+  /// readable, its votes included.
+  final bool votable;
   const PollWidget({
     required this.event,
     required this.timeline,
     required this.textColor,
     required this.linkColor,
+    this.votable = true,
     super.key,
   });
 
@@ -65,6 +71,7 @@ class PollWidget extends StatelessWidget {
     final responses = event.getPollResponses(timeline);
     final pollHasBeenEnded = event.getPollHasBeenEnded(timeline);
     final canVote =
+        votable &&
         WhatsAppActionPolicy.allows(event.room, WhatsAppAction.vote) &&
         event.room.canSendEvent(PollEventContent.responseType) &&
         !pollHasBeenEnded;
@@ -125,8 +132,6 @@ class PollWidget extends StatelessWidget {
                       ),
                 title: Text(
                   answer.mText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: textColor,
                     fontSize: AppConfig.messageFontSize,
@@ -190,7 +195,25 @@ class PollWidget extends StatelessWidget {
               ),
             );
           }),
+          if (answersVisible &&
+              responses.values.any((answers) => answers.isNotEmpty))
+            PollVotersButton(
+              room: event.room,
+              question: eventContent.pollStartContent.question.mText,
+              foreground: linkColor,
+              options: [
+                for (final answer in eventContent.pollStartContent.answers)
+                  (
+                    label: answer.mText,
+                    voters: [
+                      for (final entry in responses.entries)
+                        if (entry.value.contains(answer.id)) entry.key,
+                    ],
+                  ),
+              ],
+            ),
           if (!pollHasBeenEnded &&
+              votable &&
               event.senderId == event.room.client.userID &&
               WhatsAppActionPolicy.allows(event.room, WhatsAppAction.endPoll))
             Padding(

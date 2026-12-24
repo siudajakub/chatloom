@@ -33,6 +33,7 @@ import 'package:chatloom/pages/chat/event_info_dialog.dart';
 import 'package:chatloom/pages/chat/events/message.dart';
 import 'package:chatloom/pages/chat/events/message_delivery_status.dart';
 import 'package:chatloom/pages/chat/message_deletion.dart';
+import 'package:chatloom/pages/chat/reply_to_latest.dart';
 import 'package:chatloom/pages/chat/start_poll_bottom_sheet.dart';
 import 'package:chatloom/pages/chat/trust_user_key_dialog.dart';
 import 'package:chatloom/pages/chat/utils/web_file_to_x_file.dart';
@@ -977,6 +978,7 @@ class ChatController extends State<ChatPageWithRoom>
           },
           scrollToBottom: () => unawaited(scrollDown()),
           typeIntoComposer: (text) => typeIntoComposer(this, text),
+          replyToLatest: _replyToLatest,
           // Esc = Back: the page's PopScope cancels a reply, edit, panel
           // or thread first (Telegram Desktop), then the chat closes.
           escape: () {
@@ -3442,6 +3444,24 @@ class ChatController extends State<ChatPageWithRoom>
   }
 
   void editEventAction(Event event) => _startEditingEvent(event);
+
+  /// ⌘R; an edit in progress stays. Only while the newest messages are
+  /// loaded (not around an old search hit) and no page covers the chat.
+  void _replyToLatest() {
+    final timeline = this.timeline;
+    if (!mounted ||
+        timeline == null ||
+        !timeline.allowNewEvent ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        editEvent != null) {
+      return;
+    }
+    replyAction(
+      replyTo: latestMessageToReply(
+        timeline.events.filterByVisibleInGui(threadId: activeThreadId),
+      ),
+    );
+  }
 
   void _editLastSentMessage() {
     final timeline = this.timeline;

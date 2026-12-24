@@ -65,13 +65,14 @@ String conversationMuteDone(MuteChoice choice) => switch (choice) {
 /// [anchorContext]) or `unmute` for [entity]. Optimistic: the private
 /// change is written at once and confirmed with an Undo snackbar; a
 /// failure explains itself. [isCurrent] guards against a switched account
-/// or chat.
+/// or chat. [preset] mutes for that long without the menu (⌘⇧M).
 Future<void> runConversationMute(
   BuildContext anchorContext,
   PersonalClient personal,
   String entity, {
   required bool unmute,
   required bool Function() isCurrent,
+  MuteChoice? preset,
 }) async {
   final messenger = ScaffoldMessenger.maybeOf(anchorContext);
   final previous = InboxProjection(personal).metadataForEntity(entity);
@@ -126,21 +127,23 @@ Future<void> runConversationMute(
     return;
   }
   final canMute = canEditChatPreferences(personal, 'org:$entity');
-  final choice = await showNotionMenu<MuteChoice>(
-    anchorContext,
-    semanticLabel: 'Mute',
-    keyPrefix: 'mute-menu',
-    entries: [
-      for (final item in muteMenuItems(canMute: canMute))
-        if (item.action != MuteChoice.settings)
-          NotionMenuEntry(
-            value: item.action,
-            label: item.label,
-            icon: item.icon,
-            enabled: item.enabled,
-          ),
-    ],
-  );
+  final choice =
+      preset ??
+      await showNotionMenu<MuteChoice>(
+        anchorContext,
+        semanticLabel: 'Mute',
+        keyPrefix: 'mute-menu',
+        entries: [
+          for (final item in muteMenuItems(canMute: canMute))
+            if (item.action != MuteChoice.settings)
+              NotionMenuEntry(
+                value: item.action,
+                label: item.label,
+                icon: item.icon,
+                enabled: item.enabled,
+              ),
+        ],
+      );
   if (choice == null || !isCurrent()) return;
   final duration = choice.duration;
   try {

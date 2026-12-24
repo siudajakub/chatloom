@@ -25,6 +25,10 @@ extension LocalizedBody on Event {
       {EventTypes.Message, EventTypes.Sticker}.contains(type) &&
       RoundMediaPolicy.fromContent(content).canExport;
 
+  /// The check of [openFile] and [saveFile], for a copy made from the file.
+  Future<bool> guardMediaExport(BuildContext context) =>
+      _guardMediaExport(context);
+
   Future<bool> _guardMediaExport(BuildContext context) async {
     if (!status.isSent) {
       // An unsent file is saved or shared once the server has it (the
