@@ -299,11 +299,15 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
   set personalLabel(String? label) =>
       _personalViews[inboxAccountKey] = (personalFilter, label);
   PersonalClient get personal => PersonalClient.of(Matrix.of(context).client);
-  void setPersonalFilter(InboxFilter filter, String? label) => setState(() {
-    personalFilter = filter;
-    personalLabel = label;
-    activeFilter = ActiveFilter.allChats;
-  });
+  void setPersonalFilter(InboxFilter filter, String? label) {
+    if (filter != personalFilter || label != personalLabel) _startAtTop();
+    setState(() {
+      personalFilter = filter;
+      personalLabel = label;
+      activeFilter = ActiveFilter.allChats;
+    });
+  }
+
   final networkSelections = NotionAccountNetworkSelection();
   String get inboxAccountKey =>
       '${Matrix.of(context).client.clientName}:${Matrix.of(context).client.userID}';
@@ -315,9 +319,49 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
     return availableNetworks.contains(canonical) ? canonical : null;
   }
 
-  void setNetwork(String? network) => setState(() {
-    networkSelections.select(inboxAccountKey, network);
-  });
+  void setNetwork(String? network) {
+    if (network != selectedNetwork) _startAtTop();
+    setState(() => networkSelections.select(inboxAccountKey, network));
+  }
+
+  /// Another view or network is another list: it starts at its newest chat,
+  /// not where the previous one was scrolled to (they share the position).
+  void _startAtTop() {
+    if (scrollController.hasClients) scrollController.jumpTo(0);
+  }
+
+  /// A tap on the title or the selected chip (Telegram): glides to the top,
+  /// from far away over the last screen only.
+  Future<void> scrollToTop() async {
+    if (!scrollController.hasClients) return;
+    final position = scrollController.position;
+    if (position.pixels <= 0) return;
+    if (NotionMotion.reduced(context)) {
+      scrollController.jumpTo(0);
+      return;
+    }
+    final viewport = position.viewportDimension;
+    if (position.pixels > 2 * viewport) scrollController.jumpTo(viewport);
+    await scrollController.animateTo(
+      0,
+      duration: NotionMotion.long,
+      curve: NotionMotion.emphasized,
+    );
+  }
+
+  /// Whether Back may leave the inbox: it shows every network of the main
+  /// list. Otherwise [backInInbox] undoes one choice first.
+  bool get atInboxStart =>
+      selectedNetwork == null && personalFilter == InboxFilter.inbox;
+
+  /// Android Back in a filtered inbox: every network again, then Main.
+  void backInInbox() {
+    if (selectedNetwork != null) {
+      setNetwork(null);
+    } else if (personalFilter != InboxFilter.inbox) {
+      setPersonalFilter(InboxFilter.inbox, null);
+    }
+  }
 
   InboxController? _inbox;
   bool _inboxVisible = true;

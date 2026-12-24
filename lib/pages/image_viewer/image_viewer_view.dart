@@ -230,9 +230,9 @@ class ImageViewerView extends StatelessWidget {
     );
   }
 
-  /// Forward, save (gallery on Android), save as, share, copy image: the
-  /// export entries follow the same protected-media gate as the message
-  /// menu.
+  /// Show in chat, forward, save (gallery on Android), save as, share, copy
+  /// image: the export entries follow the same protected-media gate as the
+  /// message menu.
   Widget _actions(BuildContext context, Event event) {
     final policy = RoundMediaPolicy.fromContent(event.content);
     final round =
@@ -263,6 +263,12 @@ class ImageViewerView extends StatelessWidget {
             icon: Icons.open_in_new,
             onPressed: () =>
                 UrlLauncher(context, reelLink.toString()).launchUrl(),
+          ),
+        if (controller.canShowInChat(event))
+          NotionMediaAction(
+            label: 'Show in chat',
+            icon: Icons.chat_bubble_outline,
+            onPressed: controller.showInChatAction,
           ),
         NotionMediaAction(
           label: round ? 'Forward in Telegram' : 'Forward',

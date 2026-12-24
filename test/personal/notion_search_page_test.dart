@@ -10,13 +10,16 @@ import 'package:chatloom/personal/bridge_contact_search.dart';
 import 'package:chatloom/personal/matrix_start_chat.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/ui/notion_inbox_page.dart';
+import 'package:chatloom/personal/ui/notion_inbox_row.dart';
 import 'package:chatloom/personal/ui/notion_network_selector.dart';
 import 'package:chatloom/personal/ui/notion_search_page.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
-import 'package:personal_core/personal_core.dart' show InboxFilter;
+import 'package:personal_core/personal_core.dart'
+    show InboxFilter, JobState, TranscriptionJob;
 
 const _owner = '@owner:example.invalid';
 const _waBot = '@sh-whatsappbot:beeper.local';
@@ -33,8 +36,36 @@ class _NoDatabase implements DatabaseApi {
       throw StateError('Unexpected database access');
 }
 
+/// The stored messages of each room; everything else is refused.
+class _Stored extends _NoDatabase {
+  final events = <String, List<Event>>{};
+  @override
+  Future<List<Event>> getEventList(
+    Room room, {
+    int start = 0,
+    bool onlySending = false,
+    int? limit,
+  }) async => start == 0 ? events[room.id] ?? [] : [];
+}
+
+/// Finished transcripts in memory.
+class _Transcripts extends PersonalClient {
+  _Transcripts(super.client)
+    : super.forTesting(
+        openStore: () async => throw StateError('No fixture files'),
+      );
+  final jobs = <String, TranscriptionJob>{};
+  @override
+  bool get ready => true;
+  @override
+  Future<void> load() async {}
+  @override
+  Map<String, TranscriptionJob> get transcripts => jobs;
+}
+
 class _Client extends Client {
-  _Client() : super('synthetic search', database: _NoDatabase());
+  _Client([DatabaseApi? database])
+    : super('synthetic search', database: database ?? _NoDatabase());
   @override
   String get userID => _owner;
 
@@ -150,7 +181,7 @@ Room _room(
 }
 
 class _Fixture {
-  _Fixture() {
+  _Fixture([DatabaseApi? database]) : client = _Client(database) {
     dm = _room(
       client,
       '!dm:example.invalid',
@@ -185,7 +216,7 @@ class _Fixture {
     );
   }
 
-  final client = _Client();
+  final _Client client;
   late final personal = PersonalClient.of(client);
   late final inbox = InboxController(client, personal);
   late final Room dm, family;
@@ -279,8 +310,9 @@ Future<void> _openSearch(
   WidgetTester tester,
   _Fixture fixture,
   BridgeDirectory directory,
-  _Opened opened,
-) async {
+  _Opened opened, {
+  bool? keyboard,
+}) async {
   tester.view.physicalSize = const Size(420, 1600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.resetPhysicalSize);
@@ -301,6 +333,7 @@ Future<void> _openSearch(
                     inbox: fixture.inbox,
                     directory: directory,
                     closeOnOpen: false,
+                    keyboardResults: keyboard,
                     onOpenRoom: (room) => opened.rooms.add(room.id),
                     onOpenMessage: (room, event) =>
                         opened.messages.add((room.id, event)),
@@ -450,6 +483,141 @@ void main() {
     expect(created.single.$1, _waBot);
     expect(Uri.decodeComponent(created.single.$2.path.split('/').last), _anna);
     expect(opened.rooms, ['!created:example.invalid']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    fixture.dispose();
+  });
+
+  /// Names of the highlighted rows.
+  List<String> highlighted(WidgetTester tester) => [
+    for (final row in tester.widgetList<NotionInboxRow>(
+      find.byType(NotionInboxRow),
+    ))
+      if (row.selected) row.name,
+  ];
+
+  testWidgets('keyboard: the first result is highlighted, arrows move, Enter '
+      'opens it', (tester) async {
+    final fixture = _Fixture();
+    final directory = BridgeDirectory(BridgeProvisioningApi(_bridges(fixture)));
+    final opened = _Opened();
+    await _openSearch(tester, fixture, directory, opened, keyboard: true);
+    await _type(tester, 'whatsapp');
+    final names = [
+      for (final row in tester.widgetList<NotionInboxRow>(
+        find.byType(NotionInboxRow),
+      ))
+        row.name,
+    ];
+    expect(names, unorderedEquals(['Alicja Fikcyjna', 'Rodzina']));
+    expect(highlighted(tester), [names.first]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(highlighted(tester), [names.first]);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(highlighted(tester), [names.last]);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(opened.rooms, [
+      names.last == 'Rodzina' ? fixture.family.id : fixture.dm.id,
+    ]);
+
+    // Enter right after typing searches for what was typed first.
+    opened.rooms.clear();
+    await tester.enterText(find.byType(TextField), 'alicja');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(opened.rooms, [fixture.dm.id]);
+    expect(highlighted(tester), ['Alicja Fikcyjna']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    fixture.dispose();
+  });
+
+  testWidgets('keyboard: Enter never asks a network or starts a chat', (
+    tester,
+  ) async {
+    final fixture = _Fixture();
+    final transport = _bridges(fixture);
+    final directory = BridgeDirectory(BridgeProvisioningApi(transport));
+    final opened = _Opened();
+    await _openSearch(tester, fixture, directory, opened, keyboard: true);
+    fixture.client.profiles['@anna:example.invalid'] = 'Anna';
+    // People without a chat, a phone number to look up, a Matrix ID.
+    for (final query in ['anna', '+48600100900', '@anna:example.invalid']) {
+      await _type(tester, query);
+      expect(highlighted(tester), isEmpty, reason: query);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+    }
+    expect(opened.rooms, isEmpty);
+    expect(opened.messages, isEmpty);
+    expect(opened.history, isEmpty);
+    expect(fixture.client.startedChats, isEmpty);
+    expect(fixture.client.profileLookups, isEmpty);
+    expect(
+      transport.paths.where(
+        (path) =>
+            path.contains('search_users') ||
+            path.contains('create_dm') ||
+            path.contains('resolve_identifier'),
+      ),
+      isEmpty,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+    fixture.dispose();
+  });
+
+  testWidgets('without a keyboard nothing is highlighted and Enter only '
+      'searches', (tester) async {
+    final fixture = _Fixture();
+    final directory = BridgeDirectory(BridgeProvisioningApi(_bridges(fixture)));
+    final opened = _Opened();
+    await _openSearch(tester, fixture, directory, opened, keyboard: false);
+    await tester.enterText(find.byType(TextField), 'alicja');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.text('Alicja Fikcyjna'), findsOneWidget);
+    expect(highlighted(tester), isEmpty);
+    expect(opened.rooms, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    fixture.dispose();
+  });
+
+  testWidgets('a voice message is found by its transcript, also as the '
+      'latest message', (tester) async {
+    final database = _Stored();
+    final fixture = _Fixture(database);
+    final personal = _Transcripts(fixture.client);
+    PersonalClient.debugUse(fixture.client, personal);
+    final voice = Event(
+      room: fixture.family,
+      type: EventTypes.Message,
+      content: {'msgtype': MessageTypes.Audio, 'body': 'Voice message'},
+      eventId: r'$fixture-voice',
+      senderId: _anna,
+      originServerTs: DateTime.utc(2026, 10, 2),
+    );
+    fixture.family
+      ..partial = false
+      ..lastEvent = voice;
+    database.events[fixture.family.id] = [voice];
+    final id = personal.transcriptId(voice);
+    personal.jobs[id] = TranscriptionJob(
+      id: id,
+      source: personal.source(voice),
+      state: JobState.done,
+      text: 'Fictional words about the lighthouse trip',
+    );
+    final directory = BridgeDirectory(BridgeProvisioningApi(_bridges(fixture)));
+    final opened = _Opened();
+    await _openSearch(tester, fixture, directory, opened);
+    await _type(tester, 'lighthouse');
+    expect(find.textContaining('lighthouse trip'), findsOneWidget);
+    expect(find.byIcon(Icons.mic_none), findsOneWidget);
+    await tester.tap(find.textContaining('lighthouse trip'));
+    await tester.pumpAndSettle();
+    expect(opened.messages, [(fixture.family.id, r'$fixture-voice')]);
     await tester.pumpWidget(const SizedBox.shrink());
     fixture.dispose();
   });

@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:chatloom/l10n/l10n.dart';
+import 'package:chatloom/pages/chat/conversation_navigation.dart';
 import 'package:chatloom/pages/image_viewer/image_viewer.dart';
 import 'package:chatloom/pages/image_viewer/image_viewer_chrome.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -51,6 +52,36 @@ class _PhotoEvent extends Event {
     bool cacheAttachment = true,
     void Function(int)? onDownloadProgress,
   }) => Completer<MatrixFile>().future;
+}
+
+/// An open conversation that shows every room and records its jumps.
+class _Chat extends StatefulWidget {
+  const _Chat({required this.jumps, required this.child});
+  final List<String> jumps;
+  final Widget child;
+  @override
+  State<_Chat> createState() => _ChatState();
+}
+
+class _ChatState extends State<_Chat> {
+  @override
+  void initState() {
+    super.initState();
+    ConversationJumpTargets.register(
+      this,
+      covers: (_) => true,
+      jump: (event) async => widget.jumps.add(event.eventId),
+    );
+  }
+
+  @override
+  void dispose() {
+    ConversationJumpTargets.unregister(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 List<Event> _album() {
@@ -263,6 +294,68 @@ void main() {
     await _settleRoute(tester);
     expect(find.byType(ImageViewer), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Show in chat closes the viewer and jumps to the shown photo', (
+    tester,
+  ) async {
+    final album = _album();
+    final jumps = <String>[];
+    RoundPlaybackCoordinator.shared.debugReset();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: NotionTheme.build(Brightness.dark),
+        localizationsDelegates: L10n.localizationsDelegates,
+        supportedLocales: L10n.supportedLocales,
+        home: _Chat(
+          jumps: jumps,
+          child: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: TextButton(
+                  onPressed: () => unawaited(
+                    showImageViewer(context, album[0], mediaEvents: album),
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 20 && find.text('open').evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.tap(find.text('open'));
+    await _settleRoute(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await _settleRoute(tester);
+    expect(find.textContaining('2 of 3'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('More options'));
+    await _settleRoute(tester);
+    await tester.tap(find.text('Show in chat'));
+    await _settleRoute(tester);
+    await _settleRoute(tester);
+    expect(find.byType(ImageViewer), findsNothing);
+    expect(jumps, [album[1].eventId]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a picture that is not a message has no Show in chat', (
+    tester,
+  ) async {
+    final photo = _album().first;
+    photo.content['chatloom.local_media'] = true;
+    await _open(tester, (context) => showImageViewer(context, photo));
+    final controller = tester.state<ImageViewerController>(
+      find.byType(ImageViewer),
+    );
+    expect(controller.canShowInChat(photo), isFalse);
+    expect(controller.canShowInChat(_album()[1]), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await _settleRoute(tester);
   });
 
   testWidgets('Space asks the page to play or pause', (tester) async {

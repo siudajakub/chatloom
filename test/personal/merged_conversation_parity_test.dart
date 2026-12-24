@@ -484,7 +484,8 @@ void main() {
       // An own message: edit in the composer, delete in its source.
       await tester.longPress(find.text('Own fictional message'));
       await tester.pumpAndSettle();
-      expect(find.text(l10n.delete), findsOneWidget);
+      expect(find.text('Delete for everyone…'), findsOneWidget);
+      expect(find.text('Remind me'), findsOneWidget);
       await tester.tap(find.text(l10n.edit));
       await tester.pumpAndSettle();
       final editor = tester.widget<TextField>(find.byType(TextField));

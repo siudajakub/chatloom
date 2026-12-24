@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/merged_chat_page.dart';
+import 'package:chatloom/personal/message_bookmarks.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/private_avatar.dart';
 import 'package:chatloom/personal/ui/chat_appearance_dialog.dart';
@@ -769,21 +770,8 @@ class _BookmarkSearchPageState extends State<BookmarkSearchPage> {
     setState(() => _loaded[source.key] = event);
   }
 
-  Future<void> _removeBookmark(String key) async {
-    try {
-      await widget.personal.delete(key);
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Could not remove this bookmark. Check private sync and try again.',
-            ),
-          ),
-        );
-      }
-    }
-  }
+  Future<void> _removeBookmark(String key) =>
+      MessageBookmarks.remove(context, widget.personal, key);
 
   SourceEventRef? _source(Map<String, dynamic> value) {
     try {

@@ -3,7 +3,13 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import 'dart:async';
+
+import 'package:chatloom/pages/chat/conversation_navigation.dart'
+    show ConversationJumpTargets;
 import 'package:chatloom/pages/image_viewer/image_viewer_view.dart';
+import 'package:chatloom/personal/merged_chat_page.dart' show SourceChatPage;
+import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/round_video/round_playback_coordinator.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
@@ -257,9 +263,14 @@ class ImageViewerController extends State<ImageViewer>
 
   Event get currentEventOrInitial => currentEvent;
 
+  /// The navigator the media was opened from (the viewer itself sits on the
+  /// root one); kept, because the opening bubble may leave its list.
+  NavigatorState? _openedFrom;
+
   @override
   void initState() {
     super.initState();
+    _openedFrom = Navigator.maybeOf(widget.outerContext);
     allEvents =
         widget.mediaEvents ??
         widget.timeline?.events
@@ -352,6 +363,50 @@ class ImageViewerController extends State<ImageViewer>
   bool get canGoNext => _index < allEvents.length - 1;
 
   bool get canGoBack => _index > 0;
+
+  /// Whether [event] is a message of a chat, so "Show in chat" can open it:
+  /// not a link's own picture and not a message still being sent.
+  bool canShowInChat(Event event) =>
+      event.content['chatloom.local_media'] != true &&
+      event.eventId.startsWith(r'$') &&
+      (_openedFrom?.mounted ?? false);
+
+  /// The message [event] shows: an edited message is displayed under the id
+  /// of its latest edit, which has no row of its own.
+  Event _messageOf(Event event) {
+    final timeline = widget.timeline;
+    if (timeline == null) return event;
+    for (final message in timeline.events) {
+      if (message.relationshipType != RelationshipTypes.edit &&
+          message.getDisplayEvent(timeline).eventId == event.eventId) {
+        return message;
+      }
+    }
+    return event;
+  }
+
+  /// Closes the viewer and shows the message on screen in its conversation:
+  /// the open chat jumps there, without one its source chat opens at it.
+  void showInChatAction() {
+    final navigator = _openedFrom;
+    final event = _messageOf(currentEvent);
+    if (navigator == null ||
+        !navigator.mounted ||
+        !PersonalPrivacy.surfaceUnlocked) {
+      return;
+    }
+    Navigator.of(context).pop();
+    if (ConversationJumpTargets.open(navigator.context, event)) return;
+    unawaited(
+      navigator.push<void>(
+        MaterialPageRoute(
+          builder: (_) => SourceChatPage(
+            source: PersonalClient.of(event.room.client).source(event),
+          ),
+        ),
+      ),
+    );
+  }
 
   /// Forward this image to another room.
   void forwardAction() {

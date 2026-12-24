@@ -15,6 +15,8 @@ import 'package:chatloom/personal/network_chat_actions.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/report_policy.dart';
 import 'package:chatloom/personal/stickers/sticker_message_actions.dart';
+import 'package:chatloom/personal/ui/reminders_page.dart'
+    show canRemindAbout, requestMessageReminder;
 import 'package:chatloom/utils/file_description.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
@@ -22,6 +24,10 @@ import 'package:personal_core/personal_core.dart' show RoundMediaPolicy;
 
 /// Message types whose body is the text the user reads (copy, select).
 const _textTypes = {MessageTypes.Text, MessageTypes.Notice, MessageTypes.Emote};
+
+/// Deleting a sent message removes it for the whole chat (after a
+/// confirmation), unlike "Remove for you" next to it.
+const deleteForEveryoneLabel = 'Delete for everyone…';
 
 /// Whether the menu offers Copy for [display] (text, or a media caption).
 bool conversationMessageHasText(Event display) =>
@@ -155,6 +161,20 @@ List<ConversationMessageAction> chatMessageActions(
           ),
         );
       }(),
+    if (canRemindAbout(event))
+      ConversationMessageAction(
+        icon: Icons.alarm_outlined,
+        label: 'Remind me',
+        onSelected: () => unawaited(
+          requestMessageReminder(
+            controller.context,
+            PersonalClient.of(room.client),
+            event,
+            isCurrent: () =>
+                controller.mounted && identical(controller.room, room),
+          ),
+        ),
+      ),
     // Stickers: favourite, view pack; GIFs: save (Telegram).
     ...stickerMessageActions(context, display),
     // Save (gallery/Downloads on Android), Save as…, Copy image (macOS).
@@ -198,7 +218,7 @@ List<ConversationMessageAction> chatMessageActions(
                 ConversationMessageActions.canDeleteForEveryone(event))))
       ConversationMessageAction(
         icon: Icons.delete_outlined,
-        label: l10n.delete,
+        label: deleteForEveryoneLabel,
         destructive: true,
         onSelected: () => controller.redactEventAction(event),
       ),

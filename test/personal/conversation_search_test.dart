@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
+import 'package:personal_core/personal_core.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -39,6 +40,29 @@ Event _edit(
     'm.relates_to': {'rel_type': RelationshipTypes.edit, 'event_id': target},
   },
 );
+
+/// Finished transcripts in memory; commands are recorded, never sent.
+class _Transcripts extends ConversationPersonal {
+  _Transcripts(super.client);
+  final jobs = <String, TranscriptionJob>{};
+  final commands = <String>[];
+  bool available = true;
+  @override
+  bool get ready => available;
+  @override
+  Map<String, TranscriptionJob> get transcripts => jobs;
+  @override
+  Future<PersonalOperation> command(
+    String kind,
+    String entityId,
+    Map<String, dynamic> payload, {
+    int? baseRevision,
+    Map<String, dynamic>? optimisticJob,
+  }) {
+    commands.add(kind);
+    throw StateError('Unexpected command');
+  }
+}
 
 void main() {
   setUpAll(() async {
@@ -293,6 +317,116 @@ void main() {
       expect(serverPages, 1);
       expect(remote.hits.last.eventId, r'$server');
       expect(remote.canSearchOlder, isFalse);
+    });
+  });
+
+  group('transcripts', () {
+    Event voice(ConversationRoom room, String id, {int minute = 6}) =>
+        room.message(
+          id,
+          'Voice message',
+          minute: minute,
+          content: {'msgtype': MessageTypes.Audio, 'body': 'Voice message'},
+        );
+    String? said(Event event) => event.messageType == MessageTypes.Audio
+        ? 'Fictional words about the apple harvest'
+        : null;
+
+    test('what was said is found, once and marked', () {
+      final spoken = voice(room, r'$voice');
+      final pool = LocalMessagePool(transcriptOf: said)
+        ..add([spoken, room.message(r'$text', 'apple pie', minute: 5)]);
+      final hits = pool.search(localSearchTerms('apple'));
+      expect(hits.map((h) => (h.eventId, h.transcript)), [
+        (r'$voice', true),
+        (r'$text', false),
+      ]);
+      expect(hits.first.text, contains('harvest'));
+      // Its own label still matches as text.
+      expect(pool.search(localSearchTerms('voice')).single.transcript, isFalse);
+    });
+
+    test('a removed or deleted message leaves the results', () {
+      final spoken = voice(room, r'$voice');
+      final pool = LocalMessagePool(transcriptOf: said)..add([spoken]);
+      expect(pool.search(['harvest']), hasLength(1));
+      spoken.setRedactionEvent(
+        Event(
+          room: room,
+          eventId: r'$redaction',
+          type: EventTypes.Redaction,
+          senderId: '@anna:example.invalid',
+          originServerTs: DateTime.utc(2026, 10, 17),
+          content: {'redacts': r'$voice'},
+        ),
+      );
+      expect(pool.search(['harvest']), isEmpty);
+    });
+
+    test('the device search matches them too', () async {
+      final device = DeviceMessageSearch(
+        rooms: () => [room],
+        read: (r, start, limit) async => [voice(room, r'$voice')],
+        transcriptOf: said,
+        yieldSlice: () async {},
+      );
+      addTearDown(device.dispose);
+      device.search('harvest');
+      await pumpEventQueue();
+      expect(device.hits.single.eventId, r'$voice');
+      expect(device.hits.single.transcript, isTrue);
+      device.search('voice harvest');
+      await pumpEventQueue();
+      expect(device.hits, isEmpty);
+    });
+
+    test('only finished transcripts of ordinary messages are read, and '
+        'nothing is requested', () {
+      final personal = _Transcripts(client);
+      PersonalClient.debugUse(client, personal);
+      addTearDown(personal.dispose);
+      void job(Event event, {bool done = true}) {
+        final id = personal.transcriptId(event);
+        personal.jobs[id] = TranscriptionJob(
+          id: id,
+          source: personal.source(event),
+          state: done ? JobState.done : JobState.queued,
+          text: done ? 'Fictional harvest' : null,
+        );
+      }
+
+      final spoken = voice(room, r'$voice');
+      expect(searchableTranscript(spoken), isNull, reason: 'not transcribed');
+      job(spoken, done: false);
+      expect(searchableTranscript(spoken), isNull, reason: 'not finished');
+      job(spoken);
+      expect(searchableTranscript(spoken), 'Fictional harvest');
+      personal.available = false;
+      expect(searchableTranscript(spoken), isNull, reason: 'store closed');
+      personal.available = true;
+
+      final once = room.message(
+        r'$once',
+        'Voice message',
+        content: {
+          'msgtype': MessageTypes.Audio,
+          'body': 'Voice message',
+          beeperViewLimitedKey: <String, dynamic>{},
+        },
+      );
+      job(once);
+      expect(searchableTranscript(once), isNull, reason: 'view-once');
+
+      // The timer is not known yet: fail closed.
+      room.partial = true;
+      expect(searchableTranscript(spoken), isNull);
+      room.partial = false;
+      room.state(beeperDisappearingTimerKey, {
+        'type': 'after_send',
+        'timer': 86400000,
+      });
+      expect(searchableTranscript(spoken), isNull, reason: 'disappearing chat');
+      expect(personal.commands, isEmpty);
     });
   });
 
