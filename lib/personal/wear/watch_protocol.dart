@@ -52,6 +52,7 @@ enum WatchMethod {
   archive,
   remind,
   transcribe,
+  suggest,
   image,
   media,
   subscribe,
@@ -140,6 +141,20 @@ class WatchParams {
   );
 
   DateTime? optionalTime(String key) => _values[key] == null ? null : time(key);
+
+  /// Short texts, none when the key is absent.
+  List<String> optionalTexts(
+    String key, {
+    required int max,
+    required int maxChars,
+  }) {
+    if (_values[key] == null) return const [];
+    final texts = list<String>(key, max: max);
+    if (texts.any((text) => text.isEmpty || text.length > maxChars)) {
+      throw WatchError.badRequest;
+    }
+    return texts;
+  }
 
   List<T> list<T>(String key, {required int max}) {
     final value = _values[key];

@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import pl.personal.chatloom.media.MediaStorePlugin
+import pl.personal.chatloom.outage.OutageWatchJob
+import pl.personal.chatloom.outage.OutageWatchPlugin
 import pl.personal.chatloom.round.TelegramRoundPlugin
 import pl.personal.chatloom.wear.WearBridgePlugin
 
@@ -20,11 +22,19 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         intent?.let(::dropBareLink)
         super.onCreate(savedInstanceState)
+        // Not again for an activity Android rebuilds with its old intent.
+        if (savedInstanceState == null) intent?.let { OutageWatchPlugin.onIntent(it, engine) }
     }
 
     override fun onNewIntent(intent: Intent) {
         dropBareLink(intent)
         super.onNewIntent(intent)
+        OutageWatchPlugin.onIntent(intent, engine)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        OutageWatchJob.nudge(this)
     }
 
     /**
@@ -66,6 +76,9 @@ class MainActivity : FlutterFragmentActivity() {
             }
             if (!eng.plugins.has(WearBridgePlugin::class.java)) {
                 eng.plugins.add(WearBridgePlugin())
+            }
+            if (!eng.plugins.has(OutageWatchPlugin::class.java)) {
+                eng.plugins.add(OutageWatchPlugin())
             }
             engine = eng
             return eng

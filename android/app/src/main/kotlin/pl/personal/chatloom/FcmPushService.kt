@@ -8,10 +8,19 @@ import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.google.firebase.messaging.RemoteMessage
+import pl.personal.chatloom.outage.OutageWatchJob
 
 class FcmPushService : FcmSharedIsolateService() {
     override fun getEngine(): FlutterEngine {
         return provideEngine(getApplicationContext())
+    }
+
+    override fun onMessageReceived(message: RemoteMessage) {
+        super.onMessageReceived(message)
+        // The phone is awake and online anyway: a cheap moment to look at the
+        // server, and what schedules the watcher again after a reboot.
+        OutageWatchJob.nudge(this)
     }
 
     /**

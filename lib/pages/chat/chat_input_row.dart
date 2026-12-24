@@ -23,11 +23,13 @@ import 'package:chatloom/personal/stickers/sticker_suggestions.dart';
 import 'package:chatloom/personal/whatsapp/whatsapp_action_policy.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/platform_infos.dart';
+import 'package:chatloom/widgets/app_lock.dart';
 import 'package:chatloom/widgets/avatar.dart';
 import 'package:chatloom/widgets/matrix.dart';
 import 'package:emoji_picker_flutter/locales/default_emoji_set_locale.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
+import 'package:provider/provider.dart';
 
 import 'chat.dart' show AddPopupMenuActions, ChatController;
 import 'composer_dictation.dart';
@@ -39,6 +41,7 @@ import 'conversation_source.dart';
 import 'conversation_source_picker.dart' show ConversationSourceHintHost;
 import 'dictation_dialog.dart';
 import 'input_bar.dart';
+import 'reply_suggestions.dart';
 
 /// Which record buttons the composer shows: the voice mic while the editor
 /// is empty, not editing and enabled on a platform that records; the round
@@ -99,6 +102,12 @@ class _ChatInputRowState extends State<ChatInputRow> {
   final VoiceRecordHold _hold = VoiceRecordHold();
   bool _holding = false;
   bool _dictationOpen = false;
+  late final _suggestions = ReplySuggestionController(controller);
+
+  /// "Suggest replies" as the "+" menu last showed it.
+  bool _suggestionsOffered = false;
+  PersonalClient? _personal;
+  Listenable? _lock;
 
   ConversationComposerHost get controller => widget.controller;
 
@@ -106,13 +115,49 @@ class _ChatInputRowState extends State<ChatInputRow> {
   void initState() {
     super.initState();
     _hold.addListener(_holdChanged);
+    _followPersonal();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final lock = Provider.of<AppLock?>(context, listen: false)?.controller;
+    if (identical(lock, _lock)) return;
+    _lock?.removeListener(_suggestions.lockChanged);
+    _lock = lock?..addListener(_suggestions.lockChanged);
+  }
+
+  @override
+  void didUpdateWidget(ChatInputRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _followPersonal();
+    _suggestions.hostChanged(controller);
   }
 
   @override
   void dispose() {
+    _personal?.removeListener(_personalChanged);
+    _lock?.removeListener(_suggestions.lockChanged);
+    _suggestions.dispose();
     _hold.removeListener(_holdChanged);
     _hold.dispose();
     super.dispose();
+  }
+
+  void _followPersonal() {
+    final personal = PersonalClient.of(controller.room.client);
+    if (identical(personal, _personal)) return;
+    _personal?.removeListener(_personalChanged);
+    _personal = personal..addListener(_personalChanged);
+  }
+
+  /// The worker checked in or a setting changed: rebuilds only when that
+  /// changes the "+" menu.
+  void _personalChanged() {
+    if (mounted &&
+        ReplySuggestionController.offered(controller) != _suggestionsOffered) {
+      setState(() {});
+    }
   }
 
   /// Only hold start/end rebuild the row; drag progress repaints the overlay.
@@ -122,6 +167,7 @@ class _ChatInputRowState extends State<ChatInputRow> {
   }
 
   List<List<ComposerAction>> _attachmentRows() {
+    _suggestionsOffered = ReplySuggestionController.offered(controller);
     if (controller.editEvent != null) return const [];
     final l10n = L10n.of(context);
     final matrix = Matrix.of(context);
@@ -171,6 +217,12 @@ class _ChatInputRowState extends State<ChatInputRow> {
           ),
         if (offers.poll)
           action(AddPopupMenuActions.poll, Icons.poll_outlined, l10n.startPoll),
+        if (_suggestionsOffered)
+          ComposerAction(
+            icon: Icons.auto_awesome_outlined,
+            label: 'Suggest replies',
+            onPressed: _suggestions.start,
+          ),
         if (controller.canRecordRoundSilently)
           action(
             AddPopupMenuActions.roundVideoSilent,
@@ -445,6 +497,8 @@ class _ChatInputRowState extends State<ChatInputRow> {
           RoundOutboxSync(room: controller.room),
         // Telegram: a single emoji suggests matching stickers.
         StickerSuggestionStrip(host: controller),
+        // Replies asked for with "Suggest replies" in the "+" menu.
+        ReplySuggestionStrip(controller: _suggestions),
         // Transient notices from composer actions, above the field.
         const ComposerNoticeStrip(),
         RecordingViewModel(

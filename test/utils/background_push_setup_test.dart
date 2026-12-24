@@ -2,6 +2,7 @@
 import 'dart:ui' show channelBuffers;
 
 import 'package:chatloom/config/setting_keys.dart';
+import 'package:chatloom/personal/automatic_push.dart';
 import 'package:chatloom/personal/push_diagnostics.dart';
 import 'package:chatloom/personal/push_registration.dart';
 import 'package:chatloom/utils/background_push.dart';
@@ -126,6 +127,50 @@ void main() {
     push.setRegistrationForeground(true);
     await pumpEventQueue(times: 200);
     expect(requests, 10);
+    push.setRegistrationForeground(false);
+  });
+
+  test('a working setup is checked again on return, once a day', () async {
+    var now = DateTime(2026, 12, 24, 9);
+    debugPushGatewayOrigin = 'https://push.example.invalid';
+    BackgroundPush.recheckClock = () => now;
+    addTearDown(() {
+      debugPushGatewayOrigin = pushGatewayOriginDefine;
+      BackgroundPush.recheckClock = DateTime.now;
+    });
+    final client = _Client();
+    final push = BackgroundPush.clientOnly([client]);
+    await push.ready;
+    push.firebaseEnabled = true;
+    var requests = 0;
+    messenger.setMockMethodCallHandler(fcm, (call) async {
+      if (call.method == 'getToken') requests++;
+      // Ends the setup after its first request.
+      throw PlatformException(code: 'fcm_unavailable', message: 'synthetic');
+    });
+    Future<void> comeBack(PushRegistrationPhase phase) async {
+      push
+        ..setRegistrationForeground(false)
+        ..debugSetPhase(client, phase)
+        ..setRegistrationForeground(true);
+      await pumpEventQueue(times: 200);
+    }
+
+    const working = PushRegistrationPhase.automaticallyConfigured;
+    await comeBack(working);
+    expect(requests, 1);
+    now = now.add(const Duration(hours: 23));
+    await comeBack(working);
+    expect(requests, 1);
+
+    // Allowed in Android settings meanwhile: known at once, no request.
+    await comeBack(PushRegistrationPhase.permissionRequired);
+    expect(requests, 1);
+    expect(push.registrationPhase(client), working);
+
+    now = now.add(const Duration(hours: 2));
+    await comeBack(working);
+    expect(requests, 2);
     push.setRegistrationForeground(false);
   });
 }

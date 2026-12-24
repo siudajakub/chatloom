@@ -91,6 +91,7 @@ void main() {
       '/rooms/settings/chat/media': NotionSettingsCategory.chats,
       '/rooms/settings/networks': NotionSettingsCategory.networks,
       '/rooms/settings/transcriptions': NotionSettingsCategory.transcription,
+      '/rooms/settings/suggestions': NotionSettingsCategory.suggestions,
       '/rooms/settings/reminders': NotionSettingsCategory.reminders,
       '/rooms/settings/push': NotionSettingsCategory.notifications,
       '/rooms/settings/notifications/registration':
@@ -123,6 +124,7 @@ void main() {
       'Chats',
       'Networks',
       'Transcription',
+      'Reply suggestions',
       'Tools',
       'Reminders',
       'Scheduled messages',

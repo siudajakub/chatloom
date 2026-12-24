@@ -16,6 +16,7 @@ import 'package:chatloom/main.dart';
 import 'package:chatloom/personal/automatic_push.dart';
 import 'package:chatloom/personal/diagnostics_log.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
+import 'package:chatloom/personal/outage/outage_alerts.dart';
 import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -109,7 +110,10 @@ class BackgroundPush {
 
   void setRegistrationForeground(bool foreground) {
     _registrationRetry.setForeground(foreground);
-    if (foreground) _recoverOnResume();
+    if (!foreground) return;
+    _recoverOnResume();
+    _recheckOnResume();
+    unawaited(OutageAlerts.resumed());
   }
 
   int get registrationRevision => _registration.revision;
@@ -148,6 +152,78 @@ class BackgroundPush {
       unawaited(setupFirebase(client, quiet: true));
     }
   }
+
+  /// Last full setup or re-check in this process.
+  DateTime? _lastRecheck;
+
+  /// How often a working setup is checked again on coming back to the app.
+  static const recheckInterval = Duration(days: 1);
+
+  @visibleForTesting
+  static DateTime Function() recheckClock = DateTime.now;
+
+  /// The process may live for days after its one setup at start. Meanwhile
+  /// the user may turn notifications off in Android, the gateway may forget
+  /// the registration or the account lose its pusher, and nothing here would
+  /// notice. Coming back to the app repeats the setup quietly (no dialog) at
+  /// most once a day, and as soon as a missing permission was granted.
+  void _recheckOnResume() {
+    if (!firebaseEnabled ||
+        upAction ||
+        _registration.updating ||
+        !usesAutomaticPush(AppSettings.pushNotificationsGatewayUrl.value)) {
+      return;
+    }
+    for (final client in List<Client>.from(clients)) {
+      if (!client.isLogged()) continue;
+      final phase = registrationPhase(client);
+      if (!const {
+        PushRegistrationPhase.automaticallyConfigured,
+        PushRegistrationPhase.permissionRequired,
+        PushRegistrationPhase.notAuthorized,
+      }.contains(phase)) {
+        continue;
+      }
+      final now = recheckClock();
+      final last = _lastRecheck;
+      if (last == null || now.difference(last).abs() >= recheckInterval) {
+        _lastRecheck = now;
+        unawaited(setupFirebase(client, quiet: true));
+      } else if (phase == PushRegistrationPhase.permissionRequired) {
+        unawaited(_permissionGranted(client));
+      }
+    }
+  }
+
+  /// "Notifications are off" ends when the user comes back from Android
+  /// settings with them on; a local read, no request.
+  Future<void> _permissionGranted(Client client) async {
+    try {
+      if (!await _notificationsEnabled() ||
+          _pusherPhases[client] != PushRegistrationPhase.permissionRequired) {
+        return;
+      }
+      _pusherPhases[client] = PushRegistrationPhase.automaticallyConfigured;
+      _changed();
+    } catch (_) {
+      // The daily re-check reads it again.
+    }
+  }
+
+  Future<bool> _notificationsEnabled() async =>
+      !PlatformInfos.isAndroid ||
+      isIntegrationTest ||
+      (await _flutterLocalNotificationsPlugin
+              .resolvePlatformSpecificImplementation<
+                AndroidFlutterLocalNotificationsPlugin
+              >()
+              ?.areNotificationsEnabled() ??
+          false);
+
+  /// Test seam: the phase a finished setup would have left.
+  @visibleForTesting
+  void debugSetPhase(Client client, PushRegistrationPhase phase) =>
+      _pusherPhases[client] = phase;
 
   String? get _fcmToken => _registration.token;
   String? get fcmToken => _fcmToken;
@@ -421,7 +497,13 @@ class BackgroundPush {
     // Surfaces that only need the shared instance (e.g. settings) must not
     // drop the error callback registered by MatrixState.
     if (onFcmError != null) instance.onFcmError = onFcmError;
-    if (attached) unawaited(instance._openLaunchNotification());
+    if (attached) {
+      unawaited(instance._openLaunchNotification());
+      OutageAlerts.attach(
+        signedIn: () => instance.clients.any((client) => client.isLogged()),
+        open: (route) => ChatLoomApp.router.go(route),
+      );
+    }
     return instance;
   }
 
@@ -524,15 +606,7 @@ class BackgroundPush {
       final completed = await registerCurrentPush(
         current: current,
         prepare: () async {
-          if (PlatformInfos.isAndroid && !isIntegrationTest) {
-            permissionGranted =
-                await _flutterLocalNotificationsPlugin
-                    .resolvePlatformSpecificImplementation<
-                      AndroidFlutterLocalNotificationsPlugin
-                    >()
-                    ?.areNotificationsEnabled() ??
-                false;
-          }
+          permissionGranted = await _notificationsEnabled();
           if (!current()) return;
           pushers = await client.getPushers() ?? [];
           if (!current()) return;
@@ -747,6 +821,8 @@ class BackgroundPush {
       await _resync();
       return;
     }
+    // From a newer gateway: nothing here, and above all not a count push.
+    if (kind == PushKind.unknown) return;
     // A failed push is rethrown after its outcome is known; the
     // catch-up still follows it (its message may be in the backlog).
     // A malformed payload throws inside the try, so the catch-up still runs.
@@ -938,6 +1014,7 @@ class BackgroundPush {
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     setRegistrationForeground(foreground);
     if (foreground) _registrationRetry.reset();
+    _lastRecheck = recheckClock();
     // Permission dialogs belong to a visible setup, never to token callbacks
     // or automatic background retries.
     if (PlatformInfos.isAndroid && !isIntegrationTest) {

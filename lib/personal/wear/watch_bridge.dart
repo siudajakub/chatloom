@@ -9,6 +9,7 @@ import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/message_notification.dart'
     show personalAppLockConfigured;
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/suggestions/suggestion_service.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_chats.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
@@ -407,8 +408,31 @@ class WatchBridge {
       if (!hidden) ...{
         'quickReplies': WatchSettings.quickReplies,
         'reactions': ConversationMessageActions.preferredReactions(),
+        'suggestions': await _suggestionsOffered(personal),
       },
     };
+  }
+
+  static const _offeredKey = 'watchSuggestions';
+
+  /// Whether the watch shows "Suggest replies". A process that just started
+  /// has not heard from the worker yet and goes by what the last one knew;
+  /// the request itself always checks.
+  static Future<bool> _suggestionsOffered(PersonalClient personal) async {
+    final heartbeat = personal.workerReadiness;
+    var offered = SuggestionService.offeredBy(heartbeat);
+    try {
+      final stored =
+          (await personal.readLocalRecord(_offeredKey))?['offered'] == true;
+      if (heartbeat == null) {
+        offered = stored;
+      } else if (stored != offered) {
+        await personal.writeLocalRecord(_offeredKey, {'offered': offered});
+      }
+    } catch (_) {
+      // Without the private store only what is known now counts.
+    }
+    return offered && suggestionPolicyOf(personal).enabled;
   }
 
   // ---- Live changes ----

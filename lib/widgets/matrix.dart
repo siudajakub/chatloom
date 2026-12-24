@@ -13,6 +13,7 @@ import 'package:chatloom/personal/conversation_shortcuts.dart';
 import 'package:chatloom/personal/kept_message_notification.dart';
 import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/media/media_access.dart';
+import 'package:chatloom/personal/outage/outage_alerts.dart';
 import 'package:chatloom/personal/person_location.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -456,6 +457,7 @@ class MatrixState extends State<Matrix> {
 
           _cancelSubs(c.clientName);
           backgroundPush?.forgetClients([c]);
+          unawaited(OutageAlerts.signedOut());
           PersonalPrivacy.forget(c);
           PushRuleMirror.stopFor(c);
           BeeperMuteRelease.stopFor(c);

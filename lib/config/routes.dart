@@ -35,6 +35,7 @@ import 'package:chatloom/personal/personal_hub.dart';
 import 'package:chatloom/personal/stickers/own_sticker_pack_page.dart';
 import 'package:chatloom/personal/stickers/sticker_settings_page.dart';
 import 'package:chatloom/personal/stickers/telegram_pack_import_page.dart';
+import 'package:chatloom/personal/suggestions/suggestion_settings_page.dart';
 import 'package:chatloom/personal/ui/add_network_page.dart';
 import 'package:chatloom/personal/ui/developer_settings_page.dart';
 import 'package:chatloom/personal/ui/networks_page.dart';
@@ -319,6 +320,20 @@ abstract class AppRoutes {
                           ),
                         ),
                       ],
+                    ),
+                    GoRoute(
+                      path: 'suggestions',
+                      redirect: loggedOutRedirect,
+                      pageBuilder: (context, state) => defaultPageBuilder(
+                        context,
+                        state,
+                        SuggestionSettingsPage(
+                          key: ValueKey(Matrix.of(context).client),
+                          personal: PersonalClient.of(
+                            Matrix.of(context).client,
+                          ),
+                        ),
+                      ),
                     ),
                     GoRoute(
                       path: 'reminders',

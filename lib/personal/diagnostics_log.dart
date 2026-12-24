@@ -154,28 +154,30 @@ abstract final class DiagnosticsLog {
     recorder: recorder,
     preferences: preferences,
     endpoint: endpoint,
-    account: _account,
+    account: account,
     device: _device,
   );
 
-  /// Upload URL on the build's gateway, or on a ChatLoom gateway entered by
-  /// hand under Settings › Developer (https only); null without either.
-  static Uri? endpoint() {
+  /// Upload URL ([gatewayUri]).
+  static Uri? endpoint() => gatewayUri(diagnosticsUploadPath);
+
+  /// [path] on the build's gateway, or on a ChatLoom gateway entered by hand
+  /// under Settings › Developer (https only); null without either.
+  static Uri? gatewayUri(String path) {
     try {
       const register = '/_personal/push/v1/register';
       final registration = personalPushRegistration;
       if (registration.endsWith(register)) {
         return Uri.parse(
           registration.substring(0, registration.length - register.length) +
-              diagnosticsUploadPath,
+              path,
         );
       }
       const notify = '/_matrix/push/v1/notify';
       final manual = AppSettings.pushNotificationsGatewayUrl.value.trim();
       if (!manual.endsWith(notify)) return null;
       final uri = Uri.tryParse(
-        manual.substring(0, manual.length - notify.length) +
-            diagnosticsUploadPath,
+        manual.substring(0, manual.length - notify.length) + path,
       );
       return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty
           ? uri
@@ -188,7 +190,9 @@ abstract final class DiagnosticsLog {
   /// OpenID proofs, reused until shortly before they expire.
   static final _proofs = DiagnosticsOpenIdCache();
 
-  static Future<DiagnosticsAccount?> _account() async {
+  /// The signed-in account and its proof, also for the health token
+  /// (`OutageAlerts`); works with the log switched off.
+  static Future<DiagnosticsAccount?> account() async {
     for (final client in List.of(_clients)) {
       final user = client.userID;
       if (user == null || !client.isLogged()) continue;

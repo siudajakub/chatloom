@@ -4,6 +4,8 @@ import 'package:chatloom/personal/connection_status.dart';
 import 'package:chatloom/personal/encryption/e2ee_health.dart';
 import 'package:chatloom/personal/push_diagnostics.dart';
 import 'package:chatloom/personal/push_registration.dart';
+import 'package:chatloom/personal/ui/notion_network_filter.dart'
+    show notionNetworkLabel;
 import 'package:chatloom/personal/worker_readiness.dart';
 import 'package:flutter/foundation.dart';
 
@@ -83,6 +85,7 @@ abstract final class HealthPriority {
   static const storage = 28;
   static const push = 30;
   static const e2eeSetup = 40;
+  static const workerReported = 45;
   static const bridgeDegraded = 50;
   static const privateSync = 55;
   static const worker = 60;
@@ -259,60 +262,151 @@ HealthIssue? pushDeliveryIssue(PushDiagnosticsSnapshot snapshot, DateTime now) {
   );
 }
 
-/// The background worker stopped sending heartbeats, or runs a version
-/// older than this app expects. Silent when no worker was ever seen.
-HealthIssue? workerIssue(WorkerReadiness? readiness, DateTime now) {
-  if (readiness == null) return null;
+/// The most important of [workerIssues].
+HealthIssue? workerIssue(WorkerReadiness? readiness, DateTime now) =>
+    workerIssues(readiness, now).firstOrNull;
+
+/// The background worker stopped sending heartbeats, reports problems, or
+/// runs a version older than this app expects. Silent when no worker was
+/// ever seen.
+List<HealthIssue> workerIssues(WorkerReadiness? readiness, DateTime now) {
+  if (readiness == null) return const [];
   if (!readiness.freshAt(now)) {
-    if (now.isBefore(readiness.receivedAt)) return null;
+    if (now.isBefore(readiness.receivedAt)) return const [];
+    // What an old heartbeat reported may be over: only the silence counts.
+    return [
+      HealthIssue(
+        source: HealthSource.worker,
+        priority: HealthPriority.worker,
+        title: 'Background worker is offline',
+        message:
+            'Transcriptions, reminders and scheduled messages wait until it’s '
+            'back. Last heard from it '
+            '${bridgeHealthAge(readiness.receivedAt, now).replaceFirst('for ', '')} '
+            'ago.',
+        actionLabel: 'Details',
+        action: HealthAction.openRoute,
+        route: '/rooms/settings/sync',
+        severity: HealthSeverity.neutral,
+        signature:
+            'worker:stale:${readiness.receivedAt.millisecondsSinceEpoch ~/ 1000}',
+      ),
+    ];
+  }
+  return [
+    for (final code in readiness.issues) ?reportedIssue(code),
+    if (readiness.healthy == false &&
+        !readiness.issues.contains(WorkerIssueCodes.matrixSyncStalled))
+      const HealthIssue(
+        source: HealthSource.worker,
+        priority: HealthPriority.worker,
+        title: 'Background worker has a problem',
+        message: 'It reports its Matrix connection as unhealthy.',
+        actionLabel: 'Details',
+        action: HealthAction.openRoute,
+        route: '/rooms/settings/sync',
+        severity: HealthSeverity.neutral,
+        signature: 'worker:unhealthy',
+      ),
+    if (readiness.transcriptionMedia == null)
+      const HealthIssue(
+        source: HealthSource.worker,
+        priority: HealthPriority.workerOutdated,
+        title: 'Background worker needs an update',
+        message:
+            'It runs an older version; video transcription isn’t available.',
+        actionLabel: 'Details',
+        action: HealthAction.openRoute,
+        route: '/rooms/settings/sync',
+        severity: HealthSeverity.neutral,
+        signature: 'worker:outdated',
+      ),
+  ];
+}
+
+/// The row of one problem the worker reported ([WorkerIssueCodes]): what
+/// waits and what to do. Null for an unknown code.
+HealthIssue? reportedIssue(String code) {
+  final signature = 'worker:issue:$code';
+  final network = WorkerIssueCodes.networkOf(code);
+  if (network != null) {
     return HealthIssue(
-      source: HealthSource.worker,
-      priority: HealthPriority.worker,
-      title: 'Background worker is offline',
-      message:
-          'Transcriptions, reminders and scheduled messages wait until it’s '
-          'back. Last heard from it '
-          '${bridgeHealthAge(readiness.receivedAt, now).replaceFirst('for ', '')} '
-          'ago.',
-      actionLabel: 'Details',
+      source: HealthSource.bridge,
+      priority: HealthPriority.bridgeLoggedOut,
+      title: '${notionNetworkLabel(network)} is signed out',
+      message: 'Messages won’t arrive until you sign in again.',
+      actionLabel: 'Sign in',
       action: HealthAction.openRoute,
-      route: '/rooms/settings/sync',
-      severity: HealthSeverity.neutral,
-      signature:
-          'worker:stale:${readiness.receivedAt.millisecondsSinceEpoch ~/ 1000}',
+      route: networkRoute(network),
+      severity: HealthSeverity.danger,
+      signature: signature,
+      network: network,
+      bridgeState: BridgeHealthState.loggedOut,
     );
   }
-  if (readiness.healthy == false) {
-    return const HealthIssue(
-      source: HealthSource.worker,
-      priority: HealthPriority.worker,
-      title: 'Background worker has a problem',
-      message: 'It reports its Matrix connection as unhealthy.',
-      actionLabel: 'Details',
-      action: HealthAction.openRoute,
-      route: '/rooms/settings/sync',
-      severity: HealthSeverity.neutral,
-      signature: 'worker:unhealthy',
-    );
-  }
-  if (readiness.transcriptionMedia == null) {
-    return const HealthIssue(
-      source: HealthSource.worker,
-      priority: HealthPriority.workerOutdated,
-      title: 'Background worker needs an update',
-      message: 'It runs an older version; video transcription isn’t available.',
-      actionLabel: 'Details',
-      action: HealthAction.openRoute,
-      route: '/rooms/settings/sync',
-      severity: HealthSeverity.neutral,
-      signature: 'worker:outdated',
-    );
-  }
-  return null;
+  final (title, message) = switch (code) {
+    WorkerIssueCodes.bridgeServerSignedOut => (
+      'Bridge server is signed out',
+      'Transcripts of bridged chats wait. Sign the bridge server in again '
+          'with your recovery key.',
+    ),
+    WorkerIssueCodes.bridgeServerUnreachable => (
+      'Bridge server isn’t answering',
+      'Transcripts of bridged chats wait. Check that the bridge server is '
+          'running.',
+    ),
+    WorkerIssueCodes.matrixSyncStalled => (
+      'Background worker can’t sync',
+      'Transcripts, reminders and scheduled messages wait. If it lasts, '
+          'restart the worker.',
+    ),
+    WorkerIssueCodes.transcriptsStuck => (
+      'Transcripts are stuck',
+      'Voice messages wait for their text. Check the worker and the bridge '
+          'server.',
+    ),
+    WorkerIssueCodes.aiKeyRejected => (
+      'AI key was rejected',
+      'Transcripts, summaries and suggestions wait. Put a valid key on the '
+          'worker.',
+    ),
+    WorkerIssueCodes.aiCreditEmpty => (
+      'AI credit has run out',
+      'Transcripts, summaries and suggestions wait. Add credit to the AI '
+          'account.',
+    ),
+    WorkerIssueCodes.remindersStuck => (
+      'Reminders are stuck',
+      'Due reminders may not alert you. Check that the worker and the push '
+          'server are running.',
+    ),
+    WorkerIssueCodes.pushRejected => (
+      'Notifications are being rejected',
+      'New messages may not alert you. The push server needs valid Firebase '
+          'credentials.',
+    ),
+    _ => (null, null),
+  };
+  if (title == null || message == null) return null;
+  final push = code == WorkerIssueCodes.pushRejected;
+  return HealthIssue(
+    source: push ? HealthSource.push : HealthSource.worker,
+    priority: push ? HealthPriority.push : HealthPriority.workerReported,
+    title: title,
+    message: message,
+    actionLabel: push ? 'Details' : 'How to fix',
+    action: HealthAction.openRoute,
+    route: push
+        ? '/rooms/settings/notifications/diagnostics'
+        : '/rooms/settings/sync',
+    signature: signature,
+  );
 }
 
 /// Every issue in display order. While offline, bridge and worker signals
 /// are stale (they arrive through the same sync) and are left out.
+/// A network the worker reports as signed out has one row: the bridge's own
+/// answer wins, also when it says connected ([connectedNetworks]).
 List<HealthIssue> combineHealthIssues({
   required ConnectionPhase connection,
   List<E2eeIssue> e2ee = const [],
@@ -320,9 +414,14 @@ List<HealthIssue> combineHealthIssues({
   PushRegistrationPhase? pushPhase,
   PushDiagnosticsSnapshot? pushDiagnostics,
   WorkerReadiness? worker,
+  Set<String> connectedNetworks = const {},
   required DateTime now,
 }) {
   final offline = connection.offline;
+  final answered = {
+    ...connectedNetworks,
+    for (final bridge in bridges) bridge.network,
+  };
   final issues = <HealthIssue>[
     ?connectionIssue(connection),
     ...e2ee.map(e2eeHealthIssue),
@@ -330,7 +429,9 @@ List<HealthIssue> combineHealthIssues({
       for (final bridge in bridges) ?bridgeHealthIssue(bridge, now),
     ?pushRegistrationIssue(pushPhase),
     if (pushDiagnostics != null) ?pushDeliveryIssue(pushDiagnostics, now),
-    if (!offline) ?workerIssue(worker, now),
+    if (!offline)
+      for (final issue in workerIssues(worker, now))
+        if (!answered.contains(issue.network)) issue,
   ];
   // Stable: equal priorities keep their source order.
   final indexed = issues.indexed.toList()
@@ -340,6 +441,75 @@ List<HealthIssue> combineHealthIssues({
           : a.$1.compareTo(b.$1),
     );
   return [for (final (_, issue) in indexed) issue];
+}
+
+/// What is known at this moment, to tell a problem that ended from one that
+/// is only not visible now. Whatever is left out counts as unknown.
+@immutable
+class HealthEvidence {
+  const HealthEvidence({
+    required this.now,
+    this.e2ee,
+    this.privateSyncWorks = false,
+    this.bridges = const {},
+    this.pushPhase,
+    this.worker,
+  });
+
+  final DateTime now;
+
+  /// Null until the encryption state was read.
+  final E2eeSnapshot? e2ee;
+
+  /// Private sync is connected (not merely "no failure seen yet").
+  final bool privateSyncWorks;
+
+  /// Current verdicts by network; empty while offline or catching up.
+  final Map<String, BridgeHealth> bridges;
+  final PushRegistrationPhase? pushPhase;
+
+  /// Null while offline or catching up.
+  final WorkerReadiness? worker;
+
+  /// Whether the problem with this signature is over for certain.
+  bool ended(String signature) {
+    if (signature.startsWith('bridge:')) {
+      return bridges[signature.split(':')[1]]?.state == BridgeHealthState.ok;
+    }
+    if (signature.startsWith('worker:')) {
+      final heartbeat = worker;
+      return heartbeat != null &&
+          heartbeat.freshAt(now) &&
+          !workerIssues(
+            heartbeat,
+            now,
+          ).any((issue) => issue.signature == signature);
+    }
+    // Delivery failures carry their time: a new outage never matches.
+    if (signature.startsWith('push:delivery:')) return false;
+    if (signature.startsWith('push:')) {
+      return pushPhase == PushRegistrationPhase.automaticallyConfigured ||
+          pushPhase == PushRegistrationPhase.pusherConfigured;
+    }
+    final s = e2ee;
+    if (s == null) return false;
+    if (signature.startsWith('sync:')) {
+      return privateSyncWorks && s.privateSync == null;
+    }
+    // Encryption that is off or not connected hides the later steps.
+    if (!s.encryptionAvailable) return false;
+    return switch (signature) {
+      'encryption:off' => true,
+      'recovery:none' => s.backupEnabled,
+      'recovery:disconnected' => s.backupConnected,
+      'session:unverified' => s.sessionVerified,
+      'undecryptable' => s.undecryptableChats == 0,
+      _ =>
+        signature.startsWith('devices:') &&
+            s.sessionVerified &&
+            s.unverifiedDevices.isEmpty,
+    };
+  }
 }
 
 /// "Hidden until something changes" for the combined row. Stored issues
@@ -384,11 +554,28 @@ class HealthDismissal {
     ];
   }
 
+  /// Whether a lasting problem is hidden, so there is something to forget.
+  bool get hidesAny => _stored.contains('\n');
+
+  /// Forgets hidden problems that are over ([HealthEvidence.ended]), so the
+  /// same problem shows again when it comes back. Returns the new stored
+  /// value, or null when nothing changed.
+  String? forget(bool Function(String signature) ended) {
+    if (!hidesAny) return null;
+    final lines = _stored.split('\n');
+    if (lines.first != fnv1a(account)) return null;
+    final kept = lines.skip(1).where((line) => !ended(line)).toList();
+    if (kept.length == lines.length - 1) return null;
+    return _stored = kept.isEmpty ? '' : [lines.first, ...kept].join('\n');
+  }
+
   /// Dismisses [issues]; returns the new stored value.
   String dismiss(List<HealthIssue> issues) {
     for (final issue in issues) {
       if (!issue.persistentDismissal) _session.add(issue.signature);
     }
+    // Hiding only the connection row keeps what was hidden before.
+    if (!issues.any((issue) => issue.persistentDismissal)) return _stored;
     final signatures =
         issues
             .where((issue) => issue.persistentDismissal)

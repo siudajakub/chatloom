@@ -24,6 +24,7 @@ import 'package:chatloom/personal/private_avatar.dart';
 import 'package:chatloom/personal/push_rule_mirror.dart';
 import 'package:chatloom/personal/read_targets.dart';
 import 'package:chatloom/personal/seen_chat_notifications.dart';
+import 'package:chatloom/personal/suggestions/suggestion_service.dart';
 import 'package:chatloom/personal/text_split.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_actions.dart';
@@ -41,6 +42,8 @@ import 'package:matrix/matrix.dart';
 import 'package:mime/mime.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:personal_core/personal_core.dart'
+    show SuggestionErrors, SuggestionLimits;
 
 /// The parts of the phone a request needs that tests replace.
 class WatchPhone {
@@ -52,6 +55,8 @@ class WatchPhone {
   /// One catch-up when no sync loop runs (the app is closed).
   Future<void> catchUp(Client client) => syncIfIdle(client);
   Future<bool> needsTrustReview(Room room) => replyNeedsTrustReview(room);
+  SuggestionService suggestionsOf(Client client) =>
+      SuggestionService.of(client);
   Future<Directory> temporaryDirectory() => getTemporaryDirectory();
   Future<void> clearNotifications(Iterable<Room> rooms) =>
       SeenChatNotifications.seenOnWatch(rooms);
@@ -136,6 +141,7 @@ class WatchRequests {
       WatchMethod.archive => _archive(call),
       WatchMethod.remind => _remind(call),
       WatchMethod.transcribe => _transcribe(call),
+      WatchMethod.suggest => _suggest(call),
       WatchMethod.image => _image(call),
       WatchMethod.media => _media(call),
       WatchMethod.hello ||
@@ -293,11 +299,17 @@ class WatchRequests {
 
   void _keepOpen() {
     _expiry?.cancel();
-    _expiry = Timer(const Duration(minutes: 2), closeHistories);
+    _expiry = Timer(const Duration(minutes: 2), _closeHistories);
+  }
+
+  /// Another account, or nobody follows the chats any more.
+  void closeHistories() {
+    _closeHistories();
+    _suggested.clear();
   }
 
   /// Ends the live timelines kept for paging and reactions.
-  void closeHistories() {
+  void _closeHistories() {
     _expiry?.cancel();
     _expiry = null;
     _context?.cancelSubscriptions();
@@ -818,7 +830,7 @@ class WatchRequests {
           () => phone.catchUp(call.client),
           atMost: const Duration(seconds: 6),
         );
-        closeHistories();
+        _closeHistories();
         result = await attempt();
       }
       return switch (result) {
@@ -925,6 +937,105 @@ class WatchRequests {
           const {'state': 'pending', 'canRequest': false},
     };
   }
+
+  // ---- Reply suggestions ----
+
+  /// Answers by watch, chat and request id. This is the one method that looks
+  /// at the id: the same request, sent again because its answer got lost, is
+  /// never paid for twice.
+  final _suggested = <(String, String, String), _Suggested>{};
+  static const _suggestedFor = Duration(minutes: 2);
+
+  Future<Map<String, Object?>> _suggest(_Call call) {
+    final now = DateTime.now();
+    _suggested.removeWhere(
+      (_, known) => now.difference(known.at).abs() > _suggestedFor,
+    );
+    final key = (call.nodeId, call.params.text('chatId'), call.request.id);
+    final known = _suggested[key];
+    if (known != null) return call.budget.wait(known.answer);
+    final entry = _suggested[key] = _Suggested(now);
+    final answer = entry.answer = _suggestions(call, entry);
+    unawaited(
+      answer.then<void>(
+        (_) {},
+        onError: (Object _) {
+          // Nothing was paid for: the same request may try again.
+          if (!entry.sent && identical(_suggested[key], entry)) {
+            _suggested.remove(key);
+          }
+        },
+      ),
+    );
+    while (_suggested.length > 8) {
+      _suggested.remove(_suggested.keys.first);
+    }
+    return call.budget.wait(answer);
+  }
+
+  Future<Map<String, Object?>> _suggestions(
+    _Call call,
+    _Suggested entry,
+  ) async {
+    final personal = call.personal;
+    final avoid = call.params.optionalTexts(
+      'avoid',
+      max: 4 * SuggestionLimits.suggestions,
+      maxChars: SuggestionLimits.maxSuggestionChars,
+    );
+    final replyTo = call.params.optionalText('replyTo');
+    final chats = WatchChats(personal);
+    final chat = chats.resolve(call.params.text('chatId'));
+    await _loadStates(chat.sources, call.budget);
+    final reply = replyTo == null
+        ? null
+        : (await _message(call, chat, replyTo)).event;
+    final target = chats.routed(chat, replyTo: reply);
+    if (target == null || !suggestionsAllowed(personal, target, chat.sources)) {
+      throw WatchError.notAllowed;
+    }
+    final service = phone.suggestionsOf(call.client);
+    // A phone that just woke up has not heard from the worker yet.
+    for (final wake in [personal.load, () => phone.catchUp(call.client)]) {
+      if (service.available) break;
+      await call.budget.tryWait(wake, atMost: const Duration(seconds: 4));
+    }
+    if (!service.available) throw WatchError.notReady;
+    try {
+      return {
+        'suggestions': await service.suggest(
+          SuggestionAsk(
+            target: target,
+            sources: chat.sources,
+            replyTo: reply,
+            avoid: avoid,
+            surface: false,
+            beforeSend: call.guard.allow,
+            catchUp: () => phone.catchUp(call.client),
+          ),
+        ),
+      };
+    } on SuggestionException catch (failure) {
+      entry.sent = failure.sent;
+      throw _suggestError(failure.code);
+    }
+  }
+
+  static WatchError _suggestError(String code) => switch (code) {
+    SuggestionProblems.notAllowed ||
+    SuggestionProblems.noMessages => WatchError.notAllowed,
+    // Passing states: the watch shows a short reason and "Try again".
+    SuggestionProblems.notReady ||
+    SuggestionProblems.offline ||
+    SuggestionProblems.cancelled ||
+    SuggestionErrors.busy ||
+    SuggestionErrors.notConfigured ||
+    SuggestionErrors.rateLimited ||
+    SuggestionErrors.unavailable => WatchError.notReady,
+    SuggestionProblems.timeout ||
+    SuggestionErrors.expired => WatchError.timeout,
+    _ => WatchError.internal,
+  };
 
   // ---- Chat actions ----
 
@@ -1293,6 +1404,15 @@ class _Call {
       return false;
     }
   }
+}
+
+class _Suggested {
+  _Suggested(this.at);
+  final DateTime at;
+  late final Future<Map<String, Object?>> answer;
+
+  /// It failed after the worker may have got it.
+  bool sent = false;
 }
 
 class _Found {

@@ -136,6 +136,10 @@ enum AppSettings<T> {
     true,
   ),
 
+  /// Alerts about problems (Settings › Notifications): the phone's own check
+  /// of the server (`OutageAlerts`). Handed to Android by the app.
+  personalOutageAlerts<bool>('pl.personal.outage.alerts', true),
+
   /// ChatLoom on the watch (Settings › Watch). On by default: without a
   /// watch that has the app nothing runs.
   ///

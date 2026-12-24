@@ -5,6 +5,8 @@ import 'package:chatloom/personal/beeper_mute.dart';
 import 'package:chatloom/personal/conversation_mute.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/suggestions/suggestion_service.dart';
+import 'package:chatloom/personal/suggestions/suggestion_settings_page.dart';
 import 'package:chatloom/personal/sync_changes.dart';
 import 'package:chatloom/personal/ui/notion_network_filter.dart';
 import 'package:chatloom/personal/ui/notion_settings_load.dart';
@@ -340,8 +342,41 @@ class _ChatPreferencesPageState extends State<ChatPreferencesPage> {
                 )
               : null,
         ),
+        _suggestionsSwitch(source),
       ],
     ];
+  }
+
+  /// Off: "Suggest replies" is not offered in [source], and its messages are
+  /// never part of a request.
+  Widget _suggestionsSwitch(Room source) {
+    final policy = suggestionPolicyOf(personal);
+    final editable =
+        policy.enabled &&
+        canEditSuggestionPolicy(personal) &&
+        _canEdit(suggestionPolicyEntity);
+    return SwitchListTile(
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Reply suggestions'),
+      subtitle: Text(
+        policy.enabled
+            ? 'AI replies when you ask for them'
+            : 'Off in Settings › Reply suggestions',
+      ),
+      value: policy.enabled && !policy.chatsOff.contains(source.id),
+      onChanged: editable
+          ? (value) => _save(
+              suggestionPolicyEntity,
+              policy
+                  .copyWith(
+                    chatsOff: value
+                        ? policy.chatsOff.difference({source.id})
+                        : {...policy.chatsOff, source.id},
+                  )
+                  .toJson(),
+            )
+          : null,
+    );
   }
 
   @override
