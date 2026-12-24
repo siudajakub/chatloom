@@ -14,9 +14,13 @@ abstract final class VoicePlayback {
   /// The speed chip cycle (Telegram's 1×, 1.5×, 2× plus 1.25× and 0.5×).
   static const speeds = [1.0, 1.25, 1.5, 2.0, 0.5];
 
-  /// A stored speed outside the cycle falls back to 1×.
+  /// Until the user picks another one (J, 2026-12-24). A stored choice, 1×
+  /// included, always wins.
+  static const defaultSpeed = 1.25;
+
+  /// A stored speed outside the cycle falls back to the default.
   static double validSpeed(double? value) =>
-      value != null && speeds.contains(value) ? value : 1.0;
+      value != null && speeds.contains(value) ? value : defaultSpeed;
 
   static double nextSpeed(double current) =>
       speeds[(speeds.indexOf(current) + 1) % speeds.length];

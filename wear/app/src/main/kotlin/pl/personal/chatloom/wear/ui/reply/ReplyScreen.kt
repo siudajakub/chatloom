@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.Keyboard
@@ -23,7 +24,9 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,28 +37,37 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
 import java.util.concurrent.atomic.AtomicBoolean
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.chat.ChatViewModel
+import pl.personal.chatloom.wear.ui.chat.Suggestions
 import pl.personal.chatloom.wear.ui.chat.Target
 import pl.personal.chatloom.wear.ui.chat.message
+import pl.personal.chatloom.wear.ui.chat.newest
 import pl.personal.chatloom.wear.ui.chat.target
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.NetworkGlyph
@@ -65,11 +77,14 @@ import pl.personal.chatloom.wear.ui.components.StayAtTop
 import pl.personal.chatloom.wear.ui.components.listPadding
 import pl.personal.chatloom.wear.ui.components.networkName
 import pl.personal.chatloom.wear.ui.components.rememberRowSpec
+import pl.personal.chatloom.wear.ui.components.rememberSlow
 import pl.personal.chatloom.wear.ui.components.rememberTextInput
 import pl.personal.chatloom.wear.ui.components.roundRow
 import pl.personal.chatloom.wear.ui.components.rowHeight
+import pl.personal.chatloom.wear.ui.components.step
 import pl.personal.chatloom.wear.ui.select
 import pl.personal.chatloom.wear.ui.state.offline
+import pl.personal.chatloom.wear.ui.state.suggestFailureText
 import pl.personal.chatloom.wear.ui.theme.Ink
 import pl.personal.chatloom.wear.ui.theme.LocalPalette
 import pl.personal.chatloom.wear.ui.theme.Radius
@@ -105,6 +120,19 @@ fun rememberSendOnce(chatId: String, replyTo: String?, route: String?, onSent: (
     }
 }
 
+/** Who gets what is written here, and over which network. */
+private data class Aim(val chat: Chat, val target: Target, val offline: Boolean)
+
+@Composable
+private fun rememberAim(model: ChatViewModel, replyTo: String?): Aim {
+    val app = LocalApp.current
+    val open by model.thread.select { it.value?.chat }
+    val offline by app.repository.link.select { it.offline }
+    val original by model.thread.select(replyTo) { it.message(replyTo) }
+    val chat = open ?: app.known[model.chatId] ?: Chat(model.chatId)
+    return Aim(chat, chat.target(replyTo, original), offline)
+}
+
 @Composable
 fun ReplyScreen(
     model: ChatViewModel,
@@ -113,15 +141,12 @@ fun ReplyScreen(
     onVoice: () -> Unit,
     onEmoji: (route: String?) -> Unit,
     onActions: () -> Unit,
+    onSuggestion: () -> Unit,
 ) {
     val app = LocalApp.current
     val chatId = model.chatId
-    val open by model.thread.select { it.value?.chat }
     val quickReplies by app.repository.hello.select { it.quickReplies }
-    val offline by app.repository.link.select { it.offline }
-    val chat = open ?: app.known[chatId] ?: Chat(chatId)
-    val original by model.thread.select(replyTo) { it.message(replyTo) }
-    val target = chat.target(replyTo, original)
+    val (chat, target, offline) = rememberAim(model, replyTo)
     val send = rememberSendOnce(chatId, replyTo, target.route, onSent)
     var draft by remember { mutableStateOf(app.draft(chatId)) }
     val write = rememberTextInput("Message") { text ->
@@ -144,6 +169,26 @@ fun ReplyScreen(
 
     val list = rememberTransformingLazyColumnState()
     val spec = rememberRowSpec()
+    val offered by app.repository.hello.select { it.suggestions }
+    val latest by model.suggestions.collectAsStateWithLifecycle()
+    val newest by model.thread.select { it.newest }
+    // From the cache the newest message may be an old one, and suggestions for it would be thrown away.
+    val fresh by model.thread.select { !it.stale && it.newest != null }
+    val asked = latest?.takeIf { it.fits(replyTo, newest) }
+    val haptics = LocalHapticFeedback.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var replaced by remember { mutableIntStateOf(0) }
+    LaunchedEffect(replaced) { if (replaced > 0 && !list.isScrollInProgress) list.scrollToItem(FirstSuggestion) }
+    val ask: () -> Unit = {
+        if (app.claim("suggest:$chatId")) {
+            model.suggest(replyTo) { more ->
+                // Nobody waits any more behind another screen, a dimmed one or a draft.
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && app.draft(chatId) == null) haptics.step()
+                if (more) replaced++
+            }
+        }
+    }
+
     StayAtTop(list, listOf(chat.title, target, offline))
     ScreenScaffold(list) {
         TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -158,6 +203,12 @@ fun ReplyScreen(
                     if (target.voice != null) Way(Icons.Filled.Mic, "Voice".takeIf { named }, "Record a voice message", true, onVoice)
                     Way(Icons.Outlined.Keyboard, "Text".takeIf { named }, "Dictate or type", target.voice == null, write)
                     Way(Icons.Outlined.EmojiEmotions, "Emoji".takeIf { named }, "Send an emoji", false) { onEmoji(target.route) }
+                }
+            }
+            if (offered && chat.suggest) {
+                suggestions(asked, canAsk = fresh && !offline, offline, spec, ask) { text ->
+                    model.picked = text
+                    onSuggestion()
                 }
             }
             items(quickReplies.size, key = { "quick$it" }) { index ->
@@ -175,6 +226,76 @@ fun ReplyScreen(
             }
         }
     }
+}
+
+/** After the header and the ways to answer. */
+private const val FirstSuggestion = 2
+
+/** The button, or what it has brought. A tap on a suggestion only opens it, unlike the quick replies below, hence the tint. */
+private fun TransformingLazyColumnScope.suggestions(
+    asked: Suggestions?,
+    canAsk: Boolean,
+    offline: Boolean,
+    spec: TransformationSpec,
+    onAsk: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    val texts = asked?.texts.orEmpty()
+    // The first takes the very place of the button, so that the list does not move away from it.
+    items(texts.size, key = { if (it == 0) "suggest" else "suggestion$it" }) { index ->
+        val text = texts[index]
+        ActionButton(
+            text, { onPick(text) }, rowHeight(spec).semantics { contentDescription = "Suggestion: $text" },
+            tinted = true, transformation = SurfaceTransformation(spec),
+        )
+    }
+    item(key = if (texts.isEmpty()) "suggest" else "more") {
+        val busy = asked?.busy == true
+        val failure = asked?.failure
+        val slow = rememberSlow(busy)
+        ActionButton(
+            when {
+                busy -> "Thinking…"
+                failure != null -> "Try again"
+                texts.isNotEmpty() -> "More"
+                else -> "Suggest replies"
+            },
+            onAsk,
+            rowHeight(spec).semantics {
+                liveRegion = LiveRegionMode.Polite
+                if (texts.isNotEmpty() && !busy && failure == null) contentDescription = "More suggestions"
+            },
+            icon = Icons.Outlined.AutoAwesome,
+            secondary = when {
+                failure != null -> suggestFailureText(failure)
+                slow -> "This can take a moment"
+                offline && !busy -> "Needs your phone"
+                else -> null
+            },
+            // After a failure the tap itself finds out whether the phone is back.
+            enabled = !busy && (canAsk || failure != null),
+            transformation = SurfaceTransformation(spec),
+        )
+    }
+}
+
+/**
+ * A suggestion in full, before it may go out. It is not a draft: a swipe back
+ * leads to the others and keeps nothing. Only what the user then writes is one.
+ */
+@Composable
+fun SuggestionScreen(model: ChatViewModel, replyTo: String?, onSent: () -> Unit, onClose: () -> Unit) {
+    val app = LocalApp.current
+    val (chat, target, offline) = rememberAim(model, replyTo)
+    val send = rememberSendOnce(model.chatId, replyTo, target.route, onSent)
+    val write = rememberTextInput("Message") { text ->
+        app.setDraft(model.chatId, text)
+        onClose()
+    }
+    val text = remember { model.picked }
+    // The system has ended the app in between, and the text went with it.
+    LaunchedEffect(text) { if (text == null) onClose() }
+    if (text != null) ReviewDraft(text, chat, target, offline, onSend = { send(text) }, onRewrite = write, onDiscard = onClose)
 }
 
 @Composable

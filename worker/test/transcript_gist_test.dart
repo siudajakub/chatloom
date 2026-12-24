@@ -404,6 +404,18 @@ void main() {
         await outcome(answer('ok'), status: 400),
         isA<WorkerFailure>().having((e) => e.code, 'code', 'gist_rejected'),
       );
+      expect(
+        await outcome(answer('ok'), status: 401),
+        isA<WorkerFailure>().having((e) => e.code, 'code', 'gist_auth_failed'),
+      );
+      expect(
+        await outcome(answer('ok'), status: 402),
+        isA<WorkerFailure>().having(
+          (e) => e.code,
+          'code',
+          'gist_payment_required',
+        ),
+      );
     });
 
     test('without a key nothing is sent', () async {

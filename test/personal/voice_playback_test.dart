@@ -293,8 +293,9 @@ void main() {
       expect(VoicePlayback.nextSpeed(1), 1.25);
       expect(VoicePlayback.nextSpeed(.5), 1);
       expect(VoicePlayback.validSpeed(2), 2);
-      expect(VoicePlayback.validSpeed(3.7), 1);
-      expect(VoicePlayback.validSpeed(null), 1);
+      expect(VoicePlayback.validSpeed(1), 1, reason: 'a choice, not a default');
+      expect(VoicePlayback.validSpeed(3.7), 1.25);
+      expect(VoicePlayback.validSpeed(null), 1.25);
     });
   });
 

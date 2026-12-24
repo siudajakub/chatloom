@@ -128,7 +128,7 @@ void main() {
       expect(policy.outgoing, isTrue, reason: 'J: own messages too');
       expect(policy.enabledAt, isNull);
       expect(policy.defaultLanguage, isNull);
-      expect(policy.maxSeconds, 300);
+      expect(policy.maxSeconds, 480);
       expect(policy.dailyBudgetUsd, 1.0);
       expect(policy.networkEnabled('telegram'), isTrue);
       expect(policy.networkEnabled('unknown'), isTrue);
@@ -185,6 +185,16 @@ void main() {
       expect(clamped.dailyBudgetUsd, 0);
       expect(clamped.defaultLanguage, isNull);
       expect(clamped.networks, {'signal': false});
+    });
+
+    test('the old default length follows the new one, a choice stays', () {
+      int seconds(Map<String, dynamic> json) =>
+          TranscriptionPolicy.fromValue({'version': 1, ...json}).maxSeconds;
+      expect(seconds({'auto': true, 'maxSeconds': 300}), 480);
+      expect(seconds({'auto': true, 'maxSeconds': 180}), 180);
+      expect(seconds({'auto': true, 'maxSeconds': 600}), 600);
+      final chosen = TranscriptionPolicy.defaults.copyWith(maxSeconds: 300);
+      expect(seconds(chosen.toJson()), 300);
     });
 
     test('turning auto on restarts the window; staying on keeps it', () {
@@ -313,7 +323,7 @@ void main() {
         block(candidate(outgoing: true), always.withOutgoing(false)),
         'outgoing',
       );
-      expect(block(candidate(durationMs: 301000), always), 'duration_limit');
+      expect(block(candidate(durationMs: 481000), always), 'duration_limit');
       final never = policy.withChatOverride('!room:beeper.local', false);
       expect(block(candidate(), never), 'chat_disabled');
     });
@@ -371,7 +381,7 @@ void main() {
         'kind_disabled',
       );
       expect(
-        block(candidate(outgoing: true, durationMs: 300001)),
+        block(candidate(outgoing: true, durationMs: 480001)),
         'duration_limit',
       );
       expect(block(own, policy.copyWith(dailyBudgetUsd: 0)), 'budget');
@@ -387,8 +397,8 @@ void main() {
     });
 
     test('duration cap and zero budget are reported as limits', () {
-      expect(block(candidate(durationMs: 300000)), isNull);
-      expect(block(candidate(durationMs: 300001)), 'duration_limit');
+      expect(block(candidate(durationMs: 480000)), isNull);
+      expect(block(candidate(durationMs: 480001)), 'duration_limit');
       expect(block(candidate(durationMs: null)), isNull);
       expect(block(candidate(), policy.copyWith(dailyBudgetUsd: 0)), 'budget');
     });

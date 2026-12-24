@@ -52,7 +52,9 @@ class ScreenshotTest(private val screen: String, private val size: Int, private 
     companion object {
         private val large = setOf(
             DemoScreen.Chats, DemoScreen.Chat, DemoScreen.ChatGroup, DemoScreen.ChatStates, DemoScreen.ChatLoading, DemoScreen.ChatWaiting,
-            DemoScreen.Reply, DemoScreen.ReplyQuote, DemoScreen.ReplyDraft, DemoScreen.VoiceReply, DemoScreen.MessageRefused,
+            DemoScreen.Reply, DemoScreen.ReplyQuote, DemoScreen.ReplyDraft, DemoScreen.ReplyOffline, DemoScreen.ReplySuggestBusy,
+            DemoScreen.ReplySuggestions, DemoScreen.ReplySuggestionsLong, DemoScreen.ReplySuggestFailed, DemoScreen.ReplySuggestionReview,
+            DemoScreen.VoiceReply, DemoScreen.MessageRefused,
             DemoScreen.MessagePoll, DemoScreen.MessageVoice, DemoScreen.MessageFailed, DemoScreen.Emoji, DemoScreen.Voice, DemoScreen.Actions,
             DemoScreen.Hidden, DemoScreen.NoPhoneApp, DemoScreen.NeedsReview,
         )

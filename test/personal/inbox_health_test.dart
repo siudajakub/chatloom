@@ -227,6 +227,237 @@ void main() {
       );
     });
 
+    WorkerReadiness heartbeat(
+      List<String> issues, {
+      bool healthy = true,
+      Duration age = Duration.zero,
+    }) => WorkerReadiness(
+      receivedAt: _now.subtract(age),
+      healthy: healthy,
+      verified: true,
+      transcriptionMedia: 2,
+      issues: issues,
+    );
+
+    test('reported issues are known words only, and bounded', () {
+      List<String> parsed(Object? issues) => WorkerReadiness.fromPayload({
+        'issues': issues,
+      }, _now).issues;
+      expect(
+        parsed([
+          'bridge_server_signed_out',
+          'network_signed_out:whatsapp',
+          'network_signed_out:whatsapp',
+          'network_signed_out:matrix',
+          'network_signed_out:Some name',
+          'something_new',
+          7,
+        ]),
+        ['bridge_server_signed_out', 'network_signed_out:whatsapp'],
+      );
+      expect(parsed(null), isEmpty);
+      expect(parsed('bridge_server_signed_out'), isEmpty);
+      expect(
+        parsed([...List.filled(16, 'unknown'), 'ai_key_rejected']),
+        isEmpty,
+      );
+      expect(
+        heartbeat(['ai_key_rejected']) == heartbeat(['ai_credit_empty']),
+        isFalse,
+      );
+      expect(
+        heartbeat(['ai_key_rejected']).status(_now).health,
+        WorkerHealth.attention,
+      );
+      expect(
+        heartbeat(['network_signed_out:signal']).status(_now).health,
+        WorkerHealth.ok,
+      );
+    });
+
+    test('reported issues say what waits and lead to the fix', () {
+      final issues = workerIssues(
+        heartbeat(['bridge_server_signed_out', 'push_rejected']),
+        _now,
+      );
+      expect(issues.first.title, 'Bridge server is signed out');
+      expect(issues.first.message, contains('Transcripts of bridged chats'));
+      expect(issues.first.message, contains('recovery key'));
+      expect(issues.first.route, '/rooms/settings/sync');
+      expect(issues.last.route, '/rooms/settings/notifications/diagnostics');
+      // One row for one problem.
+      expect(
+        workerIssues(
+          heartbeat(['matrix_sync_stalled'], healthy: false),
+          _now,
+        ).map((i) => i.signature),
+        ['worker:issue:matrix_sync_stalled'],
+      );
+      // An old heartbeat only says that the worker is silent.
+      expect(
+        workerIssues(
+          heartbeat(['ai_key_rejected'], age: const Duration(hours: 1)),
+          _now,
+        ).single.title,
+        'Background worker is offline',
+      );
+    });
+
+    test('a signed-out network has one row; the bridge knows best', () {
+      final worker = heartbeat(['network_signed_out:whatsapp']);
+      List<String?> networks({
+        List<BridgeHealth> bridges = const [],
+        Set<String> connected = const {},
+      }) => combineHealthIssues(
+        connection: ConnectionPhase.online,
+        bridges: bridges,
+        worker: worker,
+        connectedNetworks: connected,
+        now: _now,
+      ).map((i) => i.network).toList();
+      expect(networks(), ['whatsapp']);
+      expect(networks(bridges: [_bridge(BridgeHealthState.loggedOut)]), [
+        'whatsapp',
+      ]);
+      expect(networks(connected: {'whatsapp'}), isEmpty);
+    });
+
+    test('a dismissal ends with its problem, so the next one shows', () {
+      final unhealthy = workerIssues(heartbeat([], healthy: false), _now);
+      final dismissal = HealthDismissal(account: '@me:x', stored: '');
+      dismissal.dismiss(unhealthy);
+      expect(dismissal.visible(unhealthy), isEmpty);
+      // Offline, catching up or silent: not known to be over.
+      expect(dismissal.forget(HealthEvidence(now: _now).ended), isNull);
+      expect(
+        dismissal.forget(
+          HealthEvidence(
+            now: _now,
+            worker: heartbeat([], age: const Duration(hours: 1)),
+          ).ended,
+        ),
+        isNull,
+      );
+      // Still there.
+      expect(
+        dismissal.forget(
+          HealthEvidence(now: _now, worker: heartbeat([], healthy: false)).ended,
+        ),
+        isNull,
+      );
+      expect(dismissal.visible(unhealthy), isEmpty);
+      final stored = dismissal.forget(
+        HealthEvidence(now: _now, worker: heartbeat([])).ended,
+      );
+      expect(stored, '');
+      expect(dismissal.visible(unhealthy), unhealthy);
+      expect(
+        HealthDismissal(account: '@me:x', stored: stored!).visible(unhealthy),
+        unhealthy,
+      );
+    });
+
+    test('only what is certainly over is forgotten', () {
+      BridgeHealth verdict(String network, BridgeHealthState state) =>
+          BridgeHealth(
+            network: network,
+            state: state,
+            title: '',
+            reason: '',
+            signature: 'bridge:$network:${state.name}',
+          );
+      bool ended(String signature, HealthEvidence evidence) =>
+          evidence.ended(signature);
+      const wa = 'bridge:whatsapp:BAD_CREDENTIALS:';
+      final bridges = HealthEvidence(
+        now: _now,
+        bridges: {
+          'whatsapp': verdict('whatsapp', BridgeHealthState.ok),
+          'signal': verdict('signal', BridgeHealthState.unknown),
+        },
+      );
+      expect(ended(wa, HealthEvidence(now: _now)), isFalse);
+      expect(ended(wa, bridges), isTrue);
+      expect(ended('bridge:signal:BAD_CREDENTIALS:', bridges), isFalse);
+      expect(ended('bridge:slack:BAD_CREDENTIALS:', bridges), isFalse);
+
+      HealthEvidence push(PushRegistrationPhase phase) =>
+          HealthEvidence(now: _now, pushPhase: phase);
+      const denied = 'push:permissionRequired';
+      expect(ended(denied, push(PushRegistrationPhase.unknown)), isFalse);
+      expect(ended(denied, push(PushRegistrationPhase.registering)), isFalse);
+      expect(
+        ended(denied, push(PushRegistrationPhase.automaticallyConfigured)),
+        isTrue,
+      );
+
+      const fine = E2eeSnapshot();
+      expect(ended('undecryptable', HealthEvidence(now: _now)), isFalse);
+      expect(
+        ended('undecryptable', HealthEvidence(now: _now, e2ee: fine)),
+        isTrue,
+      );
+      // Encryption that is off hides the other problems, it solves none.
+      expect(
+        ended(
+          'undecryptable',
+          HealthEvidence(
+            now: _now,
+            e2ee: const E2eeSnapshot(encryptionAvailable: false),
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        ended(
+          'recovery:disconnected',
+          HealthEvidence(
+            now: _now,
+            e2ee: const E2eeSnapshot(backupConnected: false),
+          ),
+        ),
+        isFalse,
+      );
+      // "No failure seen yet" is not "private sync works".
+      expect(
+        ended('sync:timeout', HealthEvidence(now: _now, e2ee: fine)),
+        isFalse,
+      );
+      expect(
+        ended(
+          'sync:timeout',
+          HealthEvidence(now: _now, e2ee: fine, privateSyncWorks: true),
+        ),
+        isTrue,
+      );
+    });
+
+    test('forgetting keeps the rest and never touches another account', () {
+      final issues = [
+        reportedIssue('ai_key_rejected')!,
+        reportedIssue('transcripts_stuck')!,
+      ];
+      final dismissal = HealthDismissal(account: '@me:x', stored: '');
+      final stored = dismissal.dismiss(issues);
+      final evidence = HealthEvidence(
+        now: _now,
+        worker: heartbeat(['transcripts_stuck']),
+      );
+      expect(
+        HealthDismissal(
+          account: '@other:x',
+          stored: stored,
+        ).forget(evidence.ended),
+        isNull,
+      );
+      dismissal.forget(evidence.ended);
+      expect(dismissal.visible([issues.last]), isEmpty);
+      expect(dismissal.visible([issues.first]), [issues.first]);
+      // Hiding only the connection row forgets nothing.
+      dismissal.dismiss([connectionIssue(ConnectionPhase.connecting)!]);
+      expect(dismissal.visible([issues.last]), isEmpty);
+    });
+
     test('dismissal: stored problems stay hidden, passing ones only once', () {
       final dismissal = HealthDismissal(account: '@me:x', stored: '');
       final bridge = bridgeHealthIssue(

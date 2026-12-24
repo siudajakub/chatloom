@@ -7,6 +7,7 @@ import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/config/themes.dart';
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/pages/settings_notifications/push_rule_extensions.dart';
+import 'package:chatloom/personal/outage/outage_alerts.dart';
 import 'package:chatloom/personal/push_rule_mirror.dart';
 import 'package:chatloom/personal/ui/notion_settings_body.dart';
 import 'package:chatloom/personal/ui/push_diagnostics_page.dart';
@@ -124,6 +125,16 @@ class SettingsNotificationsView extends StatelessWidget {
                     title: 'Sound & vibration',
                     subtitle: 'Sound, vibration and pop-up in Android settings',
                     onTap: openSystemNotificationSettings,
+                  ),
+                if (OutageAlerts.available)
+                  SettingsSwitchListTile.adaptive(
+                    title: 'Alerts about problems',
+                    subtitle:
+                        'Tells you when messages, transcripts or '
+                        'notifications stop working, also with the app '
+                        'closed.',
+                    setting: AppSettings.personalOutageAlerts,
+                    onChanged: (_) => OutageAlerts.settingChanged(),
                   ),
                 NotionListRow(
                   leading: const Icon(Icons.hub_outlined),

@@ -10,6 +10,7 @@
 /// not sent can be scheduled again.
 library;
 
+import 'package:chatloom/personal/connection_status.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/reminder_list.dart';
@@ -41,16 +42,35 @@ class ScheduledStatus {
   });
 }
 
+/// A due message still "sending" after this long, with no worker to send it,
+/// says so.
+const scheduledOverdueAfter = Duration(minutes: 15);
+
 /// Maps the worker's job state to a section, words and an icon. [pending]:
 /// a change to this job still waits for the worker's acknowledgement.
+/// [workerOffline]: the worker is known to be silent (not merely unknown).
 ScheduledStatus scheduledStatus(
   Map<String, dynamic> job, {
   required bool pending,
   required DateTime now,
+  bool workerOffline = false,
 }) {
   final state = job['state'];
   final due = DateTime.tryParse(job['dueAt'] as String? ?? '')?.toLocal();
   final attempted = job['attempted'] == true;
+  if (workerOffline &&
+      due != null &&
+      now.difference(due) > scheduledOverdueAfter &&
+      const {'queued', 'waitingSync', 'processing'}.contains(state)) {
+    return ScheduledStatus(
+      ScheduledGroup.attention,
+      // An attempt may have gone out before the worker fell silent.
+      attempted || state == 'processing'
+          ? 'Not confirmed. The background service is offline'
+          : 'Not sent yet. The background service is offline',
+      Icons.cloud_off_outlined,
+    );
+  }
   if (pending && state != 'done' && state != 'cancelled') {
     return const ScheduledStatus(
       ScheduledGroup.upcoming,
@@ -165,6 +185,17 @@ class ScheduledMessagesSection extends StatelessWidget {
     this.clock = DateTime.now,
   });
 
+  /// Heartbeats arrive through sync: while this device is offline or catching
+  /// up, an old one says nothing about the worker.
+  bool _workerOffline(DateTime now) {
+    if (!personal.ready) return false;
+    final connection = ConnectionStatusMonitor.of(personal.client);
+    if (connection.awaitingFreshSync || connection.raw.offline) return false;
+    final heartbeat = personal.workerReadiness;
+    return heartbeat == null ||
+        (!heartbeat.freshAt(now) && now.isAfter(heartbeat.receivedAt));
+  }
+
   bool _pending(String id) =>
       personal.pending.values.any((op) => op.entityId == id);
 
@@ -198,6 +229,7 @@ class ScheduledMessagesSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final now = clock();
+    final workerOffline = _workerOffline(now);
     final rows = <ScheduledGroup, List<MapEntry<String, Map<String, dynamic>>>>{
       for (final group in ScheduledGroup.values) group: [],
     };
@@ -206,6 +238,7 @@ class ScheduledMessagesSection extends StatelessWidget {
         entry.value,
         pending: _pending(entry.key),
         now: now,
+        workerOffline: workerOffline,
       );
       rows[status.group]!.add(entry);
     }
@@ -252,7 +285,12 @@ class ScheduledMessagesSection extends StatelessWidget {
     Map<String, dynamic> job,
     DateTime now,
   ) {
-    final status = scheduledStatus(job, pending: _pending(id), now: now);
+    final status = scheduledStatus(
+      job,
+      pending: _pending(id),
+      now: now,
+      workerOffline: _workerOffline(now),
+    );
     final at = DateTime.tryParse(job['dueAt'] as String? ?? '')?.toLocal();
     final when = at == null
         ? 'No time'

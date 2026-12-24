@@ -258,6 +258,7 @@ String syncEntityTitle(
   if (kind == 'metadata.resync') return 'Refresh inbox settings';
   if (kind == 'device.trust') return 'Approve another device';
   if (entity == transcriptionPolicyEntity) return 'Transcription settings';
+  if (entity == suggestionPolicyEntity) return 'Reply suggestion settings';
   for (final (prefix, label) in const [
     ('org:', 'Chat settings'),
     ('nickname:', 'Conversation name'),
@@ -322,6 +323,10 @@ const _fieldLabels = <String, String>{
   'showInGroups': 'Show in Groups',
   'groupNotifications': 'Group notifications',
   'notifications': 'Notifications',
+  'enabled': 'Suggest replies',
+  'style': 'Instruction',
+  'networksOff': 'Networks off',
+  'chatsOff': 'Chats off',
 };
 
 const _kindLabels = <String, String>{
@@ -336,6 +341,7 @@ const _kindLabels = <String, String>{
 const _noise = {
   'updatedAt',
   'version',
+  'limits',
   'enabledAt',
   'savedAt',
   'entityId',
@@ -392,6 +398,8 @@ String _format(String key, Object? value) {
     ].join(' · ').ifEmpty('defaults');
   }
   if (value is Map) return value.isEmpty ? 'none' : '${value.length} set';
+  // Networks and chats by number: a chat's identifier is never shown.
+  if (value is List) return value.isEmpty ? 'none' : '${value.length}';
   if (value is String) {
     final text = value.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (text.isEmpty) return 'empty';

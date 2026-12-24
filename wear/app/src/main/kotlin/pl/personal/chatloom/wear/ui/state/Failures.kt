@@ -21,6 +21,15 @@ fun failureText(failure: Failure): String = when (failure) {
     Failure.Internal -> "Something went wrong"
 }
 
+/** Under "Try again" for suggested replies, where the usual words would point to the wrong thing. */
+fun suggestFailureText(failure: Failure): String = when (failure) {
+    Failure.NotReady -> "Not available right now"
+    Failure.NotAllowed -> "Not available in this chat"
+    Failure.Timeout -> "No answer in time"
+    Failure.Internal -> "No suggestions this time"
+    else -> failureText(failure)
+}
+
 /** What a content screen shows in place of its content. */
 enum class Blocked { Loading, Hidden, Disabled, SignedOut, NoPhoneApp, PhoneUnreachable, NotReady, NeedsReview, NotFound, Failed }
 

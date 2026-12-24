@@ -92,7 +92,8 @@ error code, size and duration.
 `actionId`: `[A-Za-z0-9_-]{8,64}`, made once per user action and reused on every
 retry, also after `failed`. The same `remind` (chat and `dueAt`) after an unknown
 result is a retry. `sent` is final: the phone repeats the stored result.
-The request `id` may repeat on a retry: never dedupe or cache by it.
+The request `id` may repeat on a retry: never dedupe or cache by it, except for
+`suggest` (below).
 Any other state or an error may be retried with the same `actionId`; the phone
 reuses the same Matrix transaction id, so a retry never makes a second message.
 The watch stores an action before it sends it; if that fails, nothing is sent.
@@ -122,7 +123,7 @@ the same as on a phone row; in incognito its receipt is always private.
 
 | Method | Params | Result |
 |---|---|---|
-| `hello` | `appVersion` | `protocol`, `account`, `accent` `#RRGGBB`, `bubbleTop`, `bubbleBottom`, `quickReplies[]`, `reactions[]`, `hidden`, `unread` |
+| `hello` | `appVersion` | `protocol`, `account`, `accent` `#RRGGBB`, `bubbleTop`, `bubbleBottom`, `quickReplies[]`, `reactions[]`, `suggestions?`, `hidden`, `unread` |
 | `inbox` | `filter` `main\|aside\|requests\|unread\|all`, `query?`, `offset`, `limit`≤30 | `account`, `hidden`, `glance`, `unread`, `updatedAt`, `chats[]`, `hasMore`, `rev?` |
 | `messages` | `chatId`, `before?` (cursor), `limit`≤30 | `chat`, `messages[]` oldest first, `cursor?`, `hasMore`, `reactions[]`, `rev?` |
 | `sendText` | `chatId`, `text`, `actionId`, `replyTo?`, `route?` | `state` |
@@ -135,9 +136,26 @@ the same as on a phone row; in incognito its receipt is always private.
 | `pin`, `archive` | `chatId`, `value` | – |
 | `remind` | `chatId`, `dueAt`, `actionId` | – |
 | `transcribe` | `chatId`, `messageId` | `transcript` (explicit tap only; may cost money) |
+| `suggest` | `chatId`, `replyTo?`, `avoid?[]` ≤12 texts | `suggestions[]` 1–3 texts ≤400 characters (explicit tap only; costs money) |
 | `image` | `ref`, `px`≤480 | `data` base64 JPEG/PNG/WebP, ≤60 KB decoded |
 | `media` | `chatId`, `messageId` | `mime`; the file arrives on `/media/<request id>` |
 | `subscribe` | `chatId?` | `rev?`; for 90 s the phone reports changes, runs one catch-up if idle |
+
+`suggest` asks the AI for replies to a chat. The phone sends its newest messages
+encrypted to the user's own server; nothing is stored, and the watch sends a chosen
+text only after its review screen. `hello.suggestions` says whether the feature exists:
+`true`, `false`, or absent (an older phone app, or `hidden`), which counts as `false`.
+A chat where it is not allowed has `suggest:false`, in `inbox`, `messages` and the
+published inbox alike. `replyTo` is the message the user chose to answer; the watch
+leaves it out when that message exists only on the watch. `avoid` holds suggestions
+already shown, at most 12, so that the next ones differ. The privacy rule is checked before the paid
+request and again before the answer. Errors: `content_hidden`; `not_allowed`
+(switched off here, disappearing messages, nothing to answer); `not_ready` (server
+not connected or busy, for example with an earlier request for this chat; the user
+may try again); `timeout`; `internal`. The watch never repeats a request by itself,
+and waits 52 s as for any other. If the transport repeats one, with the same `id`
+within two minutes, the phone gives the first answer again and pays once. A new tap
+is a new `id`.
 
 `state`: `sent`, `queued` (stored, still sending), `unconfirmed` (may have been
 sent; never resend under a new `actionId`), `failed`, `cancelled` (the user
@@ -162,6 +180,7 @@ Event: `{"v":1,"type":"inbox"}`, `{"v":1,"type":"chat","chatId":"…"}`.
 `sendVia?` (network used for the next message), `route?` (opaque: the room a new message
 would go to now; only for a merged chat with `canSend`; treated like `chatId`, never
 logged), `voice` `opus|aac|none`, `ephemeral`,
+`suggest?` (`false`: no reply suggestions here; absent: allowed),
 `link?` (complete deep link for "open on phone", passed on unchanged; absent: only
 open the app).
 

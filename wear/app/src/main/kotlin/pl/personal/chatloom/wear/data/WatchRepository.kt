@@ -47,6 +47,12 @@ interface WatchRepository {
     suspend fun remind(chatId: String, dueAt: Long): Outcome<Unit>
     suspend fun transcribe(chatId: String, messageId: String): Outcome<Transcript>
 
+    /**
+     * One to three replies for the user to choose from. Every call may cost
+     * money, so none is ever repeated by itself. [avoid]: those already shown.
+     */
+    suspend fun suggest(chatId: String, replyTo: String? = null, avoid: List<String> = emptyList()): Outcome<List<String>>
+
     /** Encoded image bytes, from memory or disk cache when possible. */
     suspend fun image(ref: String, px: Int): ByteArray?
     suspend fun voiceAudio(chatId: String, messageId: String): Outcome<VoiceAudio>

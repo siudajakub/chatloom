@@ -16,7 +16,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.navigation.NavHostController
@@ -79,6 +87,15 @@ class FakePlayer : PlayerEngine {
     var level: Int? = 8
     override fun volume() = level?.let { Volume(it, 15) }
     override fun turnVolume(louder: Boolean) { level = level?.let { (it + if (louder) 1 else -1).coerceIn(0, 15) } }
+    var speed = 1f
+    override fun setSpeed(speed: Float) = true.also { this.speed = speed }
+    override var chosenSpeed: Float? = null
+}
+
+/** What reaches the motor. */
+class FakeHaptics : HapticFeedback {
+    val felt = ArrayList<HapticFeedbackType>()
+    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) { felt += hapticFeedbackType }
 }
 
 /** Answers the watch's keyboard and its dictation with [text], or with nothing, as when the user goes back. */
@@ -116,6 +133,7 @@ class UiHarness {
     val phone = FakeWatchRepository(clock::millis, folder)
     val recorder = FakeRecorder()
     val player = FakePlayer()
+    val haptics = FakeHaptics()
     val app = AppViewModel(Services(phone, clock, player, { recorder }, File(folder, "voice")), SavedStateHandle())
     lateinit var navigation: NavHostController
     var ambient by mutableStateOf(false)
@@ -131,7 +149,7 @@ class UiHarness {
         rule.setContent {
             navigation = rememberSwipeDismissableNavController()
             val content = @Composable {
-                CompositionLocalProvider(LocalProbe provides probe) { WearApp(app, navigation = navigation, ambient = Ambient(ambient)) }
+                CompositionLocalProvider(LocalProbe provides probe, LocalHapticFeedback provides haptics) { WearApp(app, navigation = navigation, ambient = Ambient(ambient)) }
             }
             // Only for a test that enters something; the others keep the activity's own.
             if (keyboard == null) content() else CompositionLocalProvider(LocalActivityResultRegistryOwner provides keyboard!!, content = content)
@@ -139,6 +157,11 @@ class UiHarness {
         rule.waitForIdle()
         rule.runOnIdle { screen.open(app, navigation) }
         rule.waitForIdle()
+        screen.taps.forEach { words ->
+            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(words))
+            rule.onNodeWithText(words).performClick()
+            rule.waitForIdle()
+        }
     }
 
     /**

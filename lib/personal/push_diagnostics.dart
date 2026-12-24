@@ -32,8 +32,8 @@ enum PushOutcome {
 
 /// The kind of push wake, derived only from the content-free FCM data map.
 /// [resync]: FCM dropped queued pushes (`onDeletedMessages`), forwarded by
-/// the app itself.
-enum PushKind { message, countOnly, reminder, test, resync }
+/// the app itself. [unknown]: a wake of a newer gateway, ignored.
+enum PushKind { message, countOnly, reminder, test, resync, unknown }
 
 /// The steps that must all succeed before the homeserver can reach this
 /// phone, in order: an FCM token, the private gateway's registration of that
@@ -126,6 +126,7 @@ String pushKindLabel(PushKind kind) => switch (kind) {
   PushKind.reminder => 'Reminder',
   PushKind.test => 'Test',
   PushKind.resync => 'Missed pushes',
+  PushKind.unknown => 'Unknown wake',
 };
 
 /// `personal_wake` value `FcmPushService.onDeletedMessages` sends.
@@ -142,9 +143,12 @@ PushKind pushKindOf(Map<String, Object?> data, {bool test = false}) {
   if (data['personal_wake'] == resyncWake) return PushKind.resync;
   if (test) return PushKind.test;
   final event = data['event_id'];
-  return event is String && event.isNotEmpty
-      ? PushKind.message
-      : PushKind.countOnly;
+  if (event is String && event.isNotEmpty) return PushKind.message;
+  // Not a count push: treated as one it would clear the badge and the
+  // notifications of unread chats.
+  return data['personal_wake'] == null
+      ? PushKind.countOnly
+      : PushKind.unknown;
 }
 
 /// How long the process the push started took to get ready (BP-10): from

@@ -186,16 +186,52 @@ class _InboxHealthStatusState extends State<InboxHealthStatus> {
       account: widget.client.userID ?? widget.client.clientName,
       stored: AppSettings.personalE2eeNoticeDismissed.value,
     );
-    _workerSignature = workerIssue(_worker(), _now())?.signature;
+    _listenable.addListener(_forgetEnded);
+    _workerSignature = _workerSignatures();
     // A heartbeat goes stale without any event: re-check it on each sync.
     _sync = widget.client.onSync.stream.listen((_) {
-      final signature = workerIssue(_worker(), _now())?.signature;
-      if (signature == _workerSignature || !mounted) return;
+      if (!mounted) return;
+      _forgetEnded();
+      final signature = _workerSignatures();
+      if (signature == _workerSignature) return;
       setState(() => _workerSignature = signature);
     }, onError: (Object _) {});
   }
 
+  String _workerSignatures() =>
+      workerIssues(_worker(), _now()).map((i) => i.signature).join('\n');
+
+  /// A hidden problem that is over leaves the stored dismissal, so the next
+  /// identical one shows again (see [HealthEvidence]).
+  void _forgetEnded() {
+    if (!_dismissal.hidesAny) return;
+    final stale = _staleRemoteSignals;
+    final personal = PersonalClient.of(widget.client);
+    final evidence = HealthEvidence(
+      now: _now(),
+      e2ee: _health.snapshot,
+      privateSyncWorks: personal.ready && personal.syncFailure == null,
+      bridges: stale ? const {} : _bridges.health,
+      pushPhase: _push?.phase(),
+      worker: stale ? null : _worker(),
+    );
+    final stored = _dismissal.forget(evidence.ended);
+    if (stored == null) return;
+    unawaited(
+      AppSettings.personalE2eeNoticeDismissed
+          .setItem(stored)
+          .then<void>((_) {}, onError: (Object _) {}),
+    );
+  }
+
+  /// Bridge reports and worker heartbeats arrive through sync. Cached
+  /// reports cannot diagnose their current health before catch-up, or
+  /// while sync itself cannot reach the server.
+  bool get _staleRemoteSignals =>
+      _connection.awaitingFreshSync || _connection.raw.offline;
+
   void _unbind() {
+    _listenable.removeListener(_forgetEnded);
     _health.dispose();
     unawaited(_sync?.cancel());
   }
@@ -218,6 +254,7 @@ class _InboxHealthStatusState extends State<InboxHealthStatus> {
   }
 
   void _onPushChanged() {
+    _forgetEnded();
     if (mounted) setState(() {});
   }
 
@@ -232,12 +269,9 @@ class _InboxHealthStatusState extends State<InboxHealthStatus> {
   }
 
   List<HealthIssue> _issues() {
-    // Bridge reports and worker heartbeats arrive through sync. Cached
-    // reports cannot diagnose their current health before catch-up, or
-    // while sync itself cannot reach the server. Local setup, storage,
-    // encryption and notification evidence remains actionable.
-    final staleRemoteSignals =
-        _connection.awaitingFreshSync || _connection.raw.offline;
+    // Local setup, storage, encryption and notification evidence remains
+    // actionable while the remote signals are stale.
+    final staleRemoteSignals = _staleRemoteSignals;
     return combineHealthIssues(
       // A passing connection problem is the header line's alone; only a
       // lasting one earns the notice.
@@ -249,6 +283,11 @@ class _InboxHealthStatusState extends State<InboxHealthStatus> {
       pushPhase: _push?.phase(),
       pushDiagnostics: _pushDiagnostics,
       worker: staleRemoteSignals ? null : _worker(),
+      connectedNetworks: {
+        if (!staleRemoteSignals)
+          for (final health in _bridges.health.values)
+            if (health.state == BridgeHealthState.ok) health.network,
+      },
       now: _now(),
     );
   }

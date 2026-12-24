@@ -18,6 +18,7 @@ import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/private_avatar.dart';
+import 'package:chatloom/personal/suggestions/suggestion_service.dart';
 import 'package:chatloom/personal/ui/notion_network_adapter.dart';
 import 'package:chatloom/personal/wear/watch_protocol.dart';
 import 'package:chatloom/utils/app_deep_link.dart';
@@ -213,6 +214,9 @@ class WatchChats {
       },
       'voice': voiceFormat(target),
       'ephemeral': ephemeral,
+      // Only when they are off here; `hello` tells whether they exist.
+      if (!suggestionsAllowed(personal, target ?? chat.room, sources))
+        'suggest': false,
       'link': AppDeepLink.chat(chat.room.id),
     }, deleted: preview.deleted);
   }

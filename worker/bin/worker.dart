@@ -10,13 +10,19 @@ import 'package:personal_worker/src/config.dart';
 import 'package:personal_worker/src/engine.dart';
 import 'package:personal_worker/src/gist_provider.dart';
 import 'package:personal_worker/src/summary_provider.dart';
+import 'package:personal_worker/src/health.dart';
+import 'package:personal_worker/src/health_ping.dart';
 import 'package:personal_worker/src/heartbeat_schedule.dart';
 import 'package:personal_worker/src/journal.dart';
 import 'package:personal_worker/src/journal_session_rotation.dart';
+import 'package:personal_worker/src/loop_watchdog.dart';
 import 'package:personal_worker/src/matrix_transport.dart';
+import 'package:personal_worker/src/network_logins.dart';
 import 'package:personal_worker/src/ports.dart';
 import 'package:personal_worker/src/runtime.dart';
 import 'package:personal_worker/src/store.dart';
+import 'package:personal_worker/src/suggestion_jobs.dart';
+import 'package:personal_worker/src/suggestion_provider.dart';
 import 'package:personal_worker/src/transcriber.dart';
 import 'package:personal_worker/src/transcript_timestamps.dart';
 import 'package:personal_worker/src/reminder_relay.dart';
@@ -85,6 +91,8 @@ Future<void> main(List<String> arguments) async {
         File(path.join(config.stateDirectory, 'matrix.sqlite')).existsSync()) {
       throw const WorkerFailure('synthetic_check_requires_empty_session');
     }
+    // Covers a hung start as well as a hung loop.
+    final watchdog = arguments[0] == 'run' ? await LoopWatchdog.start() : null;
     MatrixLiveSources? liveSources;
     final client = await openSession(
       config,
@@ -117,6 +125,7 @@ Future<void> main(List<String> arguments) async {
       );
       return;
     }
+    watchdog?.beat();
     try {
       if (!client.isLogged()) throw const WorkerFailure('enrollment_required');
       await client.roomsLoading;
@@ -138,6 +147,11 @@ Future<void> main(List<String> arguments) async {
           path.join(config.stateDirectory, 'jobs.sqlite'),
           credentials['databaseCipher'] as String,
         ),
+      );
+      final health = WorkerHealth(
+        store,
+        localSource:
+            config.localSourceSocket != null && config.autoTranscription,
       );
       final transcriptionKey = transcriptionApiKey(config, credentials);
       final engine = WorkerEngine(
@@ -172,6 +186,7 @@ Future<void> main(List<String> arguments) async {
         gister: config.transcriptGists
             ? OpenRouterTranscriptGister(openRouterApiKey(config, credentials))
             : null,
+        health: health,
       );
       final devices = config.trustedDeviceIds.toSet()
         ..addAll(WorkerJournal.approvedDevices(store))
@@ -182,6 +197,13 @@ Future<void> main(List<String> arguments) async {
         devices,
         store,
         engine,
+      )..onProgress = watchdog?.beat;
+      final suggestions = SuggestionJobs(
+        client,
+        store,
+        OpenRouterReplySuggester(openRouterApiKey(config, credentials)),
+        journal.trustedDevices,
+        onProvider: health.provider,
       );
       final relayToken = credentials['reminderRelayToken'] as String? ?? '';
       final relay = config.reminderRelayUrl == null || relayToken.isEmpty
@@ -191,6 +213,11 @@ Future<void> main(List<String> arguments) async {
               token: relayToken,
             );
       final reminderDelivery = ReminderHintDelivery(store, relay);
+      health.watchReminders = reminderDelivery.configured;
+      final healthPing = relay == null
+          ? null
+          : HealthPing(relayUrl: relay.url, token: relay.token);
+      final networkLogins = NetworkLogins(client, health);
       try {
         await journal.start();
         // Provider, model and whether a key is configured (never the key):
@@ -286,6 +313,10 @@ Future<void> main(List<String> arguments) async {
               keyRooms.add(room);
               wakeLoop();
             });
+        final syncWatch = client.onSyncStatus.stream
+            .where((update) => update.status == SyncStatus.finished)
+            .listen((_) => health.syncSucceeded());
+        suggestions.start();
         final heartbeats = HeartbeatSchedule();
         // A fresh journal session at start and daily, so app devices added
         // since can trust worker results soon (journal_session_rotation).
@@ -354,11 +385,20 @@ Future<void> main(List<String> arguments) async {
               await engine.tick();
             });
             if (stopping) break;
+            var issues = const <WorkerIssue>[];
+            await step(() async {
+              networkLogins.pollIfDue();
+              issues = health.issues();
+            });
             await step(() async {
               final at = DateTime.now().toUtc();
               final parked = store.parkedCount;
               final heartbeatPayload = <String, dynamic>{
-                'healthy': true,
+                'healthy': !issues.any(
+                  (issue) => issue.code == WorkerIssues.syncStalled,
+                ),
+                if (issues.isNotEmpty)
+                  'issues': [for (final issue in issues) issue.code],
                 'verified': transport.verified,
                 if (config.requireCodecSandbox)
                   'transcription': 'blocked_codec_sandbox',
@@ -388,6 +428,10 @@ Future<void> main(List<String> arguments) async {
                     ? 'ready'
                     : 'not_configured',
                 'dictationVersion': 1,
+                'suggestions': suggestions.configured
+                    ? 'ready'
+                    : 'not_configured',
+                'suggestionsVersion': 1,
                 // Own devices whose commands this worker ignores (untrusted).
                 if (journal.untrustedDeviceIds case final ids
                     when ids.isNotEmpty)
@@ -435,6 +479,9 @@ Future<void> main(List<String> arguments) async {
             });
             if (stopping) break;
             await step(reminderDelivery.flush);
+            // A completed turn: keeps the watchdog and the phone calm.
+            watchdog?.beat();
+            unawaited(healthPing?.sendIfDue(issues));
             if (!stopping) {
               // Event driven: a received message (live feed), a finished
               // transcript or reminder check (result to publish) or a
@@ -455,6 +502,8 @@ Future<void> main(List<String> arguments) async {
           await localApi?.close();
           await keyWatch.cancel();
           await liveSources?.close();
+          await syncWatch.cancel();
+          suggestions.close();
           await engine.shutdown();
           for (final subscription in subscriptions) {
             await subscription.cancel();

@@ -12,6 +12,7 @@ import 'package:chatloom/personal/storage/personal_store.dart';
 import 'package:chatloom/utils/background_push_catch_up.dart';
 import 'package:chatloom/utils/notification_client_routing.dart';
 import 'package:chatloom/utils/push_helper.dart';
+import 'package:chatloom/utils/push_work_policy.dart';
 import 'package:chatloom/utils/start_push_foreground_service.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -64,13 +65,21 @@ class _PushClient extends Client {
   Future<Event?> Function()? fetch;
   int fetches = 0;
   int syncs = 0;
+
+  /// Whether a sync brings an answer; a failed one only ends, as in the SDK.
+  List<bool> syncAnswers = [];
   bool? returnNullIfSeen;
 
   @override
   Future<void> oneShotSync({
     Duration? timeout,
     Duration? responseTimeout,
-  }) async => syncs++;
+  }) async {
+    syncs++;
+    if (syncAnswers.isEmpty || !syncAnswers.removeAt(0)) return;
+    onSync.add(SyncUpdate(nextBatch: 'synthetic'));
+    await Future<void>.delayed(Duration.zero);
+  }
 
   @override
   bool isLogged() => logged;
@@ -979,6 +988,34 @@ void main() {
         f.plugin.shown.single.details!.android!.channelId,
         PersonalNotificationChannels.messagesId,
       );
+    });
+  });
+
+  group('reminder wake', () {
+    test('a failed fetch is retried once', () async {
+      final f = fixture();
+      f.client.syncAnswers = [false, true];
+      expect(await fetchDueReminders(f.client, PushWorkBudget()), isTrue);
+      expect(f.client.syncs, 2);
+
+      f.client
+        ..syncs = 0
+        ..syncAnswers = [false, false, true];
+      expect(await fetchDueReminders(f.client, PushWorkBudget()), isFalse);
+      expect(f.client.syncs, 2);
+
+      f.client
+        ..syncs = 0
+        ..syncAnswers = [true];
+      expect(await fetchDueReminders(f.client, PushWorkBudget()), isTrue);
+      expect(f.client.syncs, 1);
+    });
+
+    test('no retry when the budget cannot hold it', () async {
+      final f = fixture();
+      final work = PushWorkBudget(limit: const Duration(seconds: 1));
+      expect(await fetchDueReminders(f.client, work), isFalse);
+      expect(f.client.syncs, 1);
     });
   });
 }

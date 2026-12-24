@@ -229,6 +229,22 @@ void main() {
       }, against: const {}),
       'Media: off for videos · automatic for shared reels',
     );
+    expect(
+      syncEntityTitle(personal, suggestionPolicyEntity),
+      'Reply suggestion settings',
+    );
+    // Chats by number: an identifier is never shown.
+    expect(
+      describeSyncValue(
+        suggestionPolicyEntity,
+        const SuggestionPolicy(
+          style: 'Short',
+          chatsOff: {'!fixture:example.invalid'},
+        ).toJson(),
+        against: SuggestionPolicy.defaults.toJson(),
+      ),
+      'Chats off: 1 · Instruction: Short',
+    );
   });
 
   group('section', () {

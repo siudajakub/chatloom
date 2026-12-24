@@ -9,6 +9,7 @@ import 'store.dart';
 import 'summary_jobs.dart';
 import 'dictation_jobs.dart';
 import 'gist_provider.dart';
+import 'health.dart';
 import 'journal_op_log.dart';
 import 'summary_provider.dart';
 
@@ -157,6 +158,9 @@ class WorkerEngine {
   static const _briefSent = 'sent ';
   bool _briefsWaiting = true;
   Future<void>? _activeBrief;
+
+  /// Told what the local source and the AI providers answered.
+  final WorkerHealth? health;
   Future<void> _largeSlot = Future<void>.value();
   DateTime? _mediaPrunedAt;
   Completer<void>? _wake;
@@ -171,6 +175,7 @@ class WorkerEngine {
     this.maxConcurrentTranscripts = 2,
     ConversationSummarizer? summarizer,
     this.gister,
+    this.health,
     Transcriber? dictationTranscriber,
     PrivateDictationSource? dictationSource,
   }) : clock = clock ?? DateTime.now {
@@ -180,6 +185,7 @@ class WorkerEngine {
       dictationTranscriber,
       clock: this.clock,
       onChanged: _signal,
+      onProvider: health?.provider,
     );
     _summaries = SummaryJobs(
       store,
@@ -187,6 +193,7 @@ class WorkerEngine {
       summarizer,
       clock: this.clock,
       onChanged: _signal,
+      onProvider: health?.provider,
     );
   }
 
@@ -1273,6 +1280,7 @@ class WorkerEngine {
         ..remove('auditAt')
         ..remove('audits');
       _setState(current, 'done', null);
+      health?.transcriptFinished();
     }
   }
 
@@ -1588,6 +1596,7 @@ class WorkerEngine {
             providerReached = true;
             _setState(current, 'processing', null);
           });
+      if (reused == null) health?.provider(null);
       cancel.check();
       final transcribed = currentAttempt();
       if (transcribed == null) return;
@@ -1628,12 +1637,14 @@ class WorkerEngine {
       } else {
         latest.addAll(values);
         _setState(latest, 'done', null);
+        health?.transcriptFinished();
         store.setCheckpoint(
           mediaKey,
           '$id ${clock().toUtc().millisecondsSinceEpoch}',
         );
       }
     } on WorkerFailure catch (e) {
+      health?.provider(e.code);
       final current = currentAttempt();
       if (current == null) return;
       if (e.code == 'source_redacted') {
@@ -1641,7 +1652,10 @@ class WorkerEngine {
         return;
       }
       final retries = (current['retries'] as int? ?? 0) + 1;
-      var code = e.code;
+      // Apps know the one code for a local source that cannot answer.
+      var code = e.code == localSourceSignedOut
+          ? 'local_source_unavailable'
+          : e.code;
       if (code == 'waiting_keys') {
         final now = clock();
         final since =
@@ -1852,6 +1866,7 @@ class WorkerEngine {
       if (transcriptWantsBrief(result.text)) {
         try {
           final described = await provider.describe(result.text, cancel, () {});
+          health?.provider(null);
           final brief = described.brief;
           return (
             text: described.gist,
@@ -1869,9 +1884,11 @@ class WorkerEngine {
         }
       }
       final gist = await provider.gist(result.text, cancel, () {});
+      health?.provider(null);
       return (text: gist.text, brief: null, costUsd: gist.costUsd);
     } on WorkerFailure catch (e) {
       if (e.code == 'cancelled') rethrow;
+      health?.provider(e.code);
       return (text: null, brief: null, costUsd: _paid(e) ? ceiling : 0.0);
     } catch (_) {
       cancel.check();
@@ -2033,6 +2050,7 @@ class WorkerEngine {
           store.setCheckpoint(key, '$_briefSent$opId');
         });
         final described = await provider.describe(text, cancel, () {});
+        health?.provider(null);
         final total = spent + described.costUsd;
         // The message may have been deleted during the request.
         final redactedNow = await _probeSource(source);
@@ -2067,6 +2085,7 @@ class WorkerEngine {
         final current = unchanged();
         // Shutting down: the next start answers the command (see [sent]).
         if (e.code == 'cancelled' && current != null) return;
+        health?.provider(e.code);
         refuse(
           'brief_failed',
           totalUsd: current == null ? null : spent + (_paid(e) ? ceiling : 0),
@@ -2243,6 +2262,7 @@ class WorkerEngine {
       if (stored != null && stored.isNotEmpty) {
         store.setCheckpoint(autoScanCheckpoint, '');
       }
+      health?.sourceAnswered(); // Not asked, so nothing to report.
       return 0;
     }
     final windowStart = now.subtract(autoTranscriptionMaxAge);
@@ -2256,12 +2276,20 @@ class WorkerEngine {
             : windowStart,
         limit: autoScanPageLimit,
       );
+    } on WorkerFailure catch (e) {
+      if (e.code == localSourceSignedOut) {
+        health?.sourceFailed(signedOut: true);
+      } else if (e.code == 'local_source_unavailable') {
+        health?.sourceFailed(signedOut: false);
+      }
+      return 0;
     } catch (_) {
       // Source unavailable or malformed: keep the cursor, retry later, and
       // never let an optional scan defer journal flush or paid jobs.
       return 0;
     }
     if (page == null) return 0;
+    health?.sourceAnswered();
     final scanned = page;
     // The journal may have changed the policy while the scan was running.
     final current = autoPolicy();

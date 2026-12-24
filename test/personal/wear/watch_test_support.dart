@@ -10,6 +10,7 @@ import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/personal/message_notification.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/storage/personal_store.dart';
+import 'package:chatloom/personal/suggestions/suggestion_service.dart';
 import 'package:chatloom/personal/wear/watch_account.dart';
 import 'package:chatloom/personal/wear/watch_bridge.dart';
 import 'package:chatloom/personal/wear/watch_requests.dart';
@@ -409,6 +410,13 @@ class FakePhone extends WatchPhone {
   Completer<void>? timeGate;
   bool timeFails = false;
 
+  /// Replaces the phone's own.
+  SuggestionService? suggestions;
+
+  @override
+  SuggestionService suggestionsOf(Client client) =>
+      suggestions ?? super.suggestionsOf(client);
+
   @override
   Future<bool> storeTime(int time) async {
     timesStored++;
@@ -568,6 +576,7 @@ class WatchFixture {
     Map<String, Object?> params = const {},
     bool secure = true,
     String node = 'watch-1',
+    String? id,
   }) async {
     await WatchAccount.prepare();
     final named =
@@ -576,7 +585,7 @@ class WatchFixture {
       node,
       jsonEncode({
         'v': 1,
-        'id': 'request-${++_requests}',
+        'id': id ?? 'request-${++_requests}',
         'method': method,
         'secure': secure,
         'params': {'account': ?(named ? account : null), ...params},

@@ -126,6 +126,15 @@ void main() {
   });
   tearDown(() => store.close());
 
+  test('every published entry counts as progress', () async {
+    var progress = 0;
+    journal.onProgress = () => progress++;
+    enqueue();
+    enqueue();
+    await flush();
+    expect(progress, 2);
+  });
+
   test('readiness receipt requires a successful server event id', () async {
     enqueue();
     room.fail = true;

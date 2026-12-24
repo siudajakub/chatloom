@@ -154,7 +154,17 @@ class LocalSourceTransport
       final response = await req.close().timeout(const Duration(minutes: 3));
       answered = true;
       if (response.statusCode != 200) {
-        throw const WorkerFailure('local_source_unavailable');
+        final length = response.contentLength;
+        final refusal = length > 0 && length <= 256
+            ? await utf8
+                  .decodeStream(response)
+                  .timeout(const Duration(seconds: 10))
+            : '';
+        throw WorkerFailure(
+          refusal.contains(localSourceSignedOut)
+              ? localSourceSignedOut
+              : 'local_source_unavailable',
+        );
       }
       if (response.contentLength < 0 || response.contentLength > limit) {
         throw const WorkerFailure('source_too_large');

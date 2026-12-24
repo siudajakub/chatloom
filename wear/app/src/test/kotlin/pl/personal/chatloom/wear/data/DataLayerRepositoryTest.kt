@@ -483,6 +483,54 @@ class DataLayerRepositoryTest {
         assertEquals(1, second.phone.sent("hello").size)
     }
 
+    // Suggested replies
+
+    @Test
+    fun suggestionsAreCleanedAndNeverStored() = runTest {
+        val app = App(this)
+        app.phone.answers["suggest"] = { """{"suggestions":[" generated one ","","generated one","${"x".repeat(401)}","two","three","four"],"new":1}""" }
+        assertEquals(Outcome.Ok(listOf("generated one", "two", "three")), app.repo.suggest("c", "1", listOf("old", "older")))
+        runCurrent()
+        val request = app.phone.sent("suggest").single()
+        assertEquals("c" to "1", request.text("chatId") to request.text("replyTo"))
+        assertEquals("""["old","older"]""", request.params["avoid"].toString())
+        assertFalse("generated" in disk())
+
+        app.repo.suggest("c", PendingSend.LOCAL_PREFIX + "x")
+        val plain = app.phone.sent("suggest").last()
+        assertEquals("a message only the watch knows", setOf("account", "chatId"), plain.params.keys)
+    }
+
+    @Test
+    fun suggestionsAreNeverAskedForTwice() = runTest {
+        val app = App(this)
+        for ((answer, failure) in listOf("!not_ready" to Failure.NotReady, "!not_allowed" to Failure.NotAllowed, "!internal" to Failure.Internal, "{}" to Failure.Internal)) {
+            app.phone.requests.clear()
+            app.phone.answers["suggest"] = { answer }
+            val result = async { app.repo.suggest("c") }
+            advanceTimeBy(120_000)
+            assertEquals(Outcome.Failed(failure), result.await())
+            assertEquals(answer, 1, app.phone.sent("suggest").size)
+        }
+        app.phone.requests.clear()
+        app.phone.answers["suggest"] = { null }
+        val silent = async { app.repo.suggest("c") }
+        advanceTimeBy(120_000)
+        assertEquals(Outcome.Failed(Failure.Timeout), silent.await())
+        assertEquals(1, app.phone.sent("suggest").size)
+    }
+
+    @Test
+    fun suggestionsThatArriveAfterTheLockHasGoneAreDropped() = runTest {
+        val app = App(this)
+        app.phone.answers["suggest"] = FakePhone.after(3_000, """{"suggestions":["generated"]}""")
+        val result = async { app.repo.suggest("c") }
+        advanceTimeBy(1_000)
+        app.phone.secure = false
+        advanceTimeBy(3_000)
+        assertEquals(Outcome.Failed(Failure.ContentHidden), result.await())
+    }
+
     // Account
 
     @Test
@@ -490,19 +538,20 @@ class DataLayerRepositoryTest {
         val app = App(this)
         app.phone.answers["inbox"] = { inbox(chat("c")) }
         app.phone.answers["messages"] = { thread(message("1", "hi")) }
-        listOf("pin", "react", "sendText", "image", "transcribe").forEach { app.phone.answers[it] = { "{}" } }
+        listOf("pin", "react", "sendText", "image", "transcribe", "suggest").forEach { app.phone.answers[it] = { "{}" } }
         app.watch(app.repo.inbox(InboxFilter.Main))
         app.watch(app.repo.thread("c"))
         app.repo.pin("c", true)
         app.repo.react("c", "1", "+", false)
         app.repo.image("r", 100)
         app.repo.transcribe("c", "1")
+        app.repo.suggest("c")
         app.repo.sendText("c", "hey")
         runCurrent()
         val (without, with) = app.phone.requests.partition { it.method in setOf("hello", "subscribe") }
         assertEquals("hello", app.phone.requests.first { it.method != "subscribe" }.method)
         assertTrue(without.all { it.text("account") == null })
-        assertEquals(7, with.map { it.method }.toSet().size)
+        assertEquals(8, with.map { it.method }.toSet().size)
         assertTrue(with.all { it.text("account") == "acc" })
     }
 

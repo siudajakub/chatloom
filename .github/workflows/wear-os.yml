@@ -116,6 +116,18 @@ jobs:
       - run: python3 scripts/check-design-tokens.py
       - run: flutter analyze lib test --no-fatal-infos
         if: always()
+      # Pictures of screens without goldens, to look at.
+      - run: flutter test --no-pub test/personal/suggestions/new_screens_capture_test.dart
+        if: always()
+        env:
+          NOTION_CAPTURE_DIR: ${{ github.workspace }}/phone-screens
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: phone-screens
+          path: phone-screens/
+          if-no-files-found: warn
+          retention-days: 3
 
   # The bridge reuses inbox, voice, reaction and outbox code of the client, so
   # the whole suite runs, not only test/personal/wear.

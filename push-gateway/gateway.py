@@ -18,6 +18,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import signal
 import socket
@@ -35,6 +36,10 @@ ENDPOINT = "/_matrix/push/v1/notify"
 REMINDER_ENDPOINT = "/internal/reminder"
 REGISTER_ENDPOINT = "/_personal/push/v1/register"
 DIAGNOSTICS_ENDPOINT = "/_personal/diagnostics/v1/upload"
+# Outage alerts: the worker reports in, the phone asks (README).
+WORKER_HEALTH_ENDPOINT = "/internal/health"
+HEALTH_TOKEN_ENDPOINT = "/_personal/health/v1/token"
+HEALTH_STATUS_ENDPOINT = "/_personal/health/v1/status"
 MAX_FCM_DATA_BYTES = 3500
 # Counters of requests that publish nothing are kept in memory and written at
 # most this often (or by the next publish transaction, or at shutdown).
@@ -47,7 +52,9 @@ MAX_DEVICES_PER_ACCOUNT = 8
 MAX_FCM_TTL_SECONDS = 28 * 86400
 LOG = logging.getLogger("personal-push")
 PATH_NAMES = {ENDPOINT: "notify", REMINDER_ENDPOINT: "reminder", REGISTER_ENDPOINT: "register",
-              DIAGNOSTICS_ENDPOINT: "diagnostics", "/healthz": "healthz"}
+              DIAGNOSTICS_ENDPOINT: "diagnostics", "/healthz": "healthz",
+              WORKER_HEALTH_ENDPOINT: "worker_health", HEALTH_TOKEN_ENDPOINT: "health_token",
+              HEALTH_STATUS_ENDPOINT: "health_status"}
 # Only fixed enum/count names ever reach logs or the stats table.
 _STAT_NAME = re.compile(r"[a-z0-9_.]{1,80}")
 _ENUM_VALUE = re.compile(r"[A-Za-z0-9_+./-]{1,64}")
@@ -74,6 +81,15 @@ DIAG_PRUNE_SECONDS = 3600
 DIAG_BATCH_KEEP_SECONDS = 7 * 86400
 # A device clock further off than this is not trusted to pick the day file.
 DIAG_FUTURE_SECONDS = 2 * 86400
+# Problem codes a worker may report; content-free by construction.
+HEALTH_ISSUE = re.compile(r"bridge_server_signed_out|bridge_server_unreachable|matrix_sync_stalled|"
+                          r"transcripts_stuck|ai_key_rejected|ai_credit_empty|reminders_stuck|"
+                          r"network_signed_out:[a-z0-9_-]{1,32}")
+HEALTH_MAX_ISSUES = 16
+# Read-only status tokens: the least recently issued one of an account goes first.
+HEALTH_TOKENS_PER_ACCOUNT = 8
+HEALTH_TOKEN_SECONDS = 400 * 86400
+HEALTH_TOKENS_PER_HOUR = 20
 # Verified OpenID proofs: sha256(access_token) -> (owner, expiry).
 PROOF_CACHE_ENTRIES = 64
 
@@ -325,6 +341,9 @@ def routing_data(notification):
 class PublishResult:
     status: str  # accepted | rejected | transient
     retry_after: int = 60
+    # Google refused the gateway's own credentials: nothing is delivered to
+    # anyone until the operator acts. Any other failure passes by itself.
+    credentials: bool = False
 
 
 # Per-device send states that ask the caller to retry later (503 Retry-After).
@@ -359,7 +378,7 @@ def provider_result(status: int, body: bytes, retry_after: str | None = None):
     # pushers merely because gateway configuration/provider authentication failed.
     if "UNREGISTERED" in fcm_codes or "SENDER_ID_MISMATCH" in fcm_codes:
         return PublishResult("rejected")
-    return PublishResult("transient", delay)
+    return PublishResult("transient", delay, credentials=status in (401, 403))
 
 
 MAX_RESPONSE_BYTES = 65536
@@ -552,6 +571,13 @@ def is_count_only(data: dict[str, str]) -> bool:
     return not data.get("event_id") and "personal_wake" not in data
 
 
+def refused_credentials(error: Exception) -> bool:
+    """Whether Google answered that the service account key is not valid, as
+    opposed to an unreachable or overloaded token endpoint."""
+    from google.auth.exceptions import RefreshError
+    return isinstance(error, RefreshError) and not getattr(error, "retryable", False)
+
+
 class FcmPublisher:
     # Default for publishers built without __init__ (tests); see Config.
     message_ttl = Config.message_ttl_seconds
@@ -578,7 +604,10 @@ class FcmPublisher:
         try:
             headers = {"Content-Type": "application/json"}
             with self.auth_lock:
-                self.credentials.before_request(self.auth_request, "POST", url, headers)
+                try:
+                    self.credentials.before_request(self.auth_request, "POST", url, headers)
+                except Exception as error:
+                    return PublishResult("transient", credentials=refused_credentials(error))
             count_only = is_count_only(data)
             # FCM silently drops a message whose TTL ran out while the phone was
             # offline. Message pushes and reminder wakes are kept for
@@ -648,6 +677,22 @@ class Gateway:
             db.execute("CREATE TABLE IF NOT EXISTS stats (name TEXT PRIMARY KEY, n INTEGER NOT NULL, last REAL NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS diag_batches (batch TEXT PRIMARY KEY, stored INT, dropped INT, received INT)")
             self.invalid_tokens = {r[0] for r in db.execute("SELECT digest FROM invalid")}
+            # Outage alerts: the last word of the worker, since when FCM refuses
+            # the gateway's credentials, and hashed status tokens.
+            db.execute("CREATE TABLE IF NOT EXISTS health (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS health_tokens (digest TEXT PRIMARY KEY, owner TEXT NOT NULL, "
+                       "created REAL NOT NULL)")
+            health = {name: json.loads(value) for name, value in db.execute("SELECT name, value FROM health")}
+            # Replaced, never mutated: status answers read them without a lock
+            # and never open the database, whoever asks.
+            self.health_tokens = {digest: (owner, created) for digest, owner, created in
+                                  db.execute("SELECT digest, owner, created FROM health_tokens")}
+        self.started_at = int(clock())
+        self.worker_health = health.get("worker", {"seenAt": None, "issues": []})
+        self.push_failing_since = health.get("push_failing_since")
+        self.health_lock = threading.Lock()
+        self.health_mints: dict[str, list[float]] = {}  # owner digest -> issue times
+        with self.database() as db:
             # Only register() writes registrations; the snapshot is replaced (never
             # mutated) after each committed change, so classification needs no lock.
             self.active = self.active_registrations(db)
@@ -1232,6 +1277,7 @@ class Gateway:
                                     "SELECT digest FROM accepted ORDER BY expires DESC, digest DESC LIMIT -1 OFFSET ?)",
                                     (self.config.max_dedup_entries,))
                             outcomes[index] = (key, status, outcome.retry_after)
+                        self._note_credentials(db, results, trace)
                         for _, state, _ in outcomes:
                             if state == "changed":
                                 # Rotated or replaced while this request waited.
@@ -1256,6 +1302,21 @@ class Gateway:
         if failure is not None:
             raise failure
         return result
+
+    def _note_credentials(self, db, results, trace):
+        """Under the global lock: since when Google refuses the gateway itself.
+        An answer about a device proves the credentials work; an overloaded or
+        unreachable provider proves nothing."""
+        if any(outcome.status in ("accepted", "rejected") for outcome in results):
+            if self.push_failing_since is not None:
+                db.execute("DELETE FROM health WHERE name = 'push_failing_since'")
+                self.push_failing_since = None
+        elif any(outcome.credentials for outcome in results):
+            trace.count("fcm.credentials")
+            if self.push_failing_since is None:
+                self.push_failing_since = int(self.clock())
+                db.execute("INSERT OR REPLACE INTO health VALUES ('push_failing_since', ?)",
+                           (json.dumps(self.push_failing_since),))
 
     def _reserve(self, db, token_digest, digest, current, now, deadline):
         """Under the global lock: classify one device; "send" reserves its send."""
@@ -1306,7 +1367,7 @@ class Gateway:
             raise
         return self._reminder(hint, trace)
 
-    def _reminder_hint(self, packet, authorization, peer):
+    def _authorize_worker(self, authorization, peer):
         if self.reminder_token is None:
             raise GatewayError(404, "M_UNRECOGNIZED", reason="disabled")
         if peer not in ("127.0.0.1", "::1"):
@@ -1314,6 +1375,9 @@ class Gateway:
         expected = f"Bearer {self.reminder_token}"
         if not isinstance(authorization, str) or not hmac.compare_digest(authorization.encode(), expected.encode()):
             raise GatewayError(403, "M_FORBIDDEN", reason="auth")
+
+    def _reminder_hint(self, packet, authorization, peer):
+        self._authorize_worker(authorization, peer)
         if not isinstance(packet, dict) or set(packet) != {"hintId", "emittedAt"}:
             raise GatewayError(400, "M_BAD_JSON", reason="envelope")
         hint = packet["hintId"]
@@ -1356,6 +1420,75 @@ class Gateway:
             return {"accepted": True, "state": "fcm_accepted"}, "ok"
 
         return self._dispatch(trace, targets, {"personal_wake": "reminder"}, "high", conclude)
+
+    # -- outage alerts --------------------------------------------------------------
+
+    def report_worker(self, packet, authorization, peer, trace):
+        """The worker's loop turns, and these problems last (codes and times)."""
+        self._authorize_worker(authorization, peer)
+        now = int(self.clock())
+        if (not isinstance(packet, dict) or set(packet) != {"v", "issues"} or type(packet["v"]) is not int
+                or packet["v"] != 1 or not isinstance(packet["issues"], list)
+                or len(packet["issues"]) > HEALTH_MAX_ISSUES):
+            raise GatewayError(400, "M_BAD_JSON", reason="envelope")
+        for issue in packet["issues"]:
+            if (not isinstance(issue, dict) or set(issue) != {"code", "since"}
+                    or not isinstance(issue["code"], str) or not HEALTH_ISSUE.fullmatch(issue["code"])
+                    or type(issue["since"]) is not int or not 0 < issue["since"] <= now + 300):
+                raise GatewayError(400, "M_BAD_JSON", reason="issue")
+        trace.field("issues", len(packet["issues"]))
+        with self.health_lock:
+            self.worker_health = {"seenAt": now, "issues": packet["issues"]}
+            try:
+                with self.database() as db:
+                    db.execute("INSERT OR REPLACE INTO health VALUES ('worker', ?)",
+                               (json.dumps(self.worker_health, separators=(",", ":")),))
+            except sqlite3.Error:
+                # Kept in memory; only a restart right now would forget it.
+                trace.count("storage")
+        return {}
+
+    def issue_health_token(self, packet, trace):
+        """A read-only token for `health_status`, for a verified account. Only
+        its SHA-256 is kept."""
+        if not self.config.registration_allowed_users_sha256:
+            raise GatewayError(503, "M_REGISTRATION_DISABLED", 300, reason="disabled")
+        if not isinstance(packet, dict) or set(packet) != {"account_sha256", "openid"}:
+            raise GatewayError(400, "M_BAD_JSON", reason="envelope")
+        owner = packet["account_sha256"]
+        if not isinstance(owner, str) or owner not in self.config.registration_allowed_users_sha256:
+            raise GatewayError(403, "M_FORBIDDEN", reason="account")
+        trace.field("proof", self._verify_openid(owner, packet["openid"], diagnostics=True))
+        now = self.clock()
+        token = secrets.token_urlsafe(32)
+        with self.health_lock:
+            recent = [at for at in self.health_mints.get(owner, []) if now - at < 3600]
+            if len(recent) >= HEALTH_TOKENS_PER_HOUR:
+                raise GatewayError(429, "M_LIMIT_EXCEEDED", 3600, reason="account_rate")
+            try:
+                with self.database() as db:
+                    db.execute("DELETE FROM health_tokens WHERE created <= ?", (now - HEALTH_TOKEN_SECONDS,))
+                    db.execute("INSERT INTO health_tokens VALUES (?, ?, ?)",
+                               (hashlib.sha256(token.encode()).hexdigest(), owner, now))
+                    db.execute("DELETE FROM health_tokens WHERE rowid IN (SELECT rowid FROM health_tokens "
+                               "WHERE owner = ? ORDER BY rowid DESC LIMIT -1 OFFSET ?)",
+                               (owner, HEALTH_TOKENS_PER_ACCOUNT))
+                    rows = db.execute("SELECT digest, owner, created FROM health_tokens").fetchall()
+            except sqlite3.Error:
+                raise GatewayError(503, "M_UNAVAILABLE", 60, reason="storage") from None
+            self.health_mints[owner] = recent + [now]
+            self.health_tokens = {digest: (holder, created) for digest, holder, created in rows}
+        return {"token": token}
+
+    def health_status(self, authorization):
+        token = authorization[7:] if isinstance(authorization, str) and authorization.startswith("Bearer ") else ""
+        now = self.clock()
+        owner, created = self.health_tokens.get(
+            hashlib.sha256(token.encode(errors="replace")).hexdigest(), (None, 0))
+        if owner not in self.config.registration_allowed_users_sha256 or now - created >= HEALTH_TOKEN_SECONDS:
+            raise GatewayError(401, "M_UNKNOWN_TOKEN", reason="token")
+        return {"v": 1, "now": int(now), "startedAt": self.started_at, "worker": self.worker_health,
+                "push": {"failingSince": self.push_failing_since}}
 
 
 
@@ -1453,6 +1586,8 @@ def read_stats(state_directory: str | Path) -> dict:
         for table in ("registrations", "invalid", "accepted"):
             if table in tables:
                 report["tables"][table] = db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        if "health" in tables and db.execute("SELECT 1 FROM health WHERE name = 'push_failing_since'").fetchone():
+            report["hints"].append("fcm_refuses_gateway_credentials")
         if "stats" in tables:
             for name, n, last in db.execute("SELECT name, n, last FROM stats ORDER BY name"):
                 report["stats"][name] = {
@@ -1531,6 +1666,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/healthz":
                 self.respond(trace, 200, {"ready": True}, reason="ok")
+            elif self.path == HEALTH_STATUS_ENDPOINT:
+                try:
+                    result = self.server.gateway.health_status(self.headers.get("Authorization"))
+                except GatewayError as error:
+                    self.respond(trace, error.status, {"errcode": error.code}, reason=error.reason)
+                else:
+                    self.respond(trace, 200, result, reason="ok")
             else:
                 status = 405 if self.path == ENDPOINT else 404
                 self.respond(trace, status, {"errcode": "M_UNRECOGNIZED"},
@@ -1542,7 +1684,8 @@ class Handler(BaseHTTPRequestHandler):
         trace = self.trace()
         diag_slot = False
         try:
-            if self.path not in (ENDPOINT, REMINDER_ENDPOINT, REGISTER_ENDPOINT, DIAGNOSTICS_ENDPOINT):
+            if self.path not in (ENDPOINT, REMINDER_ENDPOINT, REGISTER_ENDPOINT, DIAGNOSTICS_ENDPOINT,
+                                 WORKER_HEALTH_ENDPOINT, HEALTH_TOKEN_ENDPOINT):
                 raise GatewayError(404, "M_UNRECOGNIZED", reason="unknown_path")
             config = self.server.gateway.config
             if self.path == DIAGNOSTICS_ENDPOINT:
@@ -1579,6 +1722,13 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == REMINDER_ENDPOINT:
                 result = self.server.gateway.reminder(packet, self.headers.get("Authorization"),
                                                       self.client_address[0], trace)
+            elif self.path == WORKER_HEALTH_ENDPOINT:
+                result = self.server.gateway.report_worker(packet, self.headers.get("Authorization"),
+                                                           self.client_address[0], trace)
+                # One a minute: counted, but not a journal line each.
+                trace.logged = True
+            elif self.path == HEALTH_TOKEN_ENDPOINT:
+                result = self.server.gateway.issue_health_token(packet, trace)
             else:
                 result = self.server.gateway.notify(packet, trace)
             self.respond(trace, 200, result)

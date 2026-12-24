@@ -208,7 +208,7 @@ fun VoiceScreen(model: VoiceViewModel, chatId: String, replyTo: String?, current
         when (val now = state) {
             is RecorderState.Recorded -> Review(
                 now.recording, target,
-                onPlay = { app.player.toggle(DraftId) { Outcome.Ok(VoiceAudio.Stored(now.recording.file)) } },
+                onPlay = { app.player.toggle(DraftId, plain = true) { Outcome.Ok(VoiceAudio.Stored(now.recording.file)) } },
                 onDiscard = {
                     app.player.stop()
                     recorder.discard()

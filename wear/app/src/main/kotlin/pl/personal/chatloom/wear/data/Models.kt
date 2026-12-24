@@ -18,6 +18,8 @@ data class Hello(
     val reactions: List<String> = emptyList(),
     val hidden: Boolean = false,
     val unread: Int = 0,
+    /** The phone can suggest replies; one that knows nothing of it does not say. */
+    val suggestions: Boolean = false,
 )
 
 @Serializable
@@ -59,6 +61,8 @@ data class Chat(
     val route: String? = null,
     val voice: String = "none",
     val ephemeral: Boolean = false,
+    /** False only where replies must not be suggested, whatever [Hello.suggestions] says. */
+    val suggest: Boolean = true,
     val link: String? = null,
 ) {
     val isUnread get() = unread > 0 || markedUnread

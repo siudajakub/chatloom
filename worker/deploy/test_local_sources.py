@@ -443,6 +443,31 @@ class LocalSourceHTTPTests(unittest.TestCase):
                 self.assertNotIn('private response content', formatted)
         self.assertEqual(len(self.requests), 3, 'Redirects and errors must not be retried')
 
+    def test_signed_out_server_is_told_apart_from_a_failing_one(self):
+        for status, code in ((401, 'local_source_signed_out'), (503, 'local_source_unavailable')):
+            with self.subTest(status=status):
+                self.status = status
+                path = str(Path(self.directory.name) / f'{status}.sock')
+                with sources.Server(path, sources.Handler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    client = socket.socket(socket.AF_UNIX)
+                    try:
+                        client.settimeout(2)
+                        client.connect(path)
+                        body = json.dumps({'accountId': '@fixture:example.invalid', 'cursor': None}).encode()
+                        client.sendall(b'POST /recent HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' +
+                                       str(len(body)).encode() + b'\r\n\r\n' + body)
+                        response = http.client.HTTPResponse(client)
+                        response.begin()
+                        self.assertEqual(response.status, 503)
+                        self.assertEqual(json.loads(response.read()), {'error': code})
+                        response.close()
+                    finally:
+                        client.close()
+                        server.shutdown()
+                        thread.join(2)
+
     def test_oversized_declared_or_streamed_json_and_truncated_body_fail_closed(self):
         self.raw_reply = json.dumps({'padding': 'x' * 1000}).encode()
         for include_length in (True, False):

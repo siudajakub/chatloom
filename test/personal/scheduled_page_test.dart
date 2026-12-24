@@ -36,10 +36,13 @@ void main() {
       String state, {
       bool pending = false,
       DateTime? at,
+      bool attempted = false,
+      bool workerOffline = false,
     }) => scheduledStatus(
-      _job(state, due: at ?? later),
+      _job(state, due: at ?? later, attempted: attempted),
       pending: pending,
       now: now,
+      workerOffline: workerOffline,
     );
 
     test('human words and sections instead of worker states', () {
@@ -60,6 +63,34 @@ void main() {
       for (final s in ['queued', 'waitingKeys', 'waitingSync', 'paused']) {
         expect(status(s).note ?? '', isNot(contains(s)));
       }
+    });
+
+    test('an overdue message says that the worker is offline', () {
+      final due = now.subtract(const Duration(minutes: 16));
+      final waiting = status('queued', at: due, workerOffline: true);
+      expect(waiting.note, 'Not sent yet. The background service is offline');
+      expect(waiting.group, ScheduledGroup.attention);
+      expect(
+        status('waitingSync', at: due, pending: true, workerOffline: true).note,
+        startsWith('Not sent yet'),
+      );
+      // It may have gone out before the worker fell silent.
+      expect(
+        status('queued', at: due, attempted: true, workerOffline: true).note,
+        startsWith('Not confirmed'),
+      );
+      // The worker works, the time is close, or it is not due yet.
+      expect(status('queued', at: due).note, 'Sending…');
+      expect(
+        status(
+          'queued',
+          at: now.subtract(const Duration(minutes: 15)),
+          workerOffline: true,
+        ).note,
+        'Sending…',
+      );
+      expect(status('queued', workerOffline: true).note, isNull);
+      expect(status('done', at: due, workerOffline: true).note, 'Sent');
     });
 
     test('a change waiting for the worker reads as saving', () {

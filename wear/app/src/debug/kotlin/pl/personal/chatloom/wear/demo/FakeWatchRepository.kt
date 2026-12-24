@@ -55,6 +55,11 @@ class FakeWatchRepository(
     /** While set, a send waits for it. */
     var holdStore: CompletableDeferred<Unit>? = null
 
+    var suggestions = data.suggestions
+
+    /** While set, suggested replies wait for it. */
+    var holdSuggest: CompletableDeferred<Unit>? = null
+
     override val link = MutableStateFlow(Link.Connected)
     override val hello = MutableStateFlow(data.hello)
     val inboxes = InboxFilter.entries.associateWith { filter ->
@@ -181,6 +186,14 @@ class FakeWatchRepository(
     override suspend fun remind(chatId: String, dueAt: Long) = answer("remind $chatId $dueAt") { }
     override suspend fun transcribe(chatId: String, messageId: String) = answer("transcribe $messageId") {
         Transcript("done", "I made too much soup, come over on Sunday and take some home.", "Soup on Sunday").also { done -> editMessage(chatId, messageId) { it.copy(transcript = done) } }
+    }
+
+    override suspend fun suggest(chatId: String, replyTo: String?, avoid: List<String>): Outcome<List<String>> {
+        val result = answer("suggest $chatId ${replyTo ?: "-"}" + if (avoid.isEmpty()) "" else " not ${avoid.joinToString("|")}") {
+            if (avoid.isEmpty()) suggestions else data.moreSuggestions
+        }
+        holdSuggest?.await()
+        return result
     }
 
     override suspend fun image(ref: String, px: Int): ByteArray? = if (failWith != null) null else DemoPictures.draw(ref, px)

@@ -1,0 +1,7 @@
+# Example drop-in: the distribution's nginx.service does not restart nginx
+# after a crash or an OOM kill, and without nginx neither pushes nor outage
+# checks get in. Install as /etc/systemd/system/nginx.service.d/restart.conf,
+# then: systemctl daemon-reload (no restart of nginx needed).
+[Service]
+Restart=on-failure
+RestartSec=10

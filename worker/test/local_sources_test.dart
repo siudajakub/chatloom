@@ -38,6 +38,7 @@ class FixtureSource {
 
   /// Non-200 answers, e.g. an older adapter refusing an unknown kind.
   int Function(Map request)? status;
+  String refusal = '{"error":"local_source_unavailable"}';
 
   FixtureSource._(this.server, this.directory, this.metadata);
 
@@ -79,7 +80,7 @@ class FixtureSource {
         final code = fixture.status?.call(request) ?? 200;
         if (code != 200) {
           r.response.statusCode = code;
-          final body = utf8.encode('{"error":"local_source_unavailable"}');
+          final body = utf8.encode(fixture.refusal);
           r.response.contentLength = body.length;
           done();
           r.response.add(body);
@@ -292,6 +293,23 @@ void main() {
       'transcriptionAllowed': false,
     };
     expect(await transport.mediaFacts(source), isNull);
+  });
+
+  test('a signed-out bridge server has its own code', () async {
+    final fixture = await FixtureSource.start(roundMetadata);
+    final transport = LocalSourceTransport(NoMatrix(), fixture.socket);
+    Matcher fails(String code) =>
+        throwsA(isA<WorkerFailure>().having((e) => e.code, 'code', code));
+    fixture.status = (_) => 503;
+    await expectLater(
+      transport.recent(cursor: 1),
+      fails('local_source_unavailable'),
+    );
+    fixture.refusal = '{"error":"local_source_signed_out"}';
+    await expectLater(
+      transport.recent(cursor: 1),
+      fails('local_source_signed_out'),
+    );
   });
 
   test('reels are never asked for', () async {

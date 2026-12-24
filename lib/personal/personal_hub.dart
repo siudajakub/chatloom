@@ -12,6 +12,7 @@ import 'package:chatloom/personal/conversation_inbox_actions.dart';
 import 'package:chatloom/personal/conversation_mute.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/inbox_row_actions.dart';
+import 'package:chatloom/personal/outage/outage_help.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/reminder_list.dart' show reminderWhen;
@@ -477,6 +478,7 @@ class _PersonalSettingsPageState extends State<PersonalSettingsPage> {
                   ),
                 ),
                 WorkerStatusRow(personal: personal),
+                OutageHelp(personal: personal),
                 NotionSizeReveal(
                   visible: personal.workerIgnoresThisDevice,
                   child: const NotionCallout(

@@ -90,7 +90,7 @@ class AppViewModel(val services: Services, private val saved: SavedStateHandle) 
      * tapped a moment ago. The second half of a double tap often comes when a
      * quick answer has already ended the first.
      */
-    private fun claim(key: String): Boolean {
+    fun claim(key: String): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (key in running || tapped[key]?.let { now - it < DoubleTapMs } == true) return false
         tapped[key] = now

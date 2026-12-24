@@ -92,6 +92,9 @@ fun Message.summary(): String = when {
 /** Newest message the phone knows; a local pending send has no id there yet. */
 fun Thread.newestDelivered(): Message? = messages.lastOrNull { !it.own || it.status == "sent" || it.status == "read" }
 
+/** The id of the last message on the screen, the user's own unsent ones included. */
+val Loaded<Thread>.newest: String? get() = value?.messages?.lastOrNull()?.id
+
 /** Not with the phone yet: it can neither be answered nor reacted to there. */
 val Message.unsent get() = own && status in setOf("sending", "waiting", "failed", "unconfirmed")
 

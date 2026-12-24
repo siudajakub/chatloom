@@ -149,6 +149,35 @@ Future<PushOutcome> pushHelper(
   return outcome;
 }
 
+/// One bounded sync of a reminder wake; false when it brought no answer. The
+/// SDK reports a failed sync on its status stream, never by throwing: only a
+/// processed response reaches `onSync`.
+Future<bool> _reminderSync(Client client, PushWorkBudget work) async {
+  var synced = false;
+  final syncs = client.onSync.stream.listen((_) => synced = true);
+  try {
+    await work.wait(() => client.oneShotSync(timeout: Duration.zero));
+  } on TimeoutException {
+    rethrow;
+  } catch (_) {
+    return false;
+  } finally {
+    await syncs.cancel();
+  }
+  return synced;
+}
+
+/// Brings the journal up to date for a reminder wake. A failed sync is
+/// retried once after [pushFetchRetryDelay], when the budget holds it: no
+/// other push may come before the app is opened. False when both failed.
+@visibleForTesting
+Future<bool> fetchDueReminders(Client client, PushWorkBudget work) async {
+  if (await _reminderSync(client, work)) return true;
+  if (work.remaining <= pushFetchRetryDelay + _minFetchAttempt) return false;
+  await Future<void>.delayed(pushFetchRetryDelay);
+  return _reminderSync(client, work);
+}
+
 /// Content-free FCM reminder wake: decrypt the journal before selecting a
 /// target, then present each due reminder once.
 Future<void> personalReminderWake({
@@ -159,11 +188,13 @@ Future<void> personalReminderWake({
   final clock = Stopwatch()..start();
   final work = PushWorkBudget();
   var shown = 0;
+  var fetched = true;
   Object? failure;
   try {
     for (final client in clients) {
       if (!client.isLogged()) continue;
-      await work.wait(() => client.oneShotSync(timeout: Duration.zero));
+      // What an earlier sync already stored may still hold the reminder.
+      if (!await fetchDueReminders(client, work)) fetched = false;
       final personal = PersonalClient.of(client);
       // The journal timeline is needed to find due results; the message
       // path only ever opens local private storage.
@@ -204,6 +235,8 @@ Future<void> personalReminderWake({
         ? PushOutcome.reminderShown
         : failure != null
         ? PushOutcome.error
+        : !fetched
+        ? PushOutcome.fetchFailed
         : PushOutcome.reminderNone,
     error: failure,
     elapsed: clock.elapsed,

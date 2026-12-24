@@ -23,7 +23,10 @@ RuntimeDirectory=personal-worker
 RuntimeDirectoryMode=0700
 UMask=0077
 Restart=on-failure
-RestartSec=15
+# Longer than StartLimitIntervalSec / StartLimitBurst: a start that keeps
+# failing (no network after a reboot) is retried forever instead of ending
+# in the permanent "failed" state. Also covers the loop watchdog's exit 70.
+RestartSec=75
 TimeoutStopSec=45
 KillMode=control-group
 OOMPolicy=kill

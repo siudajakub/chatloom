@@ -3,6 +3,7 @@ package pl.personal.chatloom.wear.ui
 
 import android.Manifest
 import android.app.Application
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,11 +20,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performRotaryScrollInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
@@ -165,6 +168,168 @@ class BehaviourTest {
         text("Not sent").doubleTap()
         assertEquals(listOf("retry r:leo l4"), calls("retry"))
         assertEquals(emptyList<String>(), calls("text"))
+    }
+
+    // --- Suggested replies
+
+    private val replyRoute = "reply/{id}?to={to}"
+    private fun suggested(value: String) = said("Suggestion: $value")
+    private fun notSuggested(value: String) = assertEquals(0, rule.onAllNodesWithContentDescription("Suggestion: $value").fetchSemanticsNodes().size)
+
+    /** Longer than the pause that tells a second tap from a double tap. */
+    private fun pause() = org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(1))
+
+    @Test fun `an older phone app offers no suggestions`() {
+        phone.hello.update { it.copy(suggestions = false) }
+        ui.show(rule, DemoScreen.Reply)
+        scrollTo("Send: On my way")
+        gone("Suggest replies")
+    }
+
+    @Test fun `a chat without suggestions has no button for them`() {
+        phone.threadState("p:anna").update { it.copy(value = it.value!!.let { thread -> thread.copy(chat = thread.chat.copy(suggest = false)) }) }
+        ui.show(rule, DemoScreen.Reply)
+        scrollTo("Send: On my way")
+        gone("Suggest replies")
+    }
+
+    @Test fun `suggestions are asked for once, tick once and send nothing`() {
+        ui.show(rule, DemoScreen.Reply)
+        assertEquals("only on a tap", emptyList<String>(), calls("suggest"))
+        scrollTo("Suggest replies")
+        text("Suggest replies").doubleTap()
+        assertEquals(listOf("suggest p:anna -"), calls("suggest"))
+        phone.data.suggestions.forEach { scrollTo("Suggestion: $it"); suggested(it).assertExists() }
+        gone("Suggest replies")
+        assertEquals(emptyList<String>(), calls("text"))
+        assertEquals(listOf(HapticFeedbackType.TextHandleMove), ui.haptics.felt)
+        scrollTo("Send: On my way")
+    }
+
+    @Test fun `suggestions for a message carry its id`() {
+        ui.show(rule, DemoScreen.ReplyQuote)
+        scrollTo("Suggest replies")
+        text("Suggest replies").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("suggest p:anna a3"), calls("suggest"))
+    }
+
+    @Test fun `while the phone thinks the button says so and takes no second tap`() {
+        ui.show(rule, DemoScreen.ReplySuggestBusy)
+        text("Thinking…").assertIsNotEnabled()
+        assertEquals(emptyList<HapticFeedbackType>(), ui.haptics.felt)
+        rule.runOnIdle { phone.holdSuggest!!.complete(Unit) }
+        rule.waitForIdle()
+        gone("Thinking…")
+        scrollTo("Suggestion: Great, see you there")
+        assertEquals(1, calls("suggest").size)
+        assertEquals(listOf(HapticFeedbackType.TextHandleMove), ui.haptics.felt)
+    }
+
+    @Test fun `a suggestion is reviewed before it is sent, and a swipe back keeps no draft`() {
+        ui.show(rule, DemoScreen.ReplySuggestionReview)
+        assertEquals("suggestion/{id}?to={to}", ui.navigation.currentDestination?.route)
+        assertEquals(emptyList<String>(), calls("text"))
+        assertNull(ui.app.draft("p:anna"))
+
+        rule.onRoot().performTouchInput { swipeRight(startX = 5f, endX = 380f, durationMillis = 200) }
+        rule.waitForIdle()
+        assertEquals(replyRoute, ui.navigation.currentDestination?.route)
+        assertNull(ui.app.draft("p:anna"))
+        assertEquals("nothing is asked again", 1, calls("suggest").size)
+
+        scrollTo("Suggestion: Great, see you there")
+        suggested("Great, see you there").performClick()
+        rule.waitForIdle()
+        ui.haptics.felt.clear()
+        scrollTo("Send")
+        text("Send").doubleTap()
+        assertEquals(listOf("text p:anna - Great, see you there"), calls("text"))
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+        assertEquals(listOf(HapticFeedbackType.Confirm), ui.haptics.felt)
+    }
+
+    @Test fun `a suggestion written anew becomes the user's own draft`() {
+        ui.keyboard = FakeKeyboard("Ten minutes late")
+        ui.show(rule, DemoScreen.ReplySuggestionReview)
+        scrollTo("Write again")
+        text("Write again").performClick()
+        rule.waitForIdle()
+        assertEquals(replyRoute, ui.navigation.currentDestination?.route)
+        text("Ten minutes late").assertExists()
+        assertEquals("Ten minutes late", ui.app.draft("p:anna"))
+        assertEquals(emptyList<String>(), calls("text"))
+    }
+
+    @Test fun `More asks for other ones`() {
+        ui.show(rule, DemoScreen.ReplySuggestions)
+        pause()
+        scrollTo("More")
+        text("More").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf("suggest p:anna -", "suggest p:anna - not ${phone.data.suggestions.joinToString("|")}"), calls("suggest"))
+        scrollTo("Suggestion: Can't wait!")
+        notSuggested("Great, see you there")
+    }
+
+    @Test fun `a failure says why and waits for a tap`() {
+        ui.show(rule, DemoScreen.ReplySuggestFailed)
+        text("No answer in time").assertExists()
+        assertNull("in its place, not over the screen", ui.app.notice)
+        assertEquals(emptyList<HapticFeedbackType>(), ui.haptics.felt)
+        ui.pass(rule, java.time.Duration.ofMinutes(2))
+        assertEquals(1, calls("suggest").size)
+        phone.failWith = null
+        pause()
+        scrollTo("Try again")
+        text("Try again").performClick()
+        rule.waitForIdle()
+        assertEquals(2, calls("suggest").size)
+        scrollTo("Suggestion: Great, see you there")
+    }
+
+    @Test fun `a new message makes suggestions out of date`() {
+        ui.show(rule, DemoScreen.ReplySuggestions)
+        rule.runOnIdle { phone.receive("p:anna", incoming("a10", "Change of plan")) }
+        rule.waitForIdle()
+        scrollTo("Suggest replies")
+        notSuggested("Great, see you there")
+        assertEquals(1, calls("suggest").size)
+    }
+
+    @Test fun `an answer that comes after a new message is not shown`() {
+        ui.show(rule, DemoScreen.ReplySuggestBusy)
+        rule.runOnIdle { phone.receive("p:anna", incoming("a10", "Change of plan")) }
+        rule.runOnIdle { phone.holdSuggest!!.complete(Unit) }
+        rule.waitForIdle()
+        scrollTo("Suggest replies")
+        notSuggested("Great, see you there")
+        assertEquals(emptyList<HapticFeedbackType>(), ui.haptics.felt)
+    }
+
+    @Test fun `without the phone nothing can be suggested`() {
+        ui.show(rule, DemoScreen.ReplyOffline)
+        scrollTo("Suggest replies")
+        text("Suggest replies").assertIsNotEnabled()
+        text("Needs your phone").assertExists()
+    }
+
+    @Test fun `suggestions go with the content`() {
+        ui.show(rule, DemoScreen.ReplySuggestionReview)
+        rule.runOnIdle { phone.block(null, hidden = true) }
+        rule.waitForIdle()
+        gone("I might be five minutes late")
+        assertEquals(Routes.Chats, ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `a refusal because of the lock closes the content`() {
+        ui.show(rule, DemoScreen.Reply)
+        phone.failWith = Failure.ContentHidden
+        scrollTo("Suggest replies")
+        text("Suggest replies").performClick()
+        rule.waitForIdle()
+        assertEquals(Failure.ContentHidden, ui.app.closed)
+        assertEquals(Routes.Chats, ui.navigation.currentDestination?.route)
     }
 
     // --- Merged chats, and what waits or cannot go
@@ -893,5 +1058,51 @@ class BehaviourTest {
         text("Reply").assertExists()
         turnBezel(-136f)
         assertEquals(7, ui.player.level)
+    }
+
+    // --- Speed and haptics
+
+    @Test fun `a tap changes the speed and the time that is left`() {
+        ui.show(rule, DemoScreen.MessageVoice)
+        play()
+        said("Speed 1.25×").performClick()
+        assertEquals(1.5f, ui.player.speed)
+        assertEquals(1.5f, ui.player.chosenSpeed)
+        said("Speed 1.5×").assertIsDisplayed()
+        assertEquals(listOf(HapticFeedbackType.TextHandleMove), ui.haptics.felt)
+    }
+
+    @Test fun `every step of the volume ticks and the end of the scale is silent`() {
+        ui.show(rule, DemoScreen.ChatPlaying)
+        rule.waitUntil(10_000) { ui.app.player.state.value.phase == PlayPhase.Playing }
+        rule.waitForIdle()
+        ui.player.level = 14
+        rule.runOnIdle { ui.app.player.turnVolume(louder = false) }
+        turnBezel(136f)
+        turnBezel(136f)
+        assertEquals(2, ui.haptics.felt.size)
+        turnBezel(136f)
+        assertEquals(2, ui.haptics.felt.size)
+    }
+
+    @Test fun `a swipe back ticks once and a screen that closes by itself does not`() {
+        ui.show(rule, DemoScreen.Reply)
+        rule.onRoot().performTouchInput { swipeRight(startX = 5f, endX = 380f, durationMillis = 200) }
+        rule.waitForIdle()
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+        assertEquals(listOf(HapticFeedbackType.GestureEnd), ui.haptics.felt)
+        // What the library does for a swipe since Wear OS 6.
+        rule.runOnIdle { ui.navigation.popBackStack() }
+        rule.waitForIdle()
+        assertEquals(2, ui.haptics.felt.size)
+    }
+
+    @Test fun `a sent reply is confirmed without a second buzz for its screen`() {
+        ui.show(rule, DemoScreen.Reply)
+        scrollTo("Send: On my way")
+        said("Send: On my way").performClick()
+        rule.waitForIdle()
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+        assertEquals(listOf(HapticFeedbackType.Confirm), ui.haptics.felt)
     }
 }

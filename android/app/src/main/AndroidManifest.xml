@@ -7,6 +7,8 @@
          additional functionality it is fine to subclass or reimplement
          FlutterApplication and put your custom class here. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Whether the phone itself is online (OutageWatchJob). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Saves go through MediaStore (no permission on Android 10+); legacy
@@ -163,6 +165,11 @@
           </intent-filter>
         </service>
         <service android:name=".wear.WearKeepAliveJob"
+          android:exported="false"
+          android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Looks at the server about once an hour and alerts about problems. -->
+        <service android:name=".outage.OutageWatchJob"
           android:exported="false"
           android:permission="android.permission.BIND_JOB_SERVICE" />
 

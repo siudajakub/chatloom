@@ -53,6 +53,12 @@ enum NotionSettingsCategory {
     'transcriptions',
     'Automatic transcripts, language and limits',
   ),
+  suggestions(
+    'Reply suggestions',
+    Icons.auto_awesome_outlined,
+    'suggestions',
+    'AI replies on request, in your own style',
+  ),
   reminders(
     'Reminders',
     Icons.alarm_outlined,

@@ -1,5 +1,53 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+/// Problems the worker reports: fixed words without content. The gateway's
+/// health status and `OutageWatch` (Android) use the same ones.
+abstract final class WorkerIssueCodes {
+  static const bridgeServerSignedOut = 'bridge_server_signed_out';
+  static const bridgeServerUnreachable = 'bridge_server_unreachable';
+  static const matrixSyncStalled = 'matrix_sync_stalled';
+  static const transcriptsStuck = 'transcripts_stuck';
+  static const aiKeyRejected = 'ai_key_rejected';
+  static const aiCreditEmpty = 'ai_credit_empty';
+  static const remindersStuck = 'reminders_stuck';
+  static const pushRejected = 'push_rejected';
+
+  static const fixed = {
+    bridgeServerSignedOut,
+    bridgeServerUnreachable,
+    matrixSyncStalled,
+    transcriptsStuck,
+    aiKeyRejected,
+    aiCreditEmpty,
+    remindersStuck,
+    pushRejected,
+  };
+
+  static const _networkSignedOut = 'network_signed_out:';
+  static final _networkId = RegExp(r'^[a-z0-9_-]{1,32}$');
+
+  /// Most codes one heartbeat may carry.
+  static const limit = 16;
+
+  /// The canonical network of a `network_signed_out:<network>` code.
+  static String? networkOf(String code) {
+    if (!code.startsWith(_networkSignedOut)) return null;
+    final id = code.substring(_networkSignedOut.length);
+    return id != 'matrix' && _networkId.hasMatch(id) ? id : null;
+  }
+
+  /// Known codes of a payload's `issues`, each once, in their order.
+  static List<String> parse(Object? value) => value is! List
+      ? const []
+      : List.unmodifiable(
+          value
+              .take(limit)
+              .whereType<String>()
+              .where((code) => fixed.contains(code) || networkOf(code) != null)
+              .toSet(),
+        );
+}
+
 /// Only allowlisted fields of an already authenticated heartbeat are retained.
 /// Unknown or older payloads never imply that optional services are ready.
 class WorkerReadiness {
@@ -57,9 +105,18 @@ class WorkerReadiness {
   /// `transcript.brief` for older ones; null for older workers.
   final int? transcriptBriefs;
 
+  /// Reply suggestions on request (`SuggestionRequest`); null for older
+  /// workers.
+  final String? suggestions;
+  final int? suggestionsVersion;
+
   /// Own device ids whose journal commands the worker ignores as untrusted
   /// (not pinned, not verified or blocked); empty for older workers.
   final List<String> untrustedDevices;
+
+  /// Lasting problems the worker knows about ([WorkerIssueCodes]); empty for
+  /// older workers.
+  final List<String> issues;
 
   const WorkerReadiness({
     required this.receivedAt,
@@ -82,7 +139,10 @@ class WorkerReadiness {
     this.summaryQuestions,
     this.transcriptBriefs,
     this.summaryCatchUp,
+    this.suggestions,
+    this.suggestionsVersion,
     this.untrustedDevices = const [],
+    this.issues = const [],
   });
 
   factory WorkerReadiness.fromPayload(
@@ -135,12 +195,15 @@ class WorkerReadiness {
       summaryQuestions: count(payload['summaryQuestions']),
       transcriptBriefs: count(payload['transcriptBriefs']),
       summaryCatchUp: count(payload['summaryCatchUp']),
+      suggestions: allowed(payload['suggestions'], {'ready', 'not_configured'}),
+      suggestionsVersion: count(payload['suggestionsVersion']),
       untrustedDevices: switch (payload['untrustedDevices']) {
         final List<Object?> ids => List.unmodifiable(
           ids.whereType<String>().where((id) => id.length <= 255).take(64),
         ),
         _ => const <String>[],
       },
+      issues: WorkerIssueCodes.parse(payload['issues']),
     );
   }
 
@@ -172,7 +235,10 @@ class WorkerReadiness {
       other.summaryQuestions == summaryQuestions &&
       other.transcriptBriefs == transcriptBriefs &&
       other.summaryCatchUp == summaryCatchUp &&
-      _sameList(other.untrustedDevices, untrustedDevices);
+      other.suggestions == suggestions &&
+      other.suggestionsVersion == suggestionsVersion &&
+      _sameList(other.untrustedDevices, untrustedDevices) &&
+      _sameList(other.issues, issues);
 
   static bool _sameList(List<String> a, List<String> b) {
     if (a.length != b.length) return false;
@@ -196,10 +262,18 @@ class WorkerReadiness {
     autoTranscriptionLive,
     deviceKey,
     metadataResync,
-    Object.hash(dictation, dictationVersion, summary, deviceApproval),
+    Object.hash(
+      dictation,
+      dictationVersion,
+      summary,
+      deviceApproval,
+      suggestions,
+      suggestionsVersion,
+    ),
     summaryVersion,
     Object.hash(summaryQuestions, summaryCatchUp, transcriptBriefs),
     Object.hashAll(untrustedDevices),
+    Object.hashAll(issues),
   );
 
   /// Short status of the background service for a settings row: a pill
@@ -207,7 +281,10 @@ class WorkerReadiness {
   /// details for the tap-through sheet.
   WorkerStatus status(DateTime now) {
     if (!freshAt(now)) return WorkerStatus.offlineSince(receivedAt, now);
-    if (healthy != true || verified != true) {
+    // A signed-out network has its own row; the rest is the server's.
+    if (healthy != true ||
+        verified != true ||
+        issues.any(WorkerIssueCodes.fixed.contains)) {
       return const WorkerStatus(
         'Needs attention',
         'The background service reported a problem.',

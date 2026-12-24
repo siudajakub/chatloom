@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -13,8 +14,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedback
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -23,6 +22,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.navArgument
@@ -59,10 +59,14 @@ import pl.personal.chatloom.wear.ui.components.AmbientScreen
 import pl.personal.chatloom.wear.ui.components.LocalAmbient
 import pl.personal.chatloom.wear.ui.components.LocalImages
 import pl.personal.chatloom.wear.ui.components.NoticeOverlay
+import pl.personal.chatloom.wear.ui.components.SparingHaptics
 import pl.personal.chatloom.wear.ui.components.StatusTimeText
+import pl.personal.chatloom.wear.ui.components.back
 import pl.personal.chatloom.wear.ui.components.rememberAmbient
+import pl.personal.chatloom.wear.ui.components.step
 import pl.personal.chatloom.wear.ui.reply.EmojiScreen
 import pl.personal.chatloom.wear.ui.reply.ReplyScreen
+import pl.personal.chatloom.wear.ui.reply.SuggestionScreen
 import pl.personal.chatloom.wear.ui.reply.emojiChoices
 import pl.personal.chatloom.wear.ui.rememberMinute
 import pl.personal.chatloom.wear.ui.rememberScreenLifecycle
@@ -84,6 +88,9 @@ object Routes {
     fun search(query: String? = null) = "search" + query("q" to query)
     fun chat(id: String) = "chat/${Uri.encode(id)}"
     fun reply(id: String, replyTo: String? = null) = "reply/${Uri.encode(id)}" + query("to" to replyTo)
+
+    /** Names no text: that stays in the memory of the open chat. */
+    fun suggestion(id: String, replyTo: String? = null) = "suggestion/${Uri.encode(id)}" + query("to" to replyTo)
 
     /** [route] of the network that the reply screen has just named; this screen names none. */
     fun emoji(id: String, replyTo: String? = null, route: String? = null) = "emoji/${Uri.encode(id)}" + query("to" to replyTo, "via" to route)
@@ -115,13 +122,19 @@ fun WearApp(
     val look by greeting.select { Hello(accent = it.accent, bubbleTop = it.bubbleTop, bubbleBottom = it.bubbleBottom) }
     val clock = app.services.clock
     val screens = rememberScreenLifecycle(resting = ambient.on)
-    val haptics = LocalHapticFeedback.current
+    val system = LocalHapticFeedback.current
+    val haptics = remember(system) { SparingHaptics(system) }
+    val leaving = remember(navigation) { Leaving(navigation) }
+    DisposableEffect(leaving, haptics) {
+        val stop = leaving.watch(haptics::back)
+        onDispose(stop)
+    }
     LaunchedEffect(hidden) { if (hidden) app.close(Failure.ContentHidden) else app.unhidden() }
     val closed = hidden || app.closed != null
     // The chat list says what happened; every screen above it held content.
     val wiped = remember { mutableIntStateOf(app.wipes) }
     LaunchedEffect(closed, app.wipes) {
-        if (closed || wiped.intValue != app.wipes) navigation.popBackStack(Routes.Chats, inclusive = false)
+        if (closed || wiped.intValue != app.wipes) leaving.pop(Routes.Chats, inclusive = false)
         wiped.intValue = app.wipes
     }
     LaunchedEffect(openChat) {
@@ -140,13 +153,13 @@ fun WearApp(
             LocalTimes provides rememberTimes(clock, screens),
             LocalNow provides rememberMinute(clock, screens),
             LocalAmbient provides ambient.on,
-            LocalHapticFeedback provides remember(haptics) { SparingHaptics(haptics) },
+            LocalHapticFeedback provides haptics,
         ) {
             Box(Modifier.fillMaxSize().bezelVolume(app.player)) {
                 CompositionLocalProvider(LocalLifecycleOwner provides screens) {
                     // Covered means covered for TalkBack too.
                     Box(if (ambient.on) Modifier.fillMaxSize().clearAndSetSemantics { } else Modifier.fillMaxSize()) {
-                        AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation) }
+                        AppScaffold(timeText = { StatusTimeText(null) }) { Screens(app, navigation, leaving) }
                     }
                 }
                 VolumeArc(app.player)
@@ -158,26 +171,47 @@ fun WearApp(
     }
 }
 
-/** The watch vibrates for a send and for an error; nothing else is worth a buzz on the wrist. */
-private class SparingHaptics(private val inner: HapticFeedback) : HapticFeedback {
-    override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
-        if (hapticFeedbackType == HapticFeedbackType.Confirm || hapticFeedbackType == HapticFeedbackType.Reject) {
-            inner.performHapticFeedback(hapticFeedbackType)
+/**
+ * Closes screens for the app, so that a screen the user swiped away can be told
+ * from one that closed by itself: only the first gives a tick.
+ */
+internal class Leaving(private val navigation: NavHostController) {
+    private var closing = false
+    private var under: String? = null
+
+    fun pop(route: String, inclusive: Boolean): Boolean {
+        closing = true
+        try {
+            return navigation.popBackStack(route, inclusive)
+        } finally {
+            closing = false
         }
+    }
+
+    /** Both ways the library has to swipe back, before and since Wear OS 6, end in a plain pop. */
+    fun watch(onSwipedBack: () -> Unit): () -> Unit {
+        val listener = NavController.OnDestinationChangedListener { controller, _, _ ->
+            val shown = controller.currentBackStackEntry?.id
+            if (!closing && shown != null && shown == under) onSwipedBack()
+            under = controller.previousBackStackEntry?.id
+        }
+        navigation.addOnDestinationChangedListener(listener)
+        return { navigation.removeOnDestinationChangedListener(listener) }
     }
 }
 
 @Composable
-private fun Screens(app: AppViewModel, navigation: NavHostController) {
+private fun Screens(app: AppViewModel, navigation: NavHostController, leaving: Leaving) {
+    val haptics = LocalHapticFeedback.current
     val id = listOf(navArgument("id") { type = NavType.StringType })
     fun optional(key: String) = navArgument(key) { type = NavType.StringType; nullable = true; defaultValue = null }
     val to = optional("to")
     fun NavBackStackEntry.text(key: String) = arguments?.getString(key).orEmpty()
     // Each names the screen it closes: the second half of a double tap finds it gone and closes nothing else.
-    fun close(route: String) = navigation.popBackStack(route, inclusive = true)
+    fun close(route: String) = leaving.pop(route, inclusive = true)
     fun toChat() {
         val open = runCatching { navigation.getBackStackEntry("chat/{id}") }.isSuccess
-        navigation.popBackStack(if (open) "chat/{id}" else Routes.Chats, inclusive = false)
+        leaving.pop(if (open) "chat/{id}" else Routes.Chats, inclusive = false)
     }
 
     SwipeDismissableNavHost(navigation, Routes.Chats) {
@@ -234,6 +268,18 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                     onVoice = { navigation.navigate(Routes.voice(chat, replyTo)) { launchSingleTop = true } },
                     onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo, it)) { launchSingleTop = true } },
                     onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
+                    onSuggestion = { navigation.navigate(Routes.suggestion(chat, replyTo)) { launchSingleTop = true } },
+                )
+            }
+        }
+        composable("suggestion/{id}?to={to}", id + to) { entry ->
+            val chat = entry.text("id")
+            val model = sharedChatModel(app, navigation, entry, chat)
+            Page(app, model) {
+                SuggestionScreen(
+                    model, entry.arguments?.getString("to"),
+                    onSent = remember(chat) { { toChat() } },
+                    onClose = { close("suggestion/{id}?to={to}") },
                 )
             }
         }
@@ -285,7 +331,10 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                     "React", reactionChoices(app, model),
                     chosen = message?.reactions?.filter { it.own }?.map { it.key }?.toSet().orEmpty(),
                 ) { key ->
-                    message?.let { app.toggleReaction(chat, it, key) }
+                    message?.let {
+                        haptics.step()
+                        app.toggleReaction(chat, it, key)
+                    }
                     close("reactions/{id}/{message}")
                 }
             }
@@ -297,7 +346,7 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
             val chat = entry.text("id")
             Page(app) {
                 ActionsScreen(
-                    chat, onDone = { close("actions/{id}") }, onLeaveChat = { navigation.popBackStack(Routes.Chats, false) },
+                    chat, onDone = { close("actions/{id}") }, onLeaveChat = { leaving.pop(Routes.Chats, inclusive = false) },
                     onMute = { navigation.navigate(Routes.mute(chat)) { launchSingleTop = true } },
                     onRemind = { navigation.navigate(Routes.remind(chat)) { launchSingleTop = true } },
                 )

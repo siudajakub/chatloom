@@ -68,6 +68,12 @@ void main() {
       PushKind.message,
     );
     expect(pushKindOf({'counts': '{"unread":0}'}), PushKind.countOnly);
+    // A wake of a newer gateway: a count push would clear the badge.
+    expect(pushKindOf({'personal_wake': 'outage'}), PushKind.unknown);
+    expect(
+      pushKindOf({'personal_wake': 'outage', 'event_id': r'$e'}),
+      PushKind.message,
+    );
   });
 
   test(
