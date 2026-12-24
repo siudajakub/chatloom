@@ -234,7 +234,7 @@ def main():
     if paid:
         print('  Debt was paid down; run scripts/check-design-tokens.py --update-baseline to lock it in.')
     if grown and args.strict:
-        print('FAIL design-lint: new raw design values; see client/DESIGN.md')
+        print('FAIL design-lint: new raw design values; see docs/DESIGN.md')
         return 1
     if grown:
         print('REPORT design-lint: new raw design values (report mode, not failing)')

@@ -97,7 +97,7 @@ Network/group visibility, Ignored/Technical categories and private notification 
 
 ## Design system hardening — 2026-10-17
 
-See [`DESIGN.md`](../../DESIGN.md). `scripts/verify-notion-ui.py --update-goldens`: 143 presentation tests PASS, 15 goldens written (10 primitives/component themes dark+light, 5 screens: inbox, conversation, merged conversation, chat details, settings), viewed. The capture test's stale `All chats` tap now targets the current `All networks` dock label; full-graph SDK suites that cannot compile in the harness are excluded there as before. `flutter analyze lib`: 0 errors, 0 warnings, infos only in files outside this change. `verify-personal.py`: PASS including design-lint report (642 legacy hits frozen in `scripts/design-baseline.json`). Real device/account rendering NOT RUN.
+See [`DESIGN.md`](../DESIGN.md). `scripts/verify-notion-ui.py --update-goldens`: 143 presentation tests PASS, 15 goldens written (10 primitives/component themes dark+light, 5 screens: inbox, conversation, merged conversation, chat details, settings), viewed. The capture test's stale `All chats` tap now targets the current `All networks` dock label; full-graph SDK suites that cannot compile in the harness are excluded there as before. `flutter analyze lib`: 0 errors, 0 warnings, infos only in files outside this change. `verify-personal.py`: PASS including design-lint report (642 legacy hits frozen in `scripts/design-baseline.json`). Real device/account rendering NOT RUN.
 
 ## Glass chrome (direction B) — 2026-10-17
 

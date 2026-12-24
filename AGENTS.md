@@ -7,12 +7,12 @@ Najpierw przeczytaj `docs/DEVELOPMENT.md` (izolowany toolchain, jedna operacja F
 Android i macOS rozwijamy razem na `main`. Wspólna aplikacja pozostaje w `lib/`
 i `packages/`; projekty natywne w `android/` oraz `macos/`. Skrypty wydania są
 w `scripts/android/` i `scripts/macos/`, natywne testy macOS w `integration_test/macos/`.
-Mapa i komendy: `README.personal.md`, `android/README.personal.md`, `macos/README.personal.md`.
+Mapa i komendy: `docs/README.personal.md`, `android/README.personal.md`, `macos/README.personal.md`.
 Nie twórz osobnych trwałych gałęzi ani kopii wspólnego klienta dla platform.
 
 ## UI
 
-Każda zmiana UI w `client/` przestrzega [`DESIGN.md`](DESIGN.md) (Notion dark v2).
+Każda zmiana UI w `client/` przestrzega [`docs/DESIGN.md`](docs/DESIGN.md) (Notion dark v2).
 
 - Importuj `package:chatloom/ui/notion/notion.dart`. Kolory i typografia z `context.notion`, odstępy/promienie/rozmiary z `NotionSpace`, `NotionRadius`, `NotionSize`, `NotionType`.
 - Nowe ekrany składaj z prymitywów: `NotionScaffold`, `NotionSectionHeader`, `NotionListRow`, `NotionButton`, `showNotionDialog`, `showNotionSheet`, `NotionEmptyState`, `NotionTextField`. Mapowanie "zamiast X użyj Y" jest w DESIGN.md.
@@ -23,7 +23,7 @@ Każda zmiana UI w `client/` przestrzega [`DESIGN.md`](DESIGN.md) (Notion dark v
 
 ## Ruch (motion)
 
-Pełne API i przykłady: sekcja "Motion" w [`DESIGN.md`](DESIGN.md).
+Pełne API i przykłady: sekcja "Motion" w [`docs/DESIGN.md`](docs/DESIGN.md).
 
 - Tokeny czasu i krzywych tylko z `NotionMotion` (`instant/quick/short/medium/long`, `standard/emphasized/exitFast`, sprężyny `snappy/smooth/bouncy`); bez `Duration(milliseconds: …)` w argumentach `duration:` (lint `motion-duration`).
 - Ekrany nie importują `flutter_animate` ani `skeletonizer` (lint `motion-import`); używają prymitywów: `NotionPressable`, `NotionEntrance` + `NotionEntranceScope`, `NotionFadeThrough`, `NotionMorphSwitcher`, `NotionAnimatedCount`, `NotionSizeReveal`, `NotionPop`, `NotionRowHighlight`, `NotionSkeleton`, `NotionDelayedSpinner`, `NotionTypingDots`, `NotionPulse`, `showNotionCustomDialog`, `showNotionPopover`, `showNotionSheet`.

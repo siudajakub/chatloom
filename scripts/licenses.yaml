@@ -6,7 +6,7 @@
 # This is a config for a license compliance checker script. It runs in CI.
 #
 # To run locally:
-# dart run license_checker check-licenses -c licenses.yaml --problematic
+# dart run license_checker check-licenses -c scripts/licenses.yaml --problematic
 #
 # SPDX license list: https://spdx.org/licenses/
 

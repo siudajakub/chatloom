@@ -20,7 +20,7 @@ It does not install the app or deploy a service.
 
 `personal-checks.yml` runs account-free shared tests and an Android debug compile
 from `main`; that CI build does not use the private release key. Push/Firebase
-setup is described in [the shared client guide](../README.personal.md#konfiguracja-push).
+setup is described in [the shared client guide](../docs/README.personal.md#konfiguracja-push).
 
 The old `scripts/build-personal-release.py` command delegates to the same builder.
 Native macOS files and tools are in `../macos/` and `../scripts/macos/`.

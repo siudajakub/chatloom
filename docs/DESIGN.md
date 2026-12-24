@@ -71,7 +71,7 @@ The logo uses the same language: two glass speech bubbles, Messenger blue
 through `AppConfig.logoAsset` (the glass mark) or
 `AppConfig.logoSilhouetteAsset` (a white silhouette to tint), never as a
 hand-made copy. The rules, files and generator are in
-[`docs/brand/BRAND.md`](docs/brand/BRAND.md).
+[`docs/brand/BRAND.md`](brand/BRAND.md).
 
 ## Tokens
 

@@ -11,7 +11,7 @@ The mark is two round speech bubbles made of glass. A cyan bubble sits
 behind and a Messenger-blue bubble sits in front. The front pane is 88 %
 opaque, so the back one shows through it. Where the two overlap, a bright
 lens forms: two networks woven into one conversation. The style follows the
-app's glass language from [`DESIGN.md`](../../DESIGN.md): translucent panes,
+app's glass language from [`DESIGN.md`](../DESIGN.md): translucent panes,
 a soft top sheen, a hairline edge and rounded shapes with no square corners.
 
 ## Files
