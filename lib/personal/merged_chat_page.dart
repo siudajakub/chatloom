@@ -13,6 +13,7 @@ import 'package:chatloom/pages/chat/chat_emoji_picker.dart';
 import 'package:chatloom/pages/chat/chat_event_list.dart';
 import 'package:chatloom/pages/chat/chat_input_row.dart';
 import 'package:chatloom/pages/chat/chat_message_actions.dart';
+import 'package:chatloom/pages/chat/chat_timeline_preload.dart';
 import 'package:chatloom/pages/chat/chat_wallpaper.dart';
 import 'package:chatloom/pages/chat/compact_composer.dart';
 import 'package:chatloom/pages/chat/composer_dictation.dart';
@@ -268,6 +269,9 @@ class _MergedChatPageState extends State<_MergedChatView>
   List<Event> _locked = const [];
   final _boundaries = <String, bool>{};
   bool _hasMore = false;
+
+  /// The same for the rows on screen, without the [_waiting] sources.
+  bool _shownHasMore = false;
   MergedEvent<Object?>? _recentRoutable;
   final _mergedOf = Expando<MergedEvent<Event>>();
   final _keyRequests = <String, (DateTime, int)>{};
@@ -288,6 +292,37 @@ class _MergedChatPageState extends State<_MergedChatView>
   DateTime? _latestSeen;
   bool _readMarkerResolved = false;
   String? _pendingEvent;
+
+  // Opening: the rows appear once, together, not source by source.
+
+  /// Timelines the inbox tap started reading, until their source is opened.
+  final _preloads = <String, ChatTimelinePreload>{};
+
+  /// Whether the first rows (and the position to open at) are on screen.
+  bool _published = false;
+
+  /// Every source was read, or [openDeadline] is over: show what is there.
+  bool _openDeadlinePassed = false;
+
+  /// The read marker of every source with new messages when it was opened;
+  /// reading moves the room's own marker.
+  final _openedUnread = <String, String>{};
+
+  /// Sources whose history does not reach the others' rows yet, each with
+  /// the time from which its messages are shown. Without them their rows
+  /// would hide everything ([MergedTimelineBuffer.coveredEvents]); older
+  /// messages of theirs are held back until they fit (see [_settleWaiting]).
+  final _waiting = <String, DateTime>{};
+
+  /// Held-back messages belong between rows on screen: the reader decides.
+  bool _waitingReady = false;
+  bool _fillingWaiting = false;
+  bool _fillScheduled = false;
+
+  /// What became of the last fill: it could not page yet (locked, another
+  /// page in flight) and goes on by itself, it failed, or it stopped after
+  /// [_waitingPages].
+  bool _fillPending = false, _fillFailed = false, _fillPaused = false;
 
   @override
   String? animateInEventId;
@@ -397,6 +432,7 @@ class _MergedChatPageState extends State<_MergedChatView>
           room.hasNewMessages &&
           room.notificationCount >= _holdUnreadRows;
     });
+    _adoptPreloads();
     _load();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -418,6 +454,11 @@ class _MergedChatPageState extends State<_MergedChatView>
     // The store hands out a new group object on every read; only a change of
     // the sources is worth re-merging the history (and rebuilding the rows).
     _routingCache = null;
+    // Navigated to again while showing this person: nothing adopts a preload.
+    for (final member in group.members) {
+      final room = personal.client.getRoomById(member.roomId);
+      if (room != null) ChatTimelinePreload.discardFor(room);
+    }
     if (!samePersonMembers(oldWidget.group, widget.group)) {
       final members = {for (final m in widget.group.members) m.roomId};
       for (final roomId in timelines.keys.toList()) {
@@ -425,6 +466,7 @@ class _MergedChatPageState extends State<_MergedChatView>
           timelines.remove(roomId)?.cancelSubscriptions();
         }
       }
+      _waiting.removeWhere((roomId, _) => !members.contains(roomId));
       _dropRemovedSources();
       _recomputeMerged();
       _markSeen();
@@ -497,6 +539,7 @@ class _MergedChatPageState extends State<_MergedChatView>
       scrollToEventIdMarker == null &&
       _pendingEvent == null &&
       !_hold.value &&
+      _waiting.isEmpty &&
       scrollController.hasClients;
 
   void _maybeBoundTimelines() {
@@ -750,37 +793,244 @@ class _MergedChatPageState extends State<_MergedChatView>
     }
   }
 
-  void _recomputeMerged() {
+  /// Whether [t] can still bring older messages. A chat that never had any
+  /// has nothing to page, whatever the SDK says about an empty timeline.
+  static bool _pageable(Timeline t) =>
+      t.canRequestHistory && !(t.events.isEmpty && t.room.prev_batch == null);
+
+  /// How far back [t] is loaded, whatever its events draw; null when empty.
+  static DateTime? _coverage(Timeline t) {
+    final loaded = t.events.lastOrNull?.originServerTs;
+    final row = t.events.lastWhereOrNull(isMergedChatRow)?.originServerTs;
+    return loaded == null || (row != null && row.isBefore(loaded))
+        ? row
+        : loaded;
+  }
+
+  /// The merged history of the loaded sources. A source in [waiting] only
+  /// adds its messages from that time on and does not hold the others back.
+  MergedTimelineBuffer<Event> _merge(Map<String, DateTime> waiting) {
     final buffer = MergedTimelineBuffer<Event>(group.members);
-    _boundaries.clear();
     for (final member in group.members) {
       final t = timelines[member.roomId];
       if (t == null) {
         buffer.addPage(member: member, events: const [], hasMore: false);
         continue;
       }
+      final from = waiting[member.roomId];
+      final hasMore = from == null && _pageable(t);
       buffer.addPage(
         member: member,
         events: t.events
-            .where(isMergedChatRow)
+            .where(
+              (e) =>
+                  isMergedChatRow(e) &&
+                  (from == null || !e.originServerTs.isBefore(from)),
+            )
             .map((e) => _mergedFor(e, member)),
-        hasMore: t.canRequestHistory,
-        cursor: t.canRequestHistory
-            ? t.events.lastOrNull?.eventId ?? 'initial'
-            : null,
+        hasMore: hasMore,
+        cursor: hasMore ? t.events.lastOrNull?.eventId ?? 'initial' : null,
+        coveredThrough: from == null ? _coverage(t) : null,
       );
-      _sourceBoundaries(t.events, _boundaries);
     }
-    _rows = [for (final merged in buffer.coveredEvents.reversed) merged.value];
+    return buffer;
+  }
+
+  void _recomputeMerged() {
+    _boundaries.clear();
+    for (final member in group.members) {
+      final t = timelines[member.roomId];
+      if (t != null) _sourceBoundaries(t.events, _boundaries);
+    }
+    final buffer = _merge(const {});
+    if (_published) _updateWaiting(buffer);
+    final shown = _waiting.isEmpty ? buffer : _merge(_waiting);
+    _rows = [for (final merged in shown.coveredEvents.reversed) merged.value];
     _locked = [
       for (final row in _rows)
         if (isUndecryptable(row)) row,
     ];
     _hasMore = buffer.hasMore;
+    _shownHasMore = shown.hasMore;
     _recentRoutable = buffer.events.lastWhereOrNull(
       (event) => !event.isOutgoing || event.value.status.isSent,
     );
     _listRevision++;
+  }
+
+  /// Marks a source that is not read yet; replaced as soon as rows show.
+  static final _unknownFrom = DateTime.utc(9999);
+
+  /// One source without a drawable message (or with a single one) proves no
+  /// common history, and the whole conversation would be empty. Such sources
+  /// wait: the others are shown at once and the header says what is missing.
+  void _updateWaiting(MergedTimelineBuffer<Event> buffer) {
+    if (buffer.events.isEmpty ||
+        (_waiting.isEmpty && buffer.coveredEvents.isNotEmpty)) {
+      return;
+    }
+    while (true) {
+      final rows = _merge(_waiting).coveredEvents;
+      if (rows.isNotEmpty) {
+        final after = rows.last.timestamp.add(const Duration(milliseconds: 1));
+        _waiting.updateAll((_, from) => from == _unknownFrom ? after : from);
+        return;
+      }
+      Timeline? blocking;
+      DateTime? from;
+      for (final t in timelines.values) {
+        if (_waiting.containsKey(t.room.id) || !_pageable(t)) continue;
+        final coverage = _coverage(t);
+        if (blocking == null ||
+            (from != null && (coverage == null || coverage.isAfter(from)))) {
+          blocking = t;
+          from = coverage;
+        }
+      }
+      if (blocking == null) return;
+      _waiting[blocking.room.id] = from ?? _unknownFrom;
+      _waitingReady = false;
+      _resetFill();
+      _scheduleFill();
+    }
+  }
+
+  /// Pages the waiting sources after the frame that shows the others.
+  void _scheduleFill() {
+    if (_fillScheduled || _fillingWaiting) return;
+    _fillScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _fillScheduled = false;
+      if (mounted) unawaited(_fillWaiting());
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// Pages of the waiting sources before the reader is asked to go on.
+  static const int _waitingPages = 6;
+
+  Future<void> _fillWaiting() async {
+    // While sources are still being read, the end of [_load] comes back.
+    if (_fillingWaiting || loading || _waiting.isEmpty) return;
+    setState(() {
+      _fillingWaiting = true;
+      _resetFill();
+    });
+    // The rows are still being positioned.
+    while (_hold.value) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    _settleWaiting();
+    var pages = 0;
+    while (_waiting.isNotEmpty && !_waitingReady && !loading) {
+      if (pages == _waitingPages) {
+        _fillPaused = true;
+        break;
+      }
+      final page = await _requestPage(waiting: true);
+      if (!mounted) return;
+      if (page == _HistoryPage.skipped) {
+        _fillPending = true;
+        break;
+      }
+      if (page == _HistoryPage.failed) {
+        _fillFailed = true;
+        break;
+      }
+      if (page == _HistoryPage.none) {
+        _fillPaused = true;
+        break;
+      }
+      pages++;
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+      _settleWaiting();
+    }
+    setState(() {
+      _fillingWaiting = false;
+      // The list may load older messages by itself again.
+      _listRevision++;
+    });
+    if (_fillPending) _resumeFill();
+  }
+
+  void _resetFill() => _fillPending = _fillFailed = _fillPaused = false;
+
+  /// Goes on with [_fillPending] once the other page is in and the app is
+  /// unlocked. Both draw a frame; it is only looked at then, no frame is
+  /// asked for (the lock layer has no hook, see [SeenChatNotifications]).
+  void _resumeFill() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_fillPending) return;
+      if (historyLoading || !PersonalPrivacy.surfaceUnlocked || !_stillHere()) {
+        _resumeFill();
+      } else {
+        unawaited(_fillWaiting());
+      }
+    });
+  }
+
+  /// Takes the waiting sources in once their history reaches the topmost row
+  /// on screen and none of their messages would land between visible rows;
+  /// otherwise the header offers them ([_waitingReady]).
+  void _settleWaiting() {
+    if (_waiting.isEmpty || loading || _hold.value) return;
+    final top = _visibleAnchor()?.$1;
+    if (top == null) return;
+    final rows = _merge(const {}).coveredEvents.reversed.toList();
+    final index = rows.indexWhere((row) => _rowKey(row.value) == top);
+    if (index < 0) {
+      // The reader went further back than the waiting sources reach.
+      if (_waitingReady) setState(() => _waitingReady = false);
+      if (!_fillPending && !_fillFailed && !_fillPaused) _scheduleFill();
+      return;
+    }
+    final shown = {for (final row in _rows) _rowKey(row)};
+    // Newer than every row shown: these follow at the bottom, like arrivals.
+    final between = rows
+        .take(index)
+        .skipWhile((row) => !shown.contains(_rowKey(row.value)));
+    if (between.every((row) => shown.contains(_rowKey(row.value)))) {
+      _adoptWaiting();
+    } else if (!_waitingReady) {
+      setState(() => _waitingReady = true);
+    }
+  }
+
+  void _adoptWaiting() {
+    final anchor = _scrollAnchor();
+    setState(() {
+      _waiting.clear();
+      _waitingReady = false;
+      _resetFill();
+      _recomputeMerged();
+      _markSeen();
+      if (readMarkerEventId == null) {
+        _readMarkerResolved = false;
+        _resolveReadMarker();
+      }
+    });
+    _keepAnchor(anchor);
+    _scheduleVisibilityScan();
+  }
+
+  /// One older page for a jump the reader asked for. The list moves anyway,
+  /// so waiting sources are taken in as soon as there is common history.
+  Future<void> _pageForJump() async {
+    bool adopt() {
+      if (_waiting.isEmpty ||
+          loading ||
+          _merge(const {}).coveredEvents.isEmpty) {
+        return false;
+      }
+      _adoptWaiting();
+      return true;
+    }
+
+    if (adopt()) return;
+    await _requestPage(waiting: _waiting.isNotEmpty);
+    if (mounted) adopt();
   }
 
   /// Bookkeeping for live arrivals: only rows newer than everything seen
@@ -823,9 +1073,9 @@ class _MergedChatPageState extends State<_MergedChatView>
     _readMarkerResolved = true;
     Event? oldestUnread;
     for (final t in timelines.values) {
-      final room = t.room;
-      if (!room.hasNewMessages || room.fullyRead.isEmpty) continue;
-      final readIndex = t.events.indexWhere((e) => e.eventId == room.fullyRead);
+      final fullyRead = _openedUnread[t.room.id];
+      if (fullyRead == null || _waiting.containsKey(t.room.id)) continue;
+      final readIndex = t.events.indexWhere((e) => e.eventId == fullyRead);
       if (readIndex <= 0) continue;
       for (var i = readIndex - 1; i >= 0; i--) {
         final e = t.events[i];
@@ -873,35 +1123,19 @@ class _MergedChatPageState extends State<_MergedChatView>
       for (final source in sources) {
         if (!source.sendable) _inactive.add(source.member.roomId);
       }
-      await Future.wait(
-        group.members.map((member) async {
-          if (timelines.containsKey(member.roomId)) return;
-          // Left, deleted or only invited, or shown by another person.
-          if (_inactive.contains(member.roomId)) return;
-          final room = personal.client.getRoomById(member.roomId);
-          if (room == null || member.accountId != personal.client.userID) {
-            unavailable.add(member.roomId);
-            return;
-          }
-          try {
-            final timeline = await room.getTimeline(
-              onNewEvent: () => _liveUpdatePending = true,
-              onUpdate: _timelineChanged,
-            );
-            if (!mounted) {
-              timeline.cancelSubscriptions();
-              return;
-            }
-            timelines[member.roomId] = timeline;
-            _requestKeys(timeline);
-            _recomputeMerged();
-            _markSeen();
-            setState(() {});
-          } catch (_) {
-            unavailable.add(member.roomId);
-          }
-        }),
-      );
+      final opened = Future.wait([
+        for (final member in group.members)
+          // Not one that was left, deleted or only invited, or that another
+          // person shows.
+          if (!_inactive.contains(member.roomId)) _openSource(member),
+      ]);
+      if (!_published) {
+        await opened.timeout(openDeadline, onTimeout: () => const []);
+        if (!mounted) return;
+        _openDeadlinePassed = true;
+        _publish();
+      }
+      await opened;
       if (!mounted) return;
       _restoreDraft();
       _draftRestored = true;
@@ -923,20 +1157,154 @@ class _MergedChatPageState extends State<_MergedChatView>
           'A source could not be opened. The send network remains unchanged.';
     }
     if (!mounted) return;
-    final firstLoad = !_readMarkerResolved;
-    _resolveReadMarker();
     _applyInitialSource();
     setState(() => loading = false);
+    // Nothing to show: the page says so.
+    if (!_published) _publish(empty: true);
+    _scheduleVisibilityScan();
+    if (_waiting.isNotEmpty) _scheduleFill();
+    unawaited(_revealPendingEvent());
+  }
+
+  /// How long the first rows wait for a slow source. The page shows its
+  /// placeholder meanwhile; after that the others open without it.
+  static const Duration openDeadline = Duration(milliseconds: 400);
+
+  /// Takes over what the inbox tap already read. With every source there,
+  /// the page's first frame has its rows.
+  void _adoptPreloads() {
+    final rooms = mergedChatRooms(personal, group);
+    for (final preload in ChatTimelinePreload.takeAll(rooms.values)) {
+      _preloads[preload.room.id] = preload;
+    }
+    if (rooms.isEmpty ||
+        !rooms.keys.every((roomId) {
+          final timeline = _preloads[roomId]?.timeline;
+          return timeline != null && !_lacksRow(timeline);
+        })) {
+      return;
+    }
+    for (final preload in _preloads.values) {
+      preload.adopt(
+        onUpdate: _timelineChanged,
+        onNewEvent: () => _liveUpdatePending = true,
+      );
+      _addTimeline(preload.timeline!);
+    }
+    _preloads.clear();
+    _publish();
+  }
+
+  void _addTimeline(Timeline timeline) {
+    final room = timeline.room;
+    timelines[room.id] = timeline;
+    if (room.hasNewMessages && room.fullyRead.isNotEmpty) {
+      _openedUnread.putIfAbsent(room.id, () => room.fullyRead);
+    }
+  }
+
+  static bool _lacksRow(Timeline t) =>
+      _pageable(t) && !t.events.any(isMergedChatRow);
+
+  /// Stored pages read for a source without a drawable message before the
+  /// first rows are shown.
+  static const int _storedPages = 4;
+
+  Future<void> _openSource(ConversationRef member) async {
+    final roomId = member.roomId;
+    if (timelines.containsKey(roomId)) {
+      _requestKeys(timelines[roomId]!);
+      return;
+    }
+    final preload = _preloads.remove(roomId);
+    final room = personal.client.getRoomById(roomId);
+    if (room == null || member.accountId != personal.client.userID) {
+      preload?.discard();
+      unavailable.add(roomId);
+      return;
+    }
+    preload?.adopt(
+      onUpdate: _timelineChanged,
+      onNewEvent: () => _liveUpdatePending = true,
+    );
+    try {
+      Timeline? timeline;
+      try {
+        timeline = await preload?.future;
+      } catch (_) {
+        // Read again below; that failure is the one shown.
+      }
+      timeline ??= await room.getTimeline(
+        onNewEvent: () => _liveUpdatePending = true,
+        onUpdate: _timelineChanged,
+      );
+      if (!mounted) {
+        timeline.cancelSubscriptions();
+        return;
+      }
+      _addTimeline(timeline);
+      _requestKeys(timeline);
+      try {
+        for (var page = 0; page < _storedPages; page++) {
+          if (!mounted ||
+              !_lacksRow(timeline) ||
+              !await timeline.requestStoredHistory(historyCount: 50)) {
+            break;
+          }
+        }
+      } catch (_) {
+        // The source stays as far as it was read; it waits below.
+      }
+    } catch (_) {
+      unavailable.add(roomId);
+      _waiting.remove(roomId);
+    }
+    if (!mounted) return;
+    if (!_published) {
+      if (_openDeadlinePassed) _publish();
+      return;
+    }
+    setState(() {
+      _recomputeMerged();
+      _markSeen();
+    });
+  }
+
+  /// Shows the first rows, once, at the position they are opened at. Sources
+  /// still being read wait (see [_waiting]). Without any row nothing happens
+  /// until the next source is read, or all are ([empty]).
+  void _publish({bool empty = false}) {
+    if (!empty && _merge(const {}).events.isEmpty) return;
+    _published = true;
+    if (!empty) {
+      final pending = [
+        for (final member in group.members)
+          if (!timelines.containsKey(member.roomId) &&
+              !_inactive.contains(member.roomId) &&
+              !unavailable.contains(member.roomId) &&
+              _openDeadlinePassed &&
+              loading)
+            member.roomId,
+      ];
+      for (final roomId in pending) {
+        _waiting[roomId] = _unknownFrom;
+      }
+    }
+    _recomputeMerged();
+    _markSeen();
+    _resolveReadMarker();
+    // During initState the first build follows anyway.
+    if (_openDeadlinePassed || empty) setState(() {});
     _openProbe
       ..mark('timeline')
       ..markAfterFrame('rows');
     _scheduleVisibilityScan();
-    if (firstLoad && _pendingEvent == null) {
+    if (_pendingEvent == null) {
       unawaited(_openAtUnread());
     } else {
       _hold.value = false;
+      _scheduleVisibilityScan();
     }
-    unawaited(_revealPendingEvent());
   }
 
   // ---------------------------------------------------------------------
@@ -976,7 +1344,10 @@ class _MergedChatPageState extends State<_MergedChatView>
         });
       }
     } finally {
-      if (mounted) _hold.value = false;
+      if (mounted) {
+        _hold.value = false;
+        _scheduleVisibilityScan();
+      }
     }
   }
 
@@ -994,7 +1365,7 @@ class _MergedChatPageState extends State<_MergedChatView>
       if (readMarkerEventId == null || !_hasMore || historyError != null) {
         break;
       }
-      await requestHistory();
+      await _pageForJump();
       if (!mounted) return;
     }
     final mentions = conversationUnreadMentions(
@@ -1040,7 +1411,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         return;
       }
       if (historyError != null) break;
-      await requestHistory();
+      await _pageForJump();
       if (!mounted) return;
     }
     _notify('Couldn’t load messages from that day.');
@@ -1082,7 +1453,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         return;
       }
       if (!_hasMore || historyError != null) break;
-      await requestHistory();
+      await _pageForJump();
       if (!mounted) return;
     }
     if (!mounted) return;
@@ -1213,7 +1584,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         return;
       }
       if (!_hasMore || historyError != null) break;
-      await requestHistory();
+      await _pageForJump();
       if (!mounted) return;
     }
     final source = widget.initialSourceRoomId;
@@ -1270,11 +1641,17 @@ class _MergedChatPageState extends State<_MergedChatView>
     return box.localToGlobal(Offset.zero).dy;
   }
 
+  /// The row to keep in place while rows change; null at the bottom, where
+  /// new messages push the list up.
+  (String, double)? _scrollAnchor() =>
+      scrollController.hasClients && scrollController.offset > 80
+      ? _visibleAnchor()
+      : null;
+
   void _applyTimelineChange() {
-    if (!mounted) return;
-    final anchor = scrollController.hasClients && scrollController.offset > 80
-        ? _visibleAnchor()
-        : null;
+    // Before the first rows are shown they are collected, not drawn.
+    if (!mounted || !_published) return;
+    final anchor = _scrollAnchor();
     _recomputeMerged();
     // Only the update that brought a message animates it; any later update
     // (status, decryption, edits) must not replay it on a rebuilt row.
@@ -1309,6 +1686,10 @@ class _MergedChatPageState extends State<_MergedChatView>
     }
     setState(() {});
     _scheduleVisibilityScan();
+    _keepAnchor(anchor);
+  }
+
+  void _keepAnchor((String, double)? anchor) {
     if (anchor == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !scrollController.hasClients) return;
@@ -1357,16 +1738,23 @@ class _MergedChatPageState extends State<_MergedChatView>
   /// event per room. Rows built ahead in the cache extent are not visible
   /// and are picked up by the scroll-driven pass once they appear.
   void _observeVisibleRows() {
+    if (mounted) _settleWaiting();
     // Local only: clears every member's notification at the newest message.
+    // A source with messages held back is open all the same.
     if (mounted) {
       SeenChatNotifications.seen(
         context,
         [for (final timeline in timelines.values) timeline.room],
+        held: _waiting.keys,
         atBottom: () =>
-            scrollController.hasClients && scrollController.offset <= 1,
+            !_hold.value &&
+            scrollController.hasClients &&
+            scrollController.offset <= 1,
       );
     }
+    // Nothing is seen while the list is still being positioned, invisible.
     if (!mounted ||
+        _hold.value ||
         !PersonalPrivacy.surfaceUnlocked ||
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
         ModalRoute.of(context)?.isCurrent == false ||
@@ -1382,6 +1770,8 @@ class _MergedChatPageState extends State<_MergedChatView>
       if (entry.key < 0 || entry.key >= _rows.length) continue;
       final event = _rows[entry.key];
       if (!event.eventId.startsWith(r'$')) continue;
+      // Reading its newest message would read the ones held back.
+      if (_waiting.containsKey(event.room.id)) continue;
       final box = entry.value.context.findRenderObject();
       if (box is! RenderBox || !box.hasSize || !box.attached) continue;
       final rect = box.localToGlobal(Offset.zero) & box.size;
@@ -1568,8 +1958,7 @@ class _MergedChatPageState extends State<_MergedChatView>
   // ConversationTimelineSource.
 
   @override
-  List<Event>? get conversationEvents =>
-      timelines.isEmpty && loading ? null : _rows;
+  List<Event>? get conversationEvents => !_published && loading ? null : _rows;
 
   @override
   Timeline? timelineFor(Event event) => timelines[event.room.id];
@@ -1611,7 +2000,7 @@ class _MergedChatPageState extends State<_MergedChatView>
   Set<String> get bigEmojis => ChatController.defaultBigEmojis;
 
   @override
-  bool get canLoadHistory => _hasMore;
+  bool get canLoadHistory => _waiting.isEmpty ? _hasMore : _shownHasMore;
 
   @override
   bool get isLoadingHistory => historyLoading;
@@ -1620,45 +2009,51 @@ class _MergedChatPageState extends State<_MergedChatView>
   bool get autoLoadHistory =>
       historyError == null &&
       !historyLoading &&
+      // [_fillWaiting] goes first.
+      (_waiting.isEmpty ||
+          !(_fillingWaiting || _fillScheduled || _fillPending)) &&
       PersonalPrivacy.surfaceUnlocked;
 
   /// Pages only the sources that limit the merged history (the newest
   /// "oldest loaded" event), in parallel, so one long source does not hold
-  /// the others back.
+  /// the others back. [_waiting] sources have their own way ([_fillWaiting]).
   @override
   Future<void> requestHistory([dynamic _]) async {
-    if (historyLoading ||
-        !PersonalPrivacy.surfaceUnlocked ||
-        !_stillHere() ||
-        !_hasMore) {
-      return;
+    final page = await _requestPage(waiting: false);
+    // The reader goes on: so do the waiting sources.
+    if (mounted && _fillPaused && page == _HistoryPage.loaded) _scheduleFill();
+  }
+
+  /// One older page of the [waiting] sources, or of all the others.
+  Future<_HistoryPage> _requestPage({required bool waiting}) async {
+    if (historyLoading || !PersonalPrivacy.surfaceUnlocked || !_stillHere()) {
+      return _HistoryPage.skipped;
     }
+    if (!_hasMore) return _HistoryPage.none;
     final privacyGeneration = PersonalPrivacy.surfaceGeneration;
     final generation = _generation;
-    // The merged history is complete only down to the newest "oldest loaded
-    // row" of a source with more history; that source (or one without any
-    // row yet) is the one to page.
-    DateTime? oldestRow(Timeline t) =>
-        t.events.lastWhereOrNull(isMergedChatRow)?.originServerTs;
+    // The merged history is complete only down to the newest "loaded back
+    // to" of a source with more history; that source (or an empty one) is
+    // the one to page.
     final pageable = [
       for (final t in timelines.values)
-        if (t.canRequestHistory) t,
+        if (_pageable(t) && _waiting.containsKey(t.room.id) == waiting) t,
     ];
     DateTime? frontier;
     for (final t in pageable) {
-      final oldest = oldestRow(t);
+      final oldest = _coverage(t);
       if (oldest != null && (frontier == null || oldest.isAfter(frontier))) {
         frontier = oldest;
       }
     }
     final sources = [
       for (final t in pageable)
-        if (oldestRow(t) == null ||
+        if (_coverage(t) == null ||
             frontier == null ||
-            !oldestRow(t)!.isBefore(frontier))
+            !_coverage(t)!.isBefore(frontier))
           t,
     ];
-    if (sources.isEmpty) return;
+    if (sources.isEmpty) return _HistoryPage.none;
     setState(() {
       historyLoading = true;
       historyError = null;
@@ -1675,7 +2070,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         try {
           await t.requestHistory(historyCount: 50);
           _requestKeys(t);
-          if (t.canRequestHistory &&
+          if (_pageable(t) &&
               before ==
                   (
                     t.events.length,
@@ -1689,7 +2084,7 @@ class _MergedChatPageState extends State<_MergedChatView>
         }
       }),
     );
-    if (!mounted) return;
+    if (!mounted) return _HistoryPage.skipped;
     final current =
         generation == _generation &&
         PersonalPrivacy.surfaceGeneration == privacyGeneration &&
@@ -1706,6 +2101,9 @@ class _MergedChatPageState extends State<_MergedChatView>
       _recomputeMerged();
       _markSeen();
     });
+    if (!failed && !stalled) return _HistoryPage.loaded;
+    // Behind the lock or in the background a request may simply be cut off.
+    return current ? _HistoryPage.failed : _HistoryPage.skipped;
   }
 
   @override
@@ -3437,6 +3835,9 @@ class _MergedChatPageState extends State<_MergedChatView>
     for (final t in timelines.values) {
       t.cancelSubscriptions();
     }
+    for (final preload in _preloads.values) {
+      preload.discard();
+    }
     _draftTimer?.cancel();
     _scrollScanTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -3451,6 +3852,43 @@ class _MergedChatPageState extends State<_MergedChatView>
 
   // ---------------------------------------------------------------------
   // Build.
+
+  /// Says which networks are missing from the rows below, and why.
+  Widget _waitingNotice() {
+    final networks = {
+      for (final member in group.members)
+        if (_waiting.containsKey(member.roomId))
+          notionNetworkLabel(member.network),
+    }.join(', ');
+    final stopped = !loading && !_fillingWaiting && !_fillScheduled;
+    final failed = stopped && _fillFailed;
+    final paused = stopped && _fillPaused;
+    final busy = !_waitingReady && !failed && !paused;
+    return ChatAppBarListTile(
+      key: const ValueKey('merged_waiting_sources'),
+      leading: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: NotionSpace.md),
+        child: busy
+            ? const NotionDelayedSpinner(size: NotionSize.iconSm)
+            : const Icon(Icons.info_outline, size: NotionSize.iconSm),
+      ),
+      title: _waitingReady
+          ? 'Older $networks messages are ready.'
+          : busy
+          ? 'Loading $networks messages…'
+          : failed
+          ? 'Older $networks messages didn’t load.'
+          : 'Older $networks messages aren’t loaded yet.',
+      trailing: _waitingReady
+          ? TextButton(onPressed: _adoptWaiting, child: const Text('Show'))
+          : busy
+          ? null
+          : TextButton(
+              onPressed: () => unawaited(_fillWaiting()),
+              child: Text(failed ? 'Retry' : 'Load'),
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3477,7 +3915,9 @@ class _MergedChatPageState extends State<_MergedChatView>
         ? UndecryptableChatHint.heightFor(MediaQuery.textScalerOf(context))
         : 0.0;
     final bottomHeight =
-        (notice == null ? 0.0 : ChatAppBarListTile.fixedHeight) + hintHeight;
+        (notice == null ? 0.0 : ChatAppBarListTile.fixedHeight) +
+        (_waiting.isEmpty ? 0.0 : ChatAppBarListTile.fixedHeight) +
+        hintHeight;
     final searching = _searching;
     final page = PopScope(
       canPop:
@@ -3633,6 +4073,7 @@ class _MergedChatPageState extends State<_MergedChatView>
                             ],
                           ),
                         ),
+                      if (_waiting.isNotEmpty) _waitingNotice(),
                       if (lockedCount > 0)
                         UndecryptableChatHint(
                           count: lockedCount,
@@ -3842,6 +4283,10 @@ class _MergedListGateState extends State<_MergedListGate> {
   @override
   Widget build(BuildContext context) => _child;
 }
+
+/// What a request for older messages came to: not made (locked, another one in
+/// flight), nothing left to ask, a page that came in, or a failure.
+enum _HistoryPage { skipped, none, loaded, failed }
 
 /// What one merged send took from the composer (see `_MergedChatPageState`).
 class _MergedSent {

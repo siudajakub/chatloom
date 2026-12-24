@@ -41,8 +41,9 @@ import 'package:personal_core/personal_core.dart' show PersonGroup;
 class _OpenConversation {
   final BuildContext context;
   List<Room> rooms;
+  Set<String> held;
   bool Function() atBottom;
-  _OpenConversation(this.context, this.rooms, this.atBottom);
+  _OpenConversation(this.context, this.rooms, this.held, this.atBottom);
 }
 
 class _VisibilityObserver with WidgetsBindingObserver {
@@ -89,24 +90,29 @@ abstract final class SeenChatNotifications {
   static bool _scheduled = false;
 
   /// The conversation page at [context] shows [rooms]; [atBottom] tells
-  /// whether their newest message is on screen. Coalesced into one check
-  /// after the frame, when the page is still the current route.
+  /// whether their newest message is on screen. The room ids in [held] are
+  /// open too (their pushes stay silent), but the page still holds messages
+  /// of theirs back, so nothing of theirs is cleared. Coalesced into one
+  /// check after the frame, when the page is still the current route.
   static void seen(
     BuildContext context,
     Iterable<Room> rooms, {
     required bool Function() atBottom,
+    Iterable<String> held = const [],
   }) {
     if (kIsWeb) return;
     final list = List<Room>.unmodifiable(rooms);
+    final heldIds = held.toSet();
     final existing = _open.firstWhereOrNull(
       (entry) => identical(entry.context, context),
     );
     if (existing != null) {
       existing
         ..rooms = list
+        ..held = heldIds
         ..atBottom = atBottom;
     } else {
-      _open.add(_OpenConversation(context, list, atBottom));
+      _open.add(_OpenConversation(context, list, heldIds, atBottom));
       if (_open.length > _maxOpen) _open.removeAt(0);
     }
     _watch();
@@ -190,9 +196,13 @@ abstract final class SeenChatNotifications {
         bottom = false;
       }
       if (!bottom) continue;
-      final shown = {for (final room in entry.rooms) room.id};
+      final shown = {
+        for (final room in entry.rooms)
+          if (!entry.held.contains(room.id)) room.id,
+      };
       final people = <String>{};
       for (final room in entry.rooms) {
+        if (!shown.contains(room.id)) continue;
         final clientName = room.client.clientName;
         // The merge is looked up only when something new is seen here.
         if (!clear(

@@ -303,6 +303,43 @@ void main() {
       expect(buffer.hasMore, isFalse);
       expect(buffer.cursorFor(wa), isNull);
     });
+    test('coverage counts what was read, not only what merges', () {
+      final buffer = MergedTimelineBuffer<String>([wa, ig]);
+      buffer.addPage(
+        member: wa,
+        events: [
+          event(wa, 5),
+          event(wa, 30, id: 'old'),
+        ],
+        hasMore: true,
+        cursor: 'opaque-a',
+      );
+      buffer.addPage(
+        member: ig,
+        events: const [],
+        hasMore: true,
+        cursor: 'opaque-b',
+      );
+      expect(buffer.coveredEvents, isEmpty);
+      // Ten minutes of reactions: nothing of ig is missing until there.
+      buffer.addPage(
+        member: ig,
+        events: const [],
+        hasMore: true,
+        cursor: 'opaque-c',
+        coveredThrough: now.subtract(const Duration(minutes: 10)),
+      );
+      expect(buffer.coveredEvents.map((e) => e.source.conversation), [wa]);
+      // It never shortens what is already covered.
+      buffer.addPage(
+        member: ig,
+        events: const [],
+        hasMore: true,
+        cursor: 'opaque-d',
+        coveredThrough: now,
+      );
+      expect(buffer.coveredEvents, hasLength(1));
+    });
     test('same event ID on two networks remains two distinct events', () {
       final buffer = MergedTimelineBuffer<String>([wa, ig]);
       buffer.addPage(member: wa, events: [event(wa, 0)], hasMore: false);

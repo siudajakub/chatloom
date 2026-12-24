@@ -81,15 +81,37 @@ class Timeline {
   bool _fetchedAllDatabaseEvents = false;
   String? _lastDatabaseEventId;
 
-  Future<List<Event>> _olderDatabaseEvents(int count) async {
-    if (count <= 0) return const [];
+  /// Fork: changes whenever the stored history changed behind this timeline's
+  /// back (a limited sync replaced it, another reader stored an older page).
+  /// A database read that overlaps such a change is read again.
+  int _storedHistoryEpoch = 0;
+
+  /// Fork: the next older page starts from the database again, right after
+  /// the oldest event held here, so a page stored by someone else is shown
+  /// in its place instead of being skipped.
+  void _storedHistoryChanged() {
+    _storedHistoryEpoch++;
+    if (isFragmentedTimeline) return;
+    _lastDatabaseEventId = null;
+    _fetchedAllDatabaseEvents = false;
+  }
+
+  Future<({List<Event> events, String? lastId, bool atEnd})>
+  _olderDatabaseEvents(int count) async {
+    if (count <= 0) {
+      return (
+        events: const <Event>[],
+        lastId: _lastDatabaseEventId,
+        atEnd: _fetchedAllDatabaseEvents,
+      );
+    }
     // Event count is not an offset: SENDING is appended outside the DB limit,
     // and missing records or a concurrent sync can shift that count further.
     final ids = await room.client.database.getEventIdList(room);
-    final oldest =
+    var lastId =
         _lastDatabaseEventId ??
         events.where((e) => e.status.isSynced).lastOrNull?.eventId;
-    var offset = oldest == null ? 0 : ids.indexOf(oldest) + 1;
+    var offset = lastId == null ? 0 : ids.indexOf(lastId) + 1;
     final existing = events.map((e) => e.eventId).toSet();
     final result = <Event>[];
     // Missing stored rows still consume IDs, never imply remote EOF.
@@ -105,12 +127,71 @@ class Timeline {
       result.addAll(
         batch.whereType<Event>().where((e) => existing.add(e.eventId)),
       );
-      _lastDatabaseEventId = ids[end - 1];
+      lastId = ids[end - 1];
       offset = end;
       if (result.isNotEmpty) break;
     }
-    _fetchedAllDatabaseEvents = offset >= ids.length;
-    return result;
+    return (events: result, lastId: lastId, atEnd: offset >= ids.length);
+  }
+
+  /// Adds the next older stored page. True when it brought events; false
+  /// when the database holds nothing older ([_fetchedAllDatabaseEvents]) or
+  /// kept changing meanwhile.
+  Future<bool> _addOlderDatabaseEvents(int count) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) {
+        // The history is being rewritten: read it after that writer is done.
+        await room.client.database.transaction(() async {});
+      }
+      final epoch = _storedHistoryEpoch;
+      final page = await _olderDatabaseEvents(count);
+      if (epoch != _storedHistoryEpoch) continue;
+      await _loadSenders(page.events);
+      if (epoch != _storedHistoryEpoch) continue;
+      // No await from here on: nothing may land between the two halves.
+      _lastDatabaseEventId = page.lastId;
+      _fetchedAllDatabaseEvents = page.atEnd;
+      if (page.events.isEmpty) return false;
+      page.events.forEach(addAggregatedEvent);
+      final startIndex = events.length;
+      events.addAll(page.events);
+      for (var i = startIndex; i < events.length; i++) {
+        onInsert?.call(i);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /// Loads the members who sent [page] from the database, each once, so its
+  /// rows have their names on the first frame.
+  Future<void> _loadSenders(Iterable<Event> page) async {
+    for (final senderId in page.map((event) => event.senderId).toSet()) {
+      if (room.getState(EventTypes.RoomMember, senderId) != null) continue;
+      final dbUser = await room.client.database.getUser(senderId, room);
+      if (dbUser != null) room.setState(dbUser);
+    }
+  }
+
+  /// Fork: like [requestHistory], from the local database only. Returns
+  /// whether older events were added.
+  Future<bool> requestStoredHistory({
+    int historyCount = Room.defaultHistoryCount,
+  }) async {
+    if (isRequestingHistory ||
+        isFragmentedTimeline ||
+        _fetchedAllDatabaseEvents) {
+      return false;
+    }
+    isRequestingHistory = true;
+    var added = false;
+    try {
+      added = await _addOlderDatabaseEvents(historyCount);
+    } finally {
+      isRequestingHistory = false;
+      if (added) onUpdate?.call();
+    }
+    return added;
   }
 
   bool get canRequestHistory {
@@ -187,14 +268,14 @@ class Timeline {
   }) async {
     onUpdate?.call();
 
-    final previousDatabaseId = _lastDatabaseEventId;
-    final previousDatabaseEnd = _fetchedAllDatabaseEvents;
     try {
+      if (direction == Direction.b && !isFragmentedTimeline) {
+        await _requestOlderEvents(historyCount, filter, inMemoryOnly);
+        return;
+      }
       // Look up for events in the database first. With fragmented view, we should delete the database cache
       final eventsFromStore = isFragmentedTimeline
           ? null
-          : direction == Direction.b
-          ? await _olderDatabaseEvents(historyCount)
           : await room.client.database.getEventList(
               room,
               // The database's offset addresses synced IDs only. Pending,
@@ -207,32 +288,13 @@ class Timeline {
         for (final e in eventsFromStore) {
           addAggregatedEvent(e);
         }
-        // Fetch all users from database we have got here.
-        for (final event in events) {
-          if (room.getState(EventTypes.RoomMember, event.senderId) != null) {
-            continue;
-          }
-          final dbUser = await room.client.database.getUser(
-            event.senderId,
-            room,
-          );
-          if (dbUser != null) room.setState(dbUser);
-        }
+        await _loadSenders(eventsFromStore);
 
-        if (direction == Direction.b) {
-          events.addAll(eventsFromStore);
-          final startIndex = events.length - eventsFromStore.length;
-          final endIndex = events.length;
-          for (var i = startIndex; i < endIndex; i++) {
-            onInsert?.call(i);
-          }
-        } else {
-          events.insertAll(0, eventsFromStore);
-          final startIndex = eventsFromStore.length;
-          const endIndex = 0;
-          for (var i = startIndex; i > endIndex; i--) {
-            onInsert?.call(i);
-          }
+        events.insertAll(0, eventsFromStore);
+        final startIndex = eventsFromStore.length;
+        const endIndex = 0;
+        for (var i = startIndex; i > endIndex; i--) {
+          onInsert?.call(i);
         }
       } else if (isFragmentedTimeline || _fetchedAllDatabaseEvents) {
         Logs().i('No more events found in the store. Request from server...');
@@ -258,14 +320,46 @@ class Timeline {
           }
         }
       }
-    } catch (_) {
-      _lastDatabaseEventId = previousDatabaseId;
-      _fetchedAllDatabaseEvents = previousDatabaseEnd;
-      rethrow;
     } finally {
       _collectHistoryUpdates = false;
       isRequestingHistory = false;
       onUpdate?.call();
+    }
+  }
+
+  /// The older half of [_requestEvents] for a live timeline: the database
+  /// first, then the server.
+  Future<void> _requestOlderEvents(
+    int historyCount,
+    StateFilter? filter,
+    bool inMemoryOnly,
+  ) async {
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (await _addOlderDatabaseEvents(historyCount)) return;
+      if (!_fetchedAllDatabaseEvents) return;
+      Logs().i('No more events found in the store. Request from server...');
+      if (inMemoryOnly) {
+        await getRoomEvents(
+          historyCount: historyCount,
+          direction: Direction.b,
+          filter: filter,
+        );
+        return;
+      }
+      if (room.prev_batch == null) {
+        Logs().i('No more events to request from server...');
+        return;
+      }
+      var superseded = false;
+      await room.requestHistory(
+        historyCount: historyCount,
+        onHistoryReceived: () => _collectHistoryUpdates = true,
+        onSuperseded: () => superseded = true,
+        filter: filter,
+      );
+      // Superseded: a sync or another reader moved the room's cursor while
+      // this page was on its way. Continue from the stored history of now.
+      if (!superseded) return;
     }
   }
 
@@ -285,10 +379,11 @@ class Timeline {
     filter ??= StateFilter(lazyLoadMembers: true);
     filter.lazyLoadMembers ??= true;
 
+    final from = direction == Direction.b ? chunk.prevBatch : chunk.nextBatch;
     final resp = await room.client.getRoomEvents(
       room.id,
       direction,
-      from: direction == Direction.b ? chunk.prevBatch : chunk.nextBatch,
+      from: from,
       limit: historyCount,
       filter: jsonEncode(filter.toJson()),
     );
@@ -343,6 +438,10 @@ class Timeline {
         }
       }
     }
+
+    // Fork: a limited sync replaced this timeline while the older page was on
+    // its way; it does not follow the new oldest event.
+    if (direction == Direction.b && chunk.prevBatch != from) return 0;
 
     // update chunk anchors
     if (type == EventUpdateType.history) {
@@ -447,9 +546,35 @@ class Timeline {
     // A limited sync replaces the live fragment. A reader paging through
     // event context still owns that historical page and its two cursors.
     if (!allowNewEvent) return;
-    final newSyncEvents = sync.rooms?.join?[room.id]?.timeline?.events ?? [];
-    final keepEventIds = newSyncEvents.map((e) => e.eventId);
-    events.removeWhere((e) => !keepEventIds.contains(e.eventId));
+    final update = sync.rooms?.join?[room.id]?.timeline;
+    final keepEventIds = {...?update?.events?.map((e) => e.eventId)};
+    // Fork: messages not accepted yet live outside the synced history and
+    // stay; the sync says nothing about them.
+    events.removeWhere(
+      (e) => e.status.isSent && !keepEventIds.contains(e.eventId),
+    );
+    // Fork: older pages continue right before this sync's events, also for a
+    // page read or requested before it.
+    if (isFragmentedTimeline) chunk.prevBatch = update?.prevBatch ?? '';
+    _storedHistoryChanged();
+  }
+
+  /// Fork: whether an unknown history [Event] may be appended as the oldest.
+  /// Pages this timeline asked for may. A page stored by another reader of
+  /// the room (a second timeline, the catch-up refill) follows the oldest
+  /// *stored* event: when older stored events are not loaded here yet it
+  /// would leave a silent gap, so it stays in the database until this
+  /// timeline pages there.
+  bool _continuesHistory() {
+    if (isFragmentedTimeline) return false;
+    if (_collectHistoryUpdates || _fetchedAllDatabaseEvents) return true;
+    if (events.isNotEmpty) {
+      _storedHistoryChanged();
+      return false;
+    }
+    // Nothing was stored: this page starts the history.
+    _fetchedAllDatabaseEvents = true;
+    return true;
   }
 
   /// Don't forget to call this before you dismiss this object!
@@ -763,6 +888,7 @@ class Timeline {
             events.indexWhere((e) => e.eventId == event.eventId) != -1) {
           return;
         }
+        if (type == EventUpdateType.history && !_continuesHistory()) return;
         var index = events.length;
         if (type == EventUpdateType.history) {
           events.add(event);

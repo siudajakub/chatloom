@@ -24,6 +24,7 @@ import 'package:chatloom/personal/inbox_row_actions.dart';
 import 'package:chatloom/personal/local_inbox.dart';
 import 'package:chatloom/personal/matrix_error_text.dart';
 import 'package:chatloom/personal/media/avatar_cache.dart';
+import 'package:chatloom/personal/merged_chat_rows.dart' show mergedChatRooms;
 import 'package:chatloom/personal/message_notification.dart'
     show personalAppLockConfigured;
 import 'package:chatloom/personal/network_chat_actions.dart';
@@ -237,6 +238,11 @@ class ChatListController extends State<ChatList> with TickerProviderStateMixin {
   Future<void> onChatTap(Room room) async {
     final group = InboxProjection(personal).groupFor(room);
     if (group != null) {
+      // As below, for every network of the person.
+      await ChatTimelinePreload.warmAll(
+        mergedChatRooms(personal, group).values,
+      );
+      if (!mounted) return;
       context.go(personChatLocation(group.id));
       return;
     }

@@ -703,6 +703,11 @@ class ChatController extends State<ChatPageWithRoom>
     final scrolledUp =
         timeline?.allowNewEvent == false ||
         scrollController.position.pixels > 0;
+    // Keys and the scroll bar move the list without a scroll direction.
+    if (scrolledUp ||
+        scrollController.position.userScrollDirection != ScrollDirection.idle) {
+      _unreadNotShown = false;
+    }
     if (scrolledUp == _scrolledUp) return;
     _scrolledUp = scrolledUp;
     _syncJumpButton();
@@ -1089,6 +1094,12 @@ class ChatController extends State<ChatPageWithRoom>
   StreamSubscription<SyncUpdate>? _markerSync;
   bool _userNavigated = false;
 
+  /// The search for the opening marker was given up: the newest messages are
+  /// on screen, the unread ones above never were. Nothing is marked read or
+  /// recorded as seen until the user scrolls, goes to the first unread
+  /// message or sends.
+  bool _unreadNotShown = false;
+
   void _stopFollowingMarker() {
     _userNavigated = true;
     unawaited(_markerSync?.cancel());
@@ -1207,11 +1218,13 @@ class ChatController extends State<ChatPageWithRoom>
       _loadTimeline(preload: preload);
     }
     // Decided before the rows are first built: a chat that opens far above
-    // its newest message stays invisible until it is positioned there.
+    // its newest message (or above everything loaded) stays invisible until
+    // it is positioned there.
     void holdIfFarUnread() {
       if (initialEventId == null &&
           timeline != null &&
-          _firstUnreadRow() >= _holdUnreadRows) {
+          (_firstUnreadRow() >= _holdUnreadRows ||
+              (readMarkerEventId.isNotEmpty && _openingMarkerRow() == -1))) {
         timelineHold.value = true;
       }
     }
@@ -1231,39 +1244,21 @@ class ChatController extends State<ChatPageWithRoom>
         return;
       }
 
-      var readMarkerEventIndex = readMarkerEventId.isEmpty
-          ? -1
-          : timeline!.events
-                .filterByVisibleInGui(
-                  exceptionEventId: readMarkerEventId,
-                  threadId: activeThreadId,
-                )
-                .indexWhere((e) => e.eventId == readMarkerEventId);
+      var readMarkerEventIndex = _openingMarkerRow();
 
-      // Read marker is existing but not found in first events. Try a single
-      // requestHistory call before opening timeline on event context:
+      // Read marker is existing but not found in first events. The list
+      // stays as it is (invisible) until the position is known; a slow
+      // search is given up, so the chat never jumps under the reader.
       if (readMarkerEventId.isNotEmpty && readMarkerEventIndex == -1) {
-        timelineHold.value = false;
-        await timeline?.requestHistory(historyCount: _loadHistoryCount);
-        if (!mounted || timeline == null) return;
-        readMarkerEventIndex = timeline!.events
-            .filterByVisibleInGui(
-              exceptionEventId: readMarkerEventId,
-              threadId: activeThreadId,
-            )
-            .indexWhere((e) => e.eventId == readMarkerEventId);
-      }
-
-      // Still not loaded (a busy group): open on the history around the
-      // read marker, as Telegram does, instead of at the newest message.
-      if (readMarkerEventId.isNotEmpty && readMarkerEventIndex == -1) {
-        readMarkerEventId = _openingMarker();
-        readMarkerEventIndex = _rowIndexFor(readMarkerEventId);
-        if (!_userNavigated &&
-            readMarkerEventId.isNotEmpty &&
-            readMarkerEventIndex < 0) {
-          readMarkerEventIndex = await _loadAroundReadMarker();
-        }
+        var givenUp = false;
+        readMarkerEventIndex = await _findOpeningMarker(() => givenUp).timeout(
+          markerSearchLimit,
+          onTimeout: () {
+            givenUp = true;
+            _unreadNotShown = true;
+            return -1;
+          },
+        );
         if (!mounted || timeline == null) return;
       }
 
@@ -1303,7 +1298,11 @@ class ChatController extends State<ChatPageWithRoom>
           final update = sync.rooms?.join?[room.id];
           if (update != null) {
             checkMarker(
-              hasNewEvents: update.timeline?.events?.isNotEmpty ?? false,
+              // An older page stored by another reader comes as a sync
+              // without a position; it brings nothing new.
+              hasNewEvents:
+                  sync.nextBatch.isNotEmpty &&
+                  (update.timeline?.events?.isNotEmpty ?? false),
             );
           }
         });
@@ -1324,45 +1323,96 @@ class ChatController extends State<ChatPageWithRoom>
   /// invisible; fewer usually fit on the first screen.
   static const int _holdUnreadRows = 6;
 
+  /// The longest a freshly opened chat stays invisible while its read marker
+  /// is looked up. After that it shows the newest messages and "First unread".
+  static const Duration markerSearchLimit = Duration(milliseconds: 1500);
+
+  /// Unread messages beyond the loaded rows from which one more page of
+  /// history is not expected to reach the read marker.
+  static const int _farUnreadMargin = 10;
+
+  /// Row of the read marker the chat opens at; -1 without one, or while it
+  /// is not loaded.
+  int _openingMarkerRow() => readMarkerEventId.isEmpty
+      ? -1
+      : timeline!.events
+            .filterByVisibleInGui(
+              exceptionEventId: readMarkerEventId,
+              threadId: activeThreadId,
+            )
+            .indexWhere((e) => e.eventId == readMarkerEventId);
+
+  /// Finds a read marker older than the loaded messages: one more page of
+  /// history, then (a busy group) the history around the marker, as Telegram
+  /// opens. With clearly more unread messages than loaded rows the page is
+  /// skipped. Returns the marker's row, 0 when there is nothing to open at,
+  /// -1 when it was not found. Once [givenUp] nothing on screen changes.
+  Future<int> _findOpeningMarker(bool Function() givenUp) async {
+    final live = timeline!;
+    bool stale() =>
+        givenUp() || !mounted || _userNavigated || !identical(timeline, live);
+    final rows = conversationEvents?.length ?? 0;
+    if (room.notificationCount < rows + _farUnreadMargin) {
+      await live.requestHistory(historyCount: _loadHistoryCount);
+      if (stale()) return -1;
+      final row = _openingMarkerRow();
+      if (row != -1) return row;
+    }
+    readMarkerEventId = _openingMarker();
+    if (readMarkerEventId.isEmpty) return -1;
+    final row = _rowIndexFor(readMarkerEventId);
+    return row >= 0 ? row : _loadAroundReadMarker(stale);
+  }
+
   /// Replaces the timeline by the history around the read marker (the
   /// event-context path of [scrollToEventId]) while the list stays hidden.
   /// Returns the read marker's row in it, with unread rows to open at below
-  /// it; -1 when the context did not load (the live timeline is kept then).
-  /// A context with nothing to open at (no unread message from others after
-  /// the marker, only one row after it, or no row for it) is never kept:
-  /// the live timeline loads again, still hidden, and 0 is returned.
-  Future<int> _loadAroundReadMarker() async {
-    timelineHold.value = true;
-    _swapTimeline(eventContextId: readMarkerEventId);
-    await loadTimelineFuture;
-    final rows = conversationEvents;
-    if (!mounted || timeline == null || rows == null) return -1;
+  /// it; -1 when the context did not load. A context with nothing to open at
+  /// (no unread message from others after the marker, only one row after it,
+  /// or no row for it) is never kept: 0 is returned. The live timeline stays
+  /// in place until the context is adopted.
+  Future<int> _loadAroundReadMarker(bool Function() stale) async {
+    final marker = readMarkerEventId;
+    if (!marker.isValidMatrixIdStrict() || marker.sigil != r'$') return -1;
+    final requestedRoom = room;
+    final generation = _timelineLoadGeneration;
+    final Timeline around;
+    try {
+      around = await requestedRoom.getTimeline(
+        onUpdate: updateView,
+        onInsert: _insert,
+        eventContextId: marker,
+      );
+    } catch (error, stack) {
+      logBackgroundError('timeline_context', error, stack);
+      return -1;
+    }
+    if (stale() || generation != _timelineLoadGeneration) {
+      around.cancelSubscriptions();
+      return -1;
+    }
+    final rows = around.events.filterByVisibleInGui();
     final markerRow = conversationReadMarkerRow(
       rows,
-      readMarkerEventId,
-      timelineEvents: timeline!.events,
+      marker,
+      timelineEvents: around.events,
     );
-    if (timeline!.allowNewEvent) return markerRow;
-    final firstUnread = _firstUnreadRow();
-    if (firstUnread > 0) return markerRow;
-    // Unread messages right after the marker: "First unread" still goes
-    // there (around the marker, as a jump does).
-    final offerFirstUnread = firstUnread == 0;
-    _swapTimeline();
-    await loadTimelineFuture;
-    if (!mounted || timeline == null) return -1;
-    if (offerFirstUnread) _showScrollUpMaterialBanner(readMarkerEventId);
-    return 0;
+    final firstUnread = conversationUnreadCount(rows, markerRow) > 0
+        ? markerRow - 1
+        : -1;
+    if (!around.allowNewEvent && firstUnread <= 0) {
+      around.cancelSubscriptions();
+      // Unread messages right after the marker: "First unread" still goes
+      // there (around the marker, as a jump does).
+      if (firstUnread == 0) _showScrollUpMaterialBanner(marker);
+      return 0;
+    }
+    setTimelineState(() {
+      _scrolledUp = false;
+      _adoptTimeline(around, requestedRoom);
+    });
+    return markerRow;
   }
-
-  /// Drops the timeline and loads the live one, or the history around
-  /// [eventContextId].
-  void _swapTimeline({String? eventContextId}) => setTimelineState(() {
-    timeline?.cancelSubscriptions();
-    timeline = null;
-    _scrolledUp = false;
-    _loadTimeline(eventContextId: eventContextId);
-  });
 
   /// The oldest unread row (above which "N unread messages" sits), or -1.
   int _firstUnreadRow() {
@@ -1460,7 +1510,16 @@ class ChatController extends State<ChatPageWithRoom>
     final eventId = scrollUpBannerEventId;
     if (eventId == null) return;
     discardScrollUpBannerEventId();
-    unawaited(scrollToEventId(eventId));
+    unawaited(_scrollToFirstUnread(eventId));
+  }
+
+  Future<void> _scrollToFirstUnread(String eventId) async {
+    await scrollToEventId(eventId);
+    if (!mounted || timeline == null) return;
+    // Not when the way there failed: the chat is at its newest message again.
+    if (timeline?.allowNewEvent == false || _rowIndexFor(eventId) >= 0) {
+      _unreadNotShown = false;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1674,6 +1733,13 @@ class ChatController extends State<ChatPageWithRoom>
   }
 
   Future<void> _insert(int index) async {
+    final inserted = timeline?.events.elementAtOrNull(index);
+    // The local echo of anything the user sends here.
+    if (inserted != null &&
+        inserted.status.isSending &&
+        inserted.senderId == room.client.userID) {
+      _unreadNotShown = false;
+    }
     if (index > 0) return;
     final firstEvent = timeline?.events.firstOrNull;
     if (firstEvent != null &&
@@ -2122,6 +2188,7 @@ class ChatController extends State<ChatPageWithRoom>
         context,
         [room],
         atBottom: () =>
+            !_unreadNotShown &&
             !_scrolledUp &&
             activeThreadId == null &&
             this.timeline?.allowNewEvent != false &&
@@ -2130,6 +2197,7 @@ class ChatController extends State<ChatPageWithRoom>
       );
     }
     if (!mounted ||
+        _unreadNotShown ||
         !PersonalPrivacy.surfaceUnlocked ||
         ModalRoute.of(context)?.isCurrent != true) {
       return;

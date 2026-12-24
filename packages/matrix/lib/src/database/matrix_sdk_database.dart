@@ -902,6 +902,7 @@ class MatrixSdkDatabase extends DatabaseApi with DatabaseFileStorage {
         await _clientBox.put('olm_account', olmAccount);
       }
       await _clientBox.delete('sync_filter_id');
+      await _clientBox.delete('sync_filter_definition');
     });
     return 0;
   }
@@ -1303,6 +1304,11 @@ class MatrixSdkDatabase extends DatabaseApi with DatabaseFileStorage {
   @override
   Future<void> storeSyncFilterId(String syncFilterId) async {
     await _clientBox.put('sync_filter_id', syncFilterId);
+  }
+
+  @override
+  Future<void> storeSyncFilterDefinition(String definition) async {
+    await _clientBox.put('sync_filter_definition', definition);
   }
 
   @override

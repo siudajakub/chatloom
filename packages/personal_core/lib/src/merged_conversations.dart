@@ -104,11 +104,15 @@ class MergedTimelineBuffer<T> {
         }),
       );
 
+  /// Adds a page of [member]'s history. [coveredThrough] is how far back the
+  /// source was read, when that is further than its oldest mergeable event
+  /// (what was read there merges to nothing, such as a run of reactions).
   void addPage({
     required ConversationRef member,
     required Iterable<MergedEvent<T>> events,
     required bool hasMore,
     String? cursor,
+    DateTime? coveredThrough,
   }) {
     final page = _page(member);
     final incoming = events.toList();
@@ -125,6 +129,11 @@ class MergedTimelineBuffer<T> {
         page.oldestCovered = event.timestamp;
       }
       _upsert(event);
+    }
+    final covered = page.oldestCovered;
+    if (coveredThrough != null &&
+        (covered == null || coveredThrough.isBefore(covered))) {
+      page.oldestCovered = coveredThrough;
     }
     page.initialized = true;
     page.hasMore = hasMore;

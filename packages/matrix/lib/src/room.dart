@@ -1893,9 +1893,15 @@ class Room {
   /// (e.g., [EventTypes.Message]) and other state-related filters. The [StateFilter] object will have
   /// [lazyLoadMembers] set to true by default, but this can be overridden.
   /// Returns the actual count of received timeline events.
+  ///
+  /// Fork: when the room's [prev_batch] moved while the page was on its way
+  /// (a limited sync replaced the history, another reader stored this page),
+  /// the page no longer follows the oldest stored event. It is dropped, 0 is
+  /// returned and [onSuperseded] is called; [onHistoryReceived] is not.
   Future<int> requestHistory({
     int historyCount = defaultHistoryCount,
     void Function()? onHistoryReceived,
+    void Function()? onSuperseded,
     direction = Direction.b,
     StateFilter? filter,
   }) async {
@@ -1917,8 +1923,6 @@ class Room {
       limit: historyCount,
       filter: jsonEncode(filter.toJson()),
     );
-
-    if (onHistoryReceived != null) onHistoryReceived();
 
     Future<void> loadFn() async {
       if (!((resp.chunk.isNotEmpty) && resp.end != null)) return;
@@ -1965,13 +1969,37 @@ class Room {
       );
     }
 
-    await client.database.transaction(() async {
-      if (storeInDatabase && direction == Direction.b) {
-        this.prev_batch = resp.end;
-        await client.database.setRoomPrevBatch(resp.end, id, client);
+    var superseded = false;
+    try {
+      await client.database.transaction(() async {
+        // Checked inside the transaction: syncs write in theirs, so none can
+        // move the cursor between here and the last stored event.
+        if (storeInDatabase &&
+            direction == Direction.b &&
+            this.prev_batch != prev_batch) {
+          superseded = true;
+          return;
+        }
+        onHistoryReceived?.call();
+        if (storeInDatabase && direction == Direction.b) {
+          this.prev_batch = resp.end;
+          await client.database.setRoomPrevBatch(resp.end, id, client);
+        }
+        await loadFn();
+      });
+    } catch (_) {
+      // The page was rolled back: the cursor must not skip it.
+      if (storeInDatabase &&
+          direction == Direction.b &&
+          this.prev_batch == resp.end) {
+        this.prev_batch = prev_batch;
       }
-      await loadFn();
-    });
+      rethrow;
+    }
+    if (superseded) {
+      onSuperseded?.call();
+      return 0;
+    }
 
     return resp.chunk.length;
   }
