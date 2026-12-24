@@ -348,8 +348,10 @@ void main() {
       room.contextGate = Completer<void>();
       final controller = await giveUp(tester);
       expect(room.readMarkers, isEmpty);
-      // Being sent, not left over from an earlier run (the SDK fails those).
-      room.sendingQueueEventsByTxId.add('fictional-transaction');
+      // By its fixed date the SDK would take it for a message left over from
+      // an earlier run and mark it as failed; not without a last event.
+      final last = room.lastEvent;
+      room.lastEvent = null;
       final echo = room.message(
         'fictional-transaction',
         'Fictional reply',
@@ -357,6 +359,7 @@ void main() {
         minute: 60,
         status: EventStatus.sending,
       );
+      room.lastEvent = last;
       final live = controller.timeline!;
       live.events.insert(0, echo);
       live.onInsert!(0);

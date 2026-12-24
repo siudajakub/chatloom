@@ -218,7 +218,10 @@ void main() {
   Future<void> settle(WidgetTester tester) async {
     for (var i = 0; i < 12; i++) {
       await tester.pump(const Duration(milliseconds: 100));
+      // A cancelled stream subscription completes outside of fake time.
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     }
+    await tester.pump();
   }
 
   Future<void> mount(WidgetTester tester, Widget home) async {

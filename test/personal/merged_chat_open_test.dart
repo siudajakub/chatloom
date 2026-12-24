@@ -131,6 +131,9 @@ void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     await AppSettings.init(loadWebConfigFile: false);
+    // Loaded once per process: started inside a test's fake time it would
+    // stay unfinished for all of them.
+    await L10n.delegate.load(const Locale('en'));
   });
 
   late ConversationClient client;
