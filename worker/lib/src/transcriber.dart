@@ -199,6 +199,11 @@ class SpeechTranscriber
             return duration;
           }
         }
+      } on WorkerFailure catch (e) {
+        // ffprobe opens a decoder for every stream and gives up on a video,
+        // whose decoders the restrictions refuse. FFmpeg opens only the sound
+        // it is asked for; it measures the clip below, or refuses it as well.
+        if (e.code != 'media_conversion_failed') rethrow;
       } on ProcessException catch (e) {
         // ENOENT means the optional ffprobe binary is absent. Permission and
         // other execution errors must remain visible, rather than be hidden.
