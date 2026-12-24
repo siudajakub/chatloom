@@ -695,6 +695,8 @@ void main() {
     await runJobs();
     expect(store.job(id)!['state'], 'done');
     expect(store.job(id)!.containsKey('origin'), isFalse);
+    // The outage check needs its age.
+    expect(store.job(id)!['createdAt'], isNotNull);
   });
 
   test(

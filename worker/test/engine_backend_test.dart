@@ -602,6 +602,14 @@ void main() {
         clock: () => now,
       );
       expect(reopened.autoSpent(), closeTo(0.0045, 1e-9));
+      // A held result reserves what its running request may cost.
+      final finished = job(source);
+      store.saveJob({
+        ...finished,
+        'pendingResult': {'estimatedCostUsd': 0.02},
+      });
+      expect(engine.autoSpent(), closeTo(0.02, 1e-9));
+      store.saveJob(finished);
       now = now.add(const Duration(hours: 25));
       expect(engine.autoSpent(), 0);
     });

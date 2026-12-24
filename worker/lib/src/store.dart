@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:personal_core/personal_core.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'engine.dart' show stableId;
@@ -283,12 +284,15 @@ class WorkerStore {
     final created = DateTime.tryParse(job['createdAt'] as String? ?? '');
     if (created == null) return null;
     final pending = job['pendingResult'];
-    final cost =
-        job['estimatedCostUsd'] ??
-        (pending is Map ? pending['estimatedCostUsd'] : null);
+    double usd(Object? cost) =>
+        cost is num && cost.isFinite && cost > 0 ? cost.toDouble() : 0;
+    // A held result includes what a request still running may cost.
     return (
       created: created,
-      cost: cost is num && cost.isFinite && cost > 0 ? cost.toDouble() : 0,
+      cost: math.max(
+        usd(job['estimatedCostUsd']),
+        usd(pending is Map ? pending['estimatedCostUsd'] : null),
+      ),
     );
   }
 

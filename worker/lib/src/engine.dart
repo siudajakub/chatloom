@@ -493,7 +493,7 @@ class WorkerEngine {
               'kind': 'transcript',
               'revision': revision + 1,
               'acceptedOpId': op.opId,
-              if (job.automatic) 'createdAt': clock().toUtc().toIso8601String(),
+              'createdAt': clock().toUtc().toIso8601String(),
             });
         store.saveJob(body);
         _result(body, op.opId);
