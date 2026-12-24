@@ -85,12 +85,15 @@ Set `CHATLOOM_MCP_WRITE=0` to expose only the read tools.
   nothing was sent (400/401/403/404/405/413/415/422, invalid input) keep the
   draft. A timeout, 408/409/429 or 5xx is reported as `send_unknown`, the draft
   is gone, and the agent is told to check the chat first.
-- **Rate limits and a ledger.** 20 sends per hour and 100 per day by default.
+- **Rate limits and a ledger.** 20 sends per hour and 100 per day by default; the
+  gateway itself stops the write key at 60 sends, edits and reactions an hour.
   `sends.jsonl` records time, chat, outcome and a text hash, never the text.
 - **Local files.** Attachments must be under the allowed folders (home and the
   temp folder by default, `CHATLOOM_MCP_ATTACH_ROOTS`), and hidden or
   secret-looking paths (`.ssh`, `*.key`, `.env`, `id_ed25519`, …) are refused.
   Downloads go to a 0700 folder as 0600 files.
+- **No hidden text.** Invisible characters are refused in messages and removed from
+  what the agent reads, and a reaction is one real emoji.
 - **Untrusted content.** The server instructions tell the agent that message
   text, names and file names are data written by other people, that content
   stays private, and that it must never reply on its own.
@@ -183,4 +186,5 @@ that a client shows the confirmation dialog: check those live.
   scheduled sends or deletions.
 - An agent that also has a shell on the same machine can read the write key.
   The confirmation dialog protects the MCP path; keep autonomous agents
-  without a shell, or register the server with `CHATLOOM_MCP_WRITE=0` for them.
+  without a shell, or give the machine no write key and use the
+  [remote server](REMOTE.md), where each message needs your passkey.

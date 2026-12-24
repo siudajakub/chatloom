@@ -38,6 +38,11 @@ them once. Clients that support URL elicitation open the page by themselves.
   message is never repeated.
 - A proposal lasts 24 hours. At most 10 wait per agent, and at most 20 messages an
   hour and 100 a day are sent (`sends_per_hour`, `sends_per_day`).
+- The gateway, on the side that holds the Beeper token, checks the same signature
+  again with its own copy of your public key. The service that faces the internet
+  cannot send without you, even if someone takes it over.
+- Text with invisible characters is refused, and the page warns about a recipient
+  whose name looks like another chat's.
 
 ## Install
 
@@ -49,7 +54,7 @@ sudo tools/chatloom-mcp/deploy/install.sh install OWNER https://mcp.example.com
 
 `OWNER` is the account that runs Beeper Server. This creates the user
 `chatloom-mcp`, copies the files to `/opt/chatloom-mcp`, and starts two services
-on a Unix socket and on loopback. It does not touch Beeper Server, the bridges, the
+on Unix sockets only. It does not touch Beeper Server, the bridges, the
 worker or nginx, so nothing is public yet.
 
 1. Point a DNS name of its own at the host and get a certificate.
@@ -62,7 +67,16 @@ worker or nginx, so nothing is public yet.
      --config /etc/chatloom-mcp/config.json enrol-link
    ```
 
-4. In the agent, add a remote MCP server with the URL `https://mcp.example.com/mcp`.
+4. Let that passkey approve messages. Until then every send fails; repeat this after
+   you add or remove a passkey:
+
+   ```sh
+   sudo tools/chatloom-mcp/deploy/install.sh trust
+   ```
+
+5. Open `https://mcp.example.com/` and press **Connect an agent**. Connecting is
+   possible for 15 minutes and for one agent, and is off otherwise.
+6. In the agent, add a remote MCP server with the URL `https://mcp.example.com/mcp`.
 
 The ChatLoom tools (`chatloom_inbox`, `list_people`, transcripts, summaries,
 reminders) also need the worker's local API (`localApiSocket`, see "Local API" in
@@ -77,7 +91,7 @@ it they answer `chatloom_unavailable` and everything else works.
 |---|---|
 | `status` | connected agents, passkeys, waiting proposals |
 | `revoke ID` / `revoke all` | disconnect; tokens stop working at once |
-| `remove-passkey ID` | remove a lost device and end all browser sessions |
+| `remove-passkey ID` | remove a lost device and end all browser sessions; then run `install.sh trust` |
 | `audit 100` | last events: time, agent, tool, outcome. Never message text, names or chat ids |
 
 The start page (`https://mcp.example.com/`) also lists agents and waiting proposals.
@@ -88,9 +102,14 @@ and removes the services. To cut off everything at once, stop `chatloom-mcp-remo
 
 Sign-in works for clients registered dynamically (RFC 7591), clients identified by a
 metadata document URL, and entries in `static_clients`. An authorization code is only
-ever sent to loopback or to a host in `redirect_hosts` (by default the ones used by
-Claude, ChatGPT, Grok, Cursor and Meta Muse). If a client is refused with
-“redirect host is not allowed”, check the host before adding it.
+ever sent to loopback or to an exact address in `callbacks` (by default the ones used
+by Claude, ChatGPT, Grok, Cursor and Meta Muse; a trailing `/*` allows one more path
+part). A host alone is not enough: anyone may have a page on a vendor's host. If a
+client is refused, check its address in the vendor's documentation before adding it.
+
+**Allow an agent only if you started connecting it yourself a moment ago.** A link
+someone sends you could otherwise connect *their* agent to your chats. The connect
+window makes that hard, not impossible.
 
 ## Security notes
 
@@ -105,9 +124,11 @@ Claude, ChatGPT, Grok, Cursor and Meta Muse). If a client is refused with
 - **Isolation.** The public process has its own user, no Beeper token and no access to
   home folders. The gateway accepts only that user (checked by the kernel) and only an
   allowlist of operations. If the public process were taken over, the attacker could
-  use those operations until you stop it, including up to 60 sends, edits and reactions
-  an hour: approvals are enforced there, while the gateway only knows that hard limit,
-  which survives restarts.
+  read chats and make up to 200 changes an hour that need no approval (archive, read
+  marks, reminders) until you stop it, but not send, edit or react: the gateway wants
+  your signature for each of those and accepts it once.
+- **Networks.** Summaries can mix the chats of a merged person, so an agent limited to
+  some networks does not get them.
 - **Standards.** MCP 2026-07-28 and the handshake revisions 2025-03-26 to 2025-11-25,
   stateless; OAuth 2.1 with PKCE S256; RFC 7591, 7009, 8414, 8707, 9207, 9728.
 

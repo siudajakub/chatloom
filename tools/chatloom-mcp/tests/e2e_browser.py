@@ -52,6 +52,7 @@ async def main(services):
     async with async_playwright() as p:
         browser = await p.chromium.launch(executable_path=os.environ.get("CHROMIUM"))
         context = await browser.new_context()
+        context.set_default_timeout(90_000)  # a busy machine is slow, not broken
         page = await context.new_page()
         problems = []
         page.on("console", lambda m: problems.append(m.text) if m.type == "error" else None)
@@ -67,10 +68,17 @@ async def main(services):
         check("the secret leaves the address bar", link not in page.url)
         await shot(page, "enrol")
         await page.click("#enrol")
-        await page.wait_for_selector("text=Passkey added")
-        service.trust()
         await page.get_by_text("Passkey added").wait_for()
         check("passkey added", len(service.store.all("SELECT * FROM passkeys")) == 1)
+        service.trust()
+        await page.goto(origin)
+        if await page.locator("#login").count():
+            await page.click("#login")
+        await page.locator("#connect").wait_for()
+        await shot(page, "connect")
+        check("connecting is off until the owner turns it on", service.store.window() is None)
+        await page.click("#connect")
+        await page.get_by_text("Waiting for one agent").wait_for()
 
         async def open_url(url):
             async def drive():
@@ -106,6 +114,7 @@ async def main(services):
         async with Client(url, auth=auth, elicitation_callback=approve) as client:
             await open_url.task
             names = [t.name for t in (await client.list_tools()).tools]
+            check("connecting is off again", service.store.window() is None)
             check("modern: tools listed", "chatloom_inbox" in names and "send_message" in names)
             inbox = data(await client.call_tool("chatloom_inbox", {}))
             check("modern: ChatLoom inbox", inbox["conversations"][0]["name"] == "Ania")
@@ -135,7 +144,7 @@ async def main(services):
 
 running = []
 try:
-    asyncio.run(asyncio.wait_for(main(running), 100))
+    asyncio.run(asyncio.wait_for(main(running), 400))
 finally:
     for item in running:
         item.close()

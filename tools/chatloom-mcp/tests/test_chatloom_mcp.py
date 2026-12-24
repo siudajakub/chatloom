@@ -106,6 +106,7 @@ class Base(unittest.TestCase):
             "CHATLOOM_GW_BASE": self.mock.base,
             "CHATLOOM_GW_SERVER_JSON": server_json,
             "CHATLOOM_MCP_STATE": os.path.join(self.tmp, "state"),
+            "CHATLOOM_GW_STATE": os.path.join(self.tmp, "gw-state"),
             "CHATLOOM_MCP_MEDIA_DIR": os.path.join(self.tmp, "media"),
             "CHATLOOM_MCP_OPENROUTER_KEY_FILE": self.key,
             "CHATLOOM_MCP_STT_URL": self.mock.base + "/stt",
@@ -290,6 +291,20 @@ class GatewayTests(Base):
     def test_missing_token(self):
         self.env["CHATLOOM_GW_SERVER_JSON"] = os.path.join(self.tmp, "missing.json")
         self.assertEqual(self.gw("read", {"op": "accounts"})["error"], "server_json_unreadable")
+
+    def test_the_write_key_has_a_limit_of_its_own(self):
+        send = {"op": "send", "args": {"chat_id": "!wa1:beeper.local", "text": "hej"}}
+        os.makedirs(self.env["CHATLOOM_GW_STATE"], exist_ok=True)
+        state = os.path.join(self.env["CHATLOOM_GW_STATE"], "outbound.json")
+        with open(state, "w") as f:
+            json.dump([time.time() - 60] * 59 + [time.time() - 4000] * 50, f)
+        self.assertTrue(self.gw("write", send)["ok"])
+        self.assertEqual(self.gw("write", send)["error"], "outbound_limit")
+        with open(state, "w") as f:
+            f.write("broken")
+        self.assertEqual(self.gw("write", send)["error"], "outbound_limit")
+        self.assertTrue(self.gw("read", {"op": "accounts"})["ok"])
+        self.assertEqual(len(self.mock.state["sent"]), 1)
 
     def test_write_mode_send_body(self):
         res = self.gw("write", {"op": "send", "args": {"chat_id": "!wa1:beeper.local", "text": "hej",
