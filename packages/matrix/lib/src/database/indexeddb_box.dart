@@ -193,6 +193,13 @@ class Box<V> {
     return keys;
   }
 
+  /// ChatLoom: the keys that start with [prefix].
+  Future<List<String>> getKeysWithPrefix(
+    String prefix, [
+    IDBTransaction? txn,
+  ]) async =>
+      (await getAllKeys(txn)).where((key) => key.startsWith(prefix)).toList();
+
   /// Reads the keys from the object store, bypassing [_quickAccessCachedKeys].
   ///
   /// [put] and [delete] keep the cached key set complete, but in their own

@@ -81,21 +81,24 @@ void main() {
     isA<WorkerFailure>().having((failure) => failure.code, 'code', code),
   );
 
-  test('asks once, only providers that keep nothing, and bounds the cost', () async {
-    final sent = <http.Request>[];
-    final costs = <double>[];
-    expect(await run([answer(good)], sent: sent, costs: costs), [
-      'yes',
-      'no',
-      'when',
-    ]);
-    expect(sent, hasLength(1));
-    final body = jsonDecode(sent.single.body) as Map;
-    expect(body['model'], replySuggestionModel);
-    expect(body['provider']['zdr'], true);
-    expect(body['provider']['data_collection'], 'deny');
-    expect(costs.single, lessThan(0.02));
-  });
+  test(
+    'asks once, only providers that keep nothing, and bounds the cost',
+    () async {
+      final sent = <http.Request>[];
+      final costs = <double>[];
+      expect(await run([answer(good)], sent: sent, costs: costs), [
+        'yes',
+        'no',
+        'when',
+      ]);
+      expect(sent, hasLength(1));
+      final body = jsonDecode(sent.single.body) as Map;
+      expect(body['model'], replySuggestionModel);
+      expect(body['provider']['zdr'], true);
+      expect(body['provider']['data_collection'], 'deny');
+      expect(costs.single, lessThan(0.02));
+    },
+  );
 
   test('marks the answered message and names what was shown before', () {
     final input =
@@ -118,6 +121,26 @@ void main() {
     );
   });
 
+  test('a stuck request is asked again once, its price stays open', () async {
+    var asked = 0;
+    final real = <double>[];
+    final suggester = OpenRouterReplySuggester(
+      'key',
+      firstTimeout: const Duration(milliseconds: 20),
+      clientFactory: () => MockClient(
+        (_) => asked++ == 0
+            ? Completer<http.Response>().future
+            : Future.value(answer(good, cost: 0.0002)),
+      ),
+    );
+    expect(
+      await suggester.suggest(request(), (_) {}, onCost: real.add),
+      hasLength(3),
+    );
+    expect(asked, 2);
+    expect(real, isEmpty);
+  });
+
   test('names the real cost of all attempts, or nothing', () async {
     final real = <double>[];
     await run([
@@ -125,8 +148,10 @@ void main() {
       answer(good, cost: 0.00025),
     ], real: real);
     expect(real, [0.00075]);
-    await run([answer(null, finish: 'length'), answer(good, cost: 0.1)],
-        real: real);
+    await run([
+      answer(null, finish: 'length'),
+      answer(good, cost: 0.1),
+    ], real: real);
     expect(real, hasLength(1));
   });
 
@@ -148,9 +173,7 @@ void main() {
 
   test('a dated build is the same model, another model is refused', () async {
     expect(
-      await run([
-        answer(good, model: 'deepseek/deepseek-v4.1-flash-20261214'),
-      ]),
+      await run([answer(good, model: 'deepseek/deepseek-v4.1-flash-20261214')]),
       hasLength(3),
     );
     await expectLater(
@@ -163,8 +186,7 @@ void main() {
     final suggester = OpenRouterReplySuggester(
       'key',
       timeout: const Duration(milliseconds: 20),
-      clientFactory: () =>
-          MockClient((_) => Completer<http.Response>().future),
+      clientFactory: () => MockClient((_) => Completer<http.Response>().future),
     );
     await expectLater(
       suggester.suggest(request(), (_) {}),

@@ -50,6 +50,19 @@ void main() {
       await box.clear();
     });
 
+    test('Box.getKeysWithPrefix', () async {
+      final box = collection.openBox<Map>('cats');
+      for (final key in ['!a:x|@1', '!a:x|@ż', '!a:x', '!a:xy|@1', '!b:x|@1']) {
+        await box.put(key, data);
+      }
+      const expected = {'!a:x|@1', '!a:x|@ż'};
+      expect((await box.getKeysWithPrefix('!a:x|')).toSet(), expected);
+      // The same once the key set is cached.
+      await box.getAllKeys();
+      expect((await box.getKeysWithPrefix('!a:x|')).toSet(), expected);
+      await box.clear();
+    });
+
     test('Box.getAllValues', () async {
       final box = collection.openBox<Map>('cats');
       await box.put('fluffy', data);

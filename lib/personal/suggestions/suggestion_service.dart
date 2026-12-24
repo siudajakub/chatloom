@@ -97,7 +97,7 @@ class SuggestionAsk {
     this.surface = true,
     this.beforeSend,
     this.catchUp,
-    this.atMost = SuggestionLimits.timeout,
+    this.atMost = SuggestionLimits.appTimeout,
   });
 
   /// The chat the reply would go to.

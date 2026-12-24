@@ -82,10 +82,7 @@ String suggestionInput(SuggestionRequest request) => jsonEncode({
   'groupChat': request.group,
   'messages': [
     for (final (index, message) in request.messages.indexed)
-      {
-        ...message.toJson(),
-        if (index == request.replyTo) 'answerThis': true,
-      },
+      {...message.toJson(), if (index == request.replyTo) 'answerThis': true},
   ],
   if (request.avoid.isNotEmpty) 'alreadySuggested': request.avoid,
   // Last, so that a long conversation or style cannot bury it.
@@ -94,8 +91,8 @@ String suggestionInput(SuggestionRequest request) => jsonEncode({
       '${request.avoid.isEmpty ? '' : ', unlike alreadySuggested'}.',
 });
 
-/// One paid request per call, and a second one only when the first came back
-/// cut off or empty: about one answer in seven spends all its tokens on
+/// One paid request per call, and a second one only when the first took too
+/// long or came back cut off or empty: about one answer in seven spends all its tokens on
 /// reasoning (measured 2026-12-24). Without reasoning the model answers
 /// English chats in the language of the style instruction.
 class OpenRouterReplySuggester implements ReplySuggester {
@@ -105,10 +102,15 @@ class OpenRouterReplySuggester implements ReplySuggester {
   final String _apiKey;
   final http.Client Function() _clientFactory;
   final Duration timeout;
+
+  /// How long the first request may take. Most need 2 to 3 s; one stuck at
+  /// its provider is asked again, usually elsewhere.
+  final Duration firstTimeout;
   OpenRouterReplySuggester(
     String apiKey, {
     http.Client Function()? clientFactory,
-    this.timeout = const Duration(seconds: 12),
+    this.timeout = const Duration(seconds: 14),
+    this.firstTimeout = const Duration(seconds: 7),
   }) : _apiKey = apiKey,
        _clientFactory = clientFactory ?? http.Client.new;
 
@@ -182,7 +184,7 @@ class OpenRouterReplySuggester implements ReplySuggester {
   ) async {
     var spent = 0.0;
     for (var attempt = 1; ; attempt++) {
-      final response = await client.post(
+      final asked = client.post(
         Uri.parse('https://openrouter.ai/api/v1/chat/completions'),
         headers: {
           'Authorization': 'Bearer $_apiKey',
@@ -191,6 +193,16 @@ class OpenRouterReplySuggester implements ReplySuggester {
         },
         body: payload,
       );
+      final http.Response response;
+      try {
+        response = attempt < attempts
+            ? await asked.timeout(firstTimeout)
+            : await asked;
+      } on TimeoutException {
+        // Its price is unknown, so the reservation stays.
+        spent = double.nan;
+        continue;
+      }
       if (response.statusCode != 200) {
         throw WorkerFailure(switch (response.statusCode) {
           401 => SuggestionErrors.keyRejected,

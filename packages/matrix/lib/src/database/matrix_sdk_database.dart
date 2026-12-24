@@ -833,9 +833,7 @@ class MatrixSdkDatabase extends DatabaseApi with DatabaseFileStorage {
   @override
   Future<List<User>> getUsers(Room room) async {
     final users = <User>[];
-    final keys = (await _roomMembersBox.getAllKeys())
-        .where((key) => TupleKey.fromString(key).parts.first == room.id)
-        .toList();
+    final keys = await _roomMembersBox.getKeysWithPrefix('${room.id}|');
     final states = await _roomMembersBox.getAll(keys);
     states.removeWhere((state) => state == null);
     for (final state in states) {

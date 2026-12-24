@@ -28,8 +28,12 @@ abstract final class SuggestionLimits {
   /// A worker that gets a request later than this ignores it.
   static const lifetime = Duration(seconds: 45);
 
-  /// How long the app waits for the answer.
+  /// How long the worker may take for the texts.
   static const timeout = Duration(seconds: 15);
+
+  /// How long the app waits for the answer: the worker's time and the way
+  /// there and back through two sync loops.
+  static const appTimeout = Duration(seconds: 30);
   static const dailyBudgetUsd = 0.10;
 
   static bool validId(Object? id) =>

@@ -159,7 +159,10 @@ void main() {
         var answered = false;
         client
             .send(http.Request('POST', url('/_matrix/client/v3/keys/query')))
-            .then<void>((_) => answered = true, onError: (Object e) => error = e);
+            .then<void>(
+              (_) => answered = true,
+              onError: (Object e) => error = e,
+            );
         clock.elapse(const Duration(seconds: 59));
         expect(error, isNull);
         clock.elapse(const Duration(seconds: 2));
@@ -227,15 +230,16 @@ void main() {
         client.answer(0);
         clock.flushMicrotasks();
         expect(client.syncLoopPhase, 'cleaningUp');
-        clock.elapse(const Duration(seconds: 19));
+        clock.elapse(const Duration(seconds: 4));
         expect(seen, isNot(contains(SyncStatus.finished)));
         expect(client.requests, hasLength(1));
         clock.elapse(const Duration(seconds: 2));
         expect(seen, contains(SyncStatus.finished));
         expect(client.requests, hasLength(2), reason: 'the loop goes on');
-        // The next sync joins the query still running instead of a second.
+        // The next sync neither starts a second query nor waits for the one
+        // still running.
         client.answer(1);
-        clock.elapse(const Duration(seconds: 21));
+        clock.flushMicrotasks();
         expect(client.keyUpdates, 1);
         expect(seen.where((s) => s == SyncStatus.finished), hasLength(2));
         expect(client.requests, hasLength(3));
@@ -398,7 +402,9 @@ void main() {
         stored.add(r'$known');
         final client = _StallClient();
         unawaited(
-          wake(clock).onPush(client, roomId: '!r:hs.invalid', eventId: r'$known'),
+          wake(
+            clock,
+          ).onPush(client, roomId: '!r:hs.invalid', eventId: r'$known'),
         );
         clock.elapse(const Duration(seconds: 10));
         expect(restarts, isEmpty);

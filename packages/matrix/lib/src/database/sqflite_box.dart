@@ -239,6 +239,31 @@ class Box<V> {
     return keys;
   }
 
+  /// ChatLoom: the keys that start with [prefix], read through the key index.
+  /// [getAllKeys] scans the whole table, which for room members holds the
+  /// people of every chat.
+  Future<List<String>> getKeysWithPrefix(
+    String prefix, [
+    Transaction? txn,
+  ]) async {
+    if (prefix.isEmpty) return getAllKeys(txn);
+    final cached = _quickAccessCachedKeys;
+    if (cached != null) {
+      return cached.where((key) => key.startsWith(prefix)).toList();
+    }
+    final last = prefix.length - 1;
+    final end =
+        prefix.substring(0, last) +
+        String.fromCharCode(prefix.codeUnitAt(last) + 1);
+    final result = await (txn ?? boxCollection._db).query(
+      name,
+      columns: ['k'],
+      where: 'k >= ? AND k < ?',
+      whereArgs: [prefix, end],
+    );
+    return result.map((row) => row['k'] as String).toList();
+  }
+
   Future<Map<String, V>> getAllValues([Transaction? txn]) async {
     final executor = txn ?? boxCollection._db;
 

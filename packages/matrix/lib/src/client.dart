@@ -2502,11 +2502,16 @@ class Client extends MatrixApi {
   /// was detached by [restartSync].
   Object? _activeSyncToken;
 
-  /// How long a sync loop iteration waits for each of its preparation and
-  /// clean-up steps (token refresh, filter, device key query, to-device
-  /// queue) before it moves on. A slow step keeps running in the background;
-  /// it never holds back the next `/sync`.
+  /// How long a sync loop iteration waits for each of its preparation steps
+  /// (token refresh, filter). See [syncCleanUpTimeout] for the others.
   Duration syncStepTimeout = const Duration(seconds: 20);
+
+  /// ChatLoom: how long an iteration waits for each clean-up step after an
+  /// answer (device key query, to-device queue) before it moves on. A slow
+  /// step keeps running in the background. Nothing the server sends meanwhile
+  /// is seen, so this is short: after a start the device key update collects
+  /// the people of every encrypted chat, and a phone was deaf for twice 20 s.
+  Duration syncCleanUpTimeout = const Duration(seconds: 5);
 
   Future<void>? _syncDeviceKeysUpdate;
   Future<void>? _syncToDeviceFlush;
@@ -2796,7 +2801,17 @@ class Client extends MatrixApi {
       database.deleteOldFiles(
         DateTime.now().subtract(Duration(days: 30)).millisecondsSinceEpoch,
       );
-      await _boundedSyncStep('device key update', _updateDeviceKeysOnce());
+      final keyUpdateRunning = _syncDeviceKeysUpdate != null;
+      final keyUpdate = _boundedSyncStep(
+        'device key update',
+        _updateDeviceKeysOnce(),
+      );
+      // An update that already outlived one iteration holds back no other.
+      if (keyUpdateRunning) {
+        unawaited(keyUpdate);
+      } else {
+        await keyUpdate;
+      }
       if (detached()) return;
       if (encryptionEnabled) {
         encryption?.onSync();
@@ -2868,8 +2883,8 @@ class Client extends MatrixApi {
   }
 
   /// The sync loop's device key update. A query that outlived
-  /// [syncStepTimeout] keeps running; the next iteration joins it instead of
-  /// starting a second query in parallel.
+  /// [syncCleanUpTimeout] keeps running; the next iteration neither starts a
+  /// second query nor waits for it.
   Future<void> _updateDeviceKeysOnce() {
     final running = _syncDeviceKeysUpdate;
     if (running != null) return running;
@@ -2900,9 +2915,9 @@ class Client extends MatrixApi {
   }
 
   Future<void> _boundedSyncStep(String name, Future<void> step) => step.timeout(
-    syncStepTimeout,
+    syncCleanUpTimeout,
     onTimeout: () => Logs().w(
-      'Sync clean-up step "$name" exceeded ${syncStepTimeout.inSeconds} s; '
+      'Sync clean-up step "$name" exceeded ${syncCleanUpTimeout.inSeconds} s; '
       'continuing the sync loop while it finishes in the background',
     ),
   );
