@@ -215,6 +215,7 @@ class _NotionSettingsAdapterState extends State<NotionSettingsAdapter> {
         return NotionSettingsPage(
           data: NotionSettingsData(
             notificationsAvailable: PlatformInfos.supportsSystemNotifications,
+            watchAvailable: PlatformInfos.isAndroid,
             name: name,
             avatar: avatar,
             selectedPath: GoRouterState.of(context).uri.path,

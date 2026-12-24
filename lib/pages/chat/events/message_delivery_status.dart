@@ -9,7 +9,9 @@ import 'package:chatloom/personal/immediate_outbox.dart';
 import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/message_delivery.dart';
 import 'package:chatloom/personal/personal_client.dart';
+import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
+import 'package:chatloom/personal/wear/watch_actions.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/matrix_sdk_extensions/matrix_locals.dart';
 import 'package:chatloom/widgets/adaptive_dialogs/show_modal_action_popup.dart';
@@ -198,6 +200,7 @@ abstract final class MessageDeliveryActions {
             'replyUnavailable' =>
               'The message you replied to is no longer available.',
             'sourceUnavailable' => 'This chat is no longer available.',
+            'notPermitted' => SendNotPermitted.reason,
             _ => 'The server did not accept this message.',
           };
         }
@@ -286,8 +289,8 @@ abstract final class MessageDeliveryActions {
     }
   }
 
-  /// Removes one unsent local echo and retires its outbox attempt (text,
-  /// round). Throws when it could not be removed.
+  /// Retires the outbox attempt of one unsent message, then removes its
+  /// bubble. Throws when either failed; the bubble then stays.
   static Future<void> discard(Event e) async {
     final immediate = PersonalClient.immediateActionOf(e);
     final round = TelegramRoundService.actionOf(e);
@@ -297,12 +300,20 @@ abstract final class MessageDeliveryActions {
       await TelegramRoundService.of(e.room.client).discard(round);
     } else if (_isFile(e)) {
       // Never sent after its bubble is gone; this device's copy goes.
+      await WatchActions.deleting(e);
       await OutgoingMedia.discard(e);
     }
-    await e.cancelSend();
-    if (immediate != null) {
-      await PersonalClient.of(e.room.client).discardImmediate(immediate);
+    // The same for a text: with the bubble gone and the attempt still open,
+    // a retry (also one from the watch) would send what was deleted.
+    if (immediate != null && !e.status.isSent) {
+      try {
+        await PersonalClient.of(e.room.client).discardImmediate(immediate);
+      } on ImmediateOutboxFailure catch (failure) {
+        // Only the device that wrote the attempt can send it.
+        if (failure.code != 'differentDeviceNeedsReconciliation') rethrow;
+      }
     }
+    await e.cancelSend();
   }
 
   static bool _isRound(Event event) =>
@@ -364,7 +375,10 @@ abstract final class MessageDeliveryActions {
     'replyUnavailable' =>
       'Not sent: the message you replied to is no longer available.',
     'sourceUnavailable' => 'Not sent: this chat is no longer available.',
-    'actionUnavailable' || 'requestMismatch' || 'actionCompleted' =>
+    'actionUnavailable' ||
+    'requestMismatch' ||
+    'actionCompleted' ||
+    ImmediateOutbox.discardedCode =>
       'This message can no longer be sent again. Delete it and send it as a new message.',
     'differentDeviceNeedsReconciliation' =>
       'This message was started on another device. Send it again as a new message.',

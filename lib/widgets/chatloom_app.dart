@@ -11,6 +11,7 @@ import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/personal/ui/keyboard_shortcuts_sheet.dart';
 import 'package:chatloom/ui/notion/notion_activity.dart';
 import 'package:chatloom/ui/notion/notion_display_preferences.dart';
+import 'package:chatloom/utils/app_deep_link.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:chatloom/utils/desktop_sync_pause.dart';
 import 'package:chatloom/utils/macos_desktop.dart';
@@ -71,10 +72,7 @@ class ChatLoomApp extends StatelessWidget {
       }
 
       // Pass deep links to app:
-      if (state.uri.toString().startsWith(AppConfig.deepLinkPrefix)) {
-        return '/rooms/newprivatechat#${state.uri}';
-      }
-      return null;
+      return AppDeepLink.redirect(state.uri);
     },
   );
 

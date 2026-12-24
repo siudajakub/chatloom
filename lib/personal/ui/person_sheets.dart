@@ -88,35 +88,66 @@ Future<String?> showPersonTextDialog(
   String initial = '',
   String? hint,
   required String confirmLabel,
-}) async {
+  int maxLength = 120,
+}) {
   final controller = TextEditingController(text: initial);
-  try {
-    return await showNotionDialog<String>(
-      context: context,
-      title: title,
-      message: message,
-      content: NotionTextField(
-        controller: controller,
-        hint: hint,
-        autofocus: true,
-        maxLength: 120,
-        textInputAction: TextInputAction.done,
-        onSubmitted: (value) => Navigator.of(context).pop(value),
+  return showNotionDialog<String>(
+    context: context,
+    title: title,
+    message: message,
+    content: _DialogTextField(
+      controller: controller,
+      hint: hint,
+      maxLength: maxLength,
+      onSubmitted: (value) => Navigator.of(context).pop(value),
+    ),
+    actions: (context) => [
+      NotionButton.ghost(
+        label: MaterialLocalizations.of(context).cancelButtonLabel,
+        onPressed: () => Navigator.of(context).pop(),
       ),
-      actions: (context) => [
-        NotionButton.ghost(
-          label: MaterialLocalizations.of(context).cancelButtonLabel,
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        NotionButton.primary(
-          label: confirmLabel,
-          onPressed: () => Navigator.of(context).pop(controller.text),
-        ),
-      ],
-    );
-  } finally {
-    controller.dispose();
+      NotionButton.primary(
+        label: confirmLabel,
+        onPressed: () => Navigator.of(context).pop(controller.text),
+      ),
+    ],
+  );
+}
+
+/// The dialog's field owns [controller]: the dialog still shows it while it
+/// closes, after its result has arrived.
+class _DialogTextField extends StatefulWidget {
+  final TextEditingController controller;
+  final String? hint;
+  final int maxLength;
+  final ValueChanged<String> onSubmitted;
+  const _DialogTextField({
+    required this.controller,
+    required this.hint,
+    required this.maxLength,
+    required this.onSubmitted,
+  });
+
+  @override
+  State<_DialogTextField> createState() => _DialogTextFieldState();
+}
+
+class _DialogTextFieldState extends State<_DialogTextField> {
+  @override
+  void dispose() {
+    widget.controller.dispose();
+    super.dispose();
   }
+
+  @override
+  Widget build(BuildContext context) => NotionTextField(
+    controller: widget.controller,
+    hint: widget.hint,
+    autofocus: true,
+    maxLength: widget.maxLength,
+    textInputAction: TextInputAction.done,
+    onSubmitted: widget.onSubmitted,
+  );
 }
 
 String personNetworkLabel(PersonSource source) =>
@@ -172,7 +203,8 @@ Future<void> showPersonNotificationsSheet(
   await runPersonChange(
     context,
     () => setPersonNotificationMode(personal, group, mode),
-    failure: 'Notifications were not changed. Check private sync and try again.',
+    failure:
+        'Notifications were not changed. Check private sync and try again.',
   );
 }
 
@@ -181,7 +213,8 @@ Future<void> showPersonNotificationsSheet(
 Future<bool> runPersonChange(
   BuildContext context,
   Future<void> Function() change, {
-  String failure = 'The change was not saved. Check private sync and try again.',
+  String failure =
+      'The change was not saved. Check private sync and try again.',
 }) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   try {

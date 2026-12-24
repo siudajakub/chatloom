@@ -10,6 +10,7 @@ import 'package:chatloom/pages/settings_notifications/push_rule_extensions.dart'
 import 'package:chatloom/personal/push_rule_mirror.dart';
 import 'package:chatloom/personal/ui/notion_settings_body.dart';
 import 'package:chatloom/personal/ui/push_diagnostics_page.dart';
+import 'package:chatloom/personal/wear/watch_bridge.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/background_push.dart';
 import 'package:chatloom/utils/platform_infos.dart';
@@ -108,6 +109,8 @@ class SettingsNotificationsView extends StatelessWidget {
                       'unless Android hides sensitive content; hidden while '
                       'the app lock is on.',
                   setting: AppSettings.personalNotificationPreviews,
+                  // The inbox kept on the watch follows it.
+                  onChanged: (_) => WatchBridge.settingsChanged(),
                 ),
                 if (kIsWeb)
                   SettingsSwitchListTile.adaptive(

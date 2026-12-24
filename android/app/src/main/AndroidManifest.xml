@@ -148,6 +148,24 @@
           </intent-filter>
         </service>
 
+        <!-- Requests and voice files from ChatLoom on a Wear OS watch
+             (wear/PROTOCOL.md). Exported for Play services; the base class
+             refuses every other caller. -->
+        <service android:name=".wear.PhoneWearListenerService"
+          android:exported="true">
+          <intent-filter>
+            <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+            <data android:scheme="wear" android:host="*" android:path="/chatloom/v1/req" />
+          </intent-filter>
+          <intent-filter>
+            <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+            <data android:scheme="wear" android:host="*" android:pathPrefix="/chatloom/v1/voice/" />
+          </intent-filter>
+        </service>
+        <service android:name=".wear.WearKeepAliveJob"
+          android:exported="false"
+          android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <service android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
              android:foregroundServiceType="shortService"
              android:exported="false">

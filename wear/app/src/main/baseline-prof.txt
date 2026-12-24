@@ -1,0 +1,4 @@
+# Compiled ahead of time on the watch, so that the first start and the first
+# scroll do not run interpreted. Libraries bring their own profiles.
+Lpl/personal/chatloom/wear/**;
+HSPLpl/personal/chatloom/wear/**;->**(**)**

@@ -55,6 +55,7 @@ import 'package:chatloom/personal/kept_messages.dart';
 import 'package:chatloom/personal/matrix_error_text.dart';
 import 'package:chatloom/personal/media/gallery_content.dart';
 import 'package:chatloom/personal/media/media_export_actions.dart';
+import 'package:chatloom/personal/merged_chat_rows.dart';
 import 'package:chatloom/personal/message_bookmarks.dart';
 import 'package:chatloom/personal/network_chat_actions.dart';
 import 'package:chatloom/personal/network_rejections.dart';
@@ -193,7 +194,7 @@ class MergedChatPage extends StatelessWidget {
 /// ordinary timeline's "Hide deleted messages" and "Hide unknown message
 /// types" apply here too.
 @visibleForTesting
-bool mergedChatShowsRow(Event event) => _MergedChatPageState._isRow(event);
+bool mergedChatShowsRow(Event event) => isMergedChatRow(event);
 
 class _MergedChatView extends StatefulWidget {
   final PersonalClient personal;
@@ -706,23 +707,6 @@ class _MergedChatPageState extends State<_MergedChatView>
     setState(() => _listRevision++);
   }
 
-  static const _rowTypes = {
-    EventTypes.Message,
-    EventTypes.Sticker,
-    EventTypes.Encrypted,
-    PollEventContent.startType,
-  };
-
-  static bool _isRow(Event e) =>
-      _rowTypes.contains(e.type) &&
-      e.relationshipType != RelationshipTypes.edit &&
-      // The ordinary timeline's settings: "Hide deleted messages" (also a
-      // message the user is deleting right now) and "Hide unknown events".
-      e.isDeletedShown &&
-      (!AppSettings.hideUnknownEvents.value || e.isEventTypeKnown) &&
-      // "Remove for you" (FX-16): hidden in ChatLoom only.
-      !HiddenMessages.hides(e);
-
   static String _rowKey(Event e) => '${e.room.id}\u0000${e.eventId}';
 
   /// Reuses the merged wrapper of an unchanged event object.
@@ -752,10 +736,10 @@ class _MergedChatPageState extends State<_MergedChatView>
       for (final e in events)
         if (e.isVisibleInGui) e,
     ];
-    bool separator(Event e) => !_rowTypes.contains(e.type);
+    bool separator(Event e) => !mergedChatRowTypes.contains(e.type);
     for (var i = 0; i < significant.length; i++) {
       final e = significant[i];
-      if (!_rowTypes.contains(e.type)) continue;
+      if (!mergedChatRowTypes.contains(e.type)) continue;
       into[_rowKey(e)] =
           (i > 0 && separator(significant[i - 1])) ||
           (i + 1 < significant.length && separator(significant[i + 1]));
@@ -773,7 +757,9 @@ class _MergedChatPageState extends State<_MergedChatView>
       }
       buffer.addPage(
         member: member,
-        events: t.events.where(_isRow).map((e) => _mergedFor(e, member)),
+        events: t.events
+            .where(isMergedChatRow)
+            .map((e) => _mergedFor(e, member)),
         hasMore: t.canRequestHistory,
         cursor: t.canRequestHistory
             ? t.events.lastOrNull?.eventId ?? 'initial'
@@ -839,7 +825,7 @@ class _MergedChatPageState extends State<_MergedChatView>
       if (readIndex <= 0) continue;
       for (var i = readIndex - 1; i >= 0; i--) {
         final e = t.events[i];
-        if (!_isRow(e)) continue;
+        if (!isMergedChatRow(e)) continue;
         if (oldestUnread == null ||
             e.originServerTs.isBefore(oldestUnread.originServerTs)) {
           oldestUnread = e;
@@ -1649,7 +1635,7 @@ class _MergedChatPageState extends State<_MergedChatView>
     // row" of a source with more history; that source (or one without any
     // row yet) is the one to page.
     DateTime? oldestRow(Timeline t) =>
-        t.events.lastWhereOrNull(_isRow)?.originServerTs;
+        t.events.lastWhereOrNull(isMergedChatRow)?.originServerTs;
     final pageable = [
       for (final t in timelines.values)
         if (t.canRequestHistory) t,
@@ -1972,7 +1958,8 @@ class _MergedChatPageState extends State<_MergedChatView>
   Future<void> deleteErrorEventAction(Event event) async {
     if (event.status != EventStatus.error) return;
     try {
-      await event.cancelSend();
+      // Its outbox attempt goes too: nothing may send it later.
+      await MessageDeliveryActions.discard(event);
     } catch (_) {
       _notify('The unsent message could not be removed.');
     }

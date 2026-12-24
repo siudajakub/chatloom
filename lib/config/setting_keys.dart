@@ -136,6 +136,35 @@ enum AppSettings<T> {
     true,
   ),
 
+  /// ChatLoom on the watch (Settings › Watch). On by default: without a
+  /// watch that has the app nothing runs.
+  ///
+  /// `WearBridge.isEnabled` (Android) reads the same key and default
+  /// natively: change them only together.
+  personalWatchEnabled<bool>('pl.personal.watch.enabled', true),
+
+  /// Quick replies offered on the watch, a JSON list; empty means the
+  /// defaults (`WatchSettings.quickReplies`).
+  personalWatchQuickReplies<String>('pl.personal.watch.quick_replies', ''),
+
+  /// Watches that have talked to this phone and whether each has a screen
+  /// lock: hashed ids and times only (`KnownWatches`).
+  personalWatchNodes<String>('pl.personal.watch.nodes', ''),
+
+  /// Random key of the account name a watch gets instead of the Matrix ID
+  /// (`WatchAccount`). It never leaves the phone.
+  personalWatchAccountKey<String>('pl.personal.watch.account_key', ''),
+
+  /// That name of the account a watch was last greeted with.
+  personalWatchAccount<String>('pl.personal.watch.account', ''),
+
+  /// Digests of the inbox last published for the watch (`WatchPublished`):
+  /// no names, no text.
+  personalWatchPublished<String>('pl.personal.watch.published', ''),
+
+  /// No watch was given an inbox with chats of a later time (`WatchClock`).
+  personalWatchUpdatedAt<int>('pl.personal.watch.updated_at', 0),
+
   /// Inbox encryption notice dismissed until its issues change: an account
   /// hash and issue signatures (see `E2eeNoticeDismissal`), no ids.
   personalE2eeNoticeDismissed<String>('pl.personal.e2ee_notice.dismissed', ''),
@@ -214,13 +243,20 @@ enum AppSettings<T> {
     return _defaultValue;
   }
 
-  /// Keys that record this device's push registration, not a preference:
-  /// [resetPreferences] keeps them so the registration stays consistent.
+  /// Keys that record this device's push registration and what its watches
+  /// were given, not a preference: [resetPreferences] keeps them so the
+  /// registration stays consistent and an app lock set later still hides
+  /// the chats on a watch.
   static const deviceStateSettings = {
     unifiedPushRegistered,
     unifiedPushEndpoint,
     pushNotificationsGatewayUrl,
     pushNotificationsPusherFormat,
+    personalWatchNodes,
+    personalWatchAccountKey,
+    personalWatchAccount,
+    personalWatchPublished,
+    personalWatchUpdatedAt,
   };
 
   /// Restores every app preference to its default. It never clears the
