@@ -72,6 +72,23 @@ if [ -z "$pid" ] || [ -z "$before" ] || [ -z "$after" ] || [ "$(running)" != "$p
 elif [ $((after - before)) -gt 20 ]; then
   fail 'The watch app is busy in the background'
 fi
+# The shrunk release, signed with this runner's debug key: does it start, and
+# does it get as far as looking for the phone?
+release="$out/../release-check.apk"
+tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+"$tools/zipalign" -f 4 wear/app/build/outputs/apk/release/app-release-unsigned.apk "$release" &&
+  "$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android "$release" &&
+  adb install -r -g "$release" || fail 'The release could not be installed'
+adb shell dumpsys package "$app" | grep -q 'flags=.*DEBUGGABLE' && fail 'This is not the release'
+for _ in 1 2 3; do
+  start pl.personal.chatloom.wear.MainActivity | tee -a "$out/start-release.txt"
+  sleep 4
+done
+sleep 8
+picture "$out/release.png"
+[ -n "$(running)" ] || fail 'The release is not running'
+adb exec-out uiautomator dump /dev/tty > "$out/release.xml"
+grep -qE 'Phone not connected|Phone app not found' "$out/release.xml" || fail 'The release does not show its first screen'
 adb logcat -d > "$out/logcat.txt" || fail 'No log'
 [ -s "$out/logcat.txt" ] || fail 'The log is empty'
 if grep -E "FATAL EXCEPTION|ANR in $app" "$out/logcat.txt"; then

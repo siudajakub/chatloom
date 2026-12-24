@@ -84,7 +84,7 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - run: ../scripts/wear/gradle-retry.sh :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: ../scripts/wear/gradle-retry.sh :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease
         working-directory: wear
       - uses: reactivecircus/android-emulator-runner@v2
         with:
