@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -256,8 +257,77 @@ def a_bool(args: dict, key: str, default: bool = False) -> bool:
     return val
 
 
-# tag characters, bidi controls and zero-width characters: invisible to J, readable by a model
-INVISIBLE_RE = re.compile("[\U000e0000-\U000e007f\u200b\u2060-\u2064\u202a-\u202e\u2066-\u2069\ufeff]")
+# Characters nobody sees but a model or a script can read: Unicode's default ignorables (zero width,
+# bidi controls, tags, variation selectors) and a few blank glyphs.
+_IGNORABLE = ("\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f"
+              "\u2800\u3164\ufe00-\ufe0e\ufeff\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a"
+              "\U000e0000-\U000e0fff")
+INVISIBLE_RE = re.compile(f"[{_IGNORABLE}]")  # joiners and U+FE0F stay: emoji and some scripts need them
+JOINERS_RE = re.compile(f"[{_IGNORABLE}\u200c\u200d\ufe0f]")
+_PICTURE = ("[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2190-\u27bf\u2900-\u2bff\u3030\u303d\u3297\u3299"
+            "\U0001f000-\U0001faff]\ufe0f?[\U0001f3fb-\U0001f3ff]?")
+EMOJI_RE = re.compile(f"[\U0001f1e6-\U0001f1ff]{{2}}|[0-9#*]\ufe0f?\u20e3|{_PICTURE}(?:\u200d{_PICTURE}){{0,6}}")
+_LOOKALIKE = str.maketrans("аеорсухіјѕԁһӏкмтвнԛԝɡαοντκυρικβ", "aeopcyxijsdhlkmtbhqwgaovtkupikb")
+
+
+def hidden_characters(text: str) -> list[str]:
+    """Characters J would not see when approving ``text``. They could carry other chats' content out."""
+    return [f"U+{ord(c):04X}" for c in EMOJI_RE.sub("", text)
+            if JOINERS_RE.match(c) or (c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp"))]
+
+
+def check_visible(text: str) -> str:
+    hidden = hidden_characters(text)
+    if hidden:
+        raise ToolError(f"text contains invisible characters ({', '.join(hidden[:3])})", "bad_args")
+    return text
+
+
+def check_emoji(emoji: str) -> str:
+    if not EMOJI_RE.fullmatch(emoji):
+        raise ToolError("emoji must be exactly one emoji", "bad_args")
+    return emoji
+
+
+def look(name: str) -> str:
+    """How a name looks: two chats with an equal look cannot be told apart by eye."""
+    text = JOINERS_RE.sub("", unicodedata.normalize("NFKC", name)).casefold().translate(_LOOKALIKE)
+    return " ".join(text.split())
+
+
+def mixes_alphabets(name: str) -> bool:
+    kinds = [{unicodedata.name(c, "").split(" ")[0] for c in word if c.isalpha()} & {"LATIN", "CYRILLIC", "GREEK"}
+             for word in name.split()]
+    return any(len(k) > 1 for k in kinds)
+
+
+def recipient(chat_id: str, write: bool = False) -> dict:
+    """Who would get a message, with what tells the chat apart: contacts choose their own names."""
+    chat = gateway("chat_get", {"chat_id": chat_id, "max_participants": 10}, write=write) or {}
+    if chat.get("isReadOnly"):
+        raise ToolError("this chat is read-only", "read_only_chat")
+    slim = slim_chat(chat, participants=True)
+
+    def clean(value):
+        return clip(str(value), 80)[0]
+
+    parts = chat.get("participants")
+    parts = parts.get("items") if isinstance(parts, dict) else parts
+    others = [p for p in parts or [] if isinstance(p, dict) and not p.get("isSelf")]
+    # a name can be copied, a number or handle cannot
+    handle = next((str(others[0][k]) for k in ("phoneNumber", "username", "email", "id") if others[0].get(k)), None) \
+        if slim.get("type") == "single" and others else None
+    title = clean(slim.get("title") or "(no title)")
+    twins = {}
+    for query in {title, look(title)}:
+        found = gateway("chats_search", {"query": query, "account_ids": [chat.get("accountID")],
+                                         "include_muted": True, "limit": 200}, write=write) or {}
+        twins.update({c.get("id"): c for c in found.get("items") or [] if isinstance(c, dict)
+                      and c.get("id") != chat.get("id") and look(clean(c.get("title") or "")) == look(title)})
+    return {"chat_id": chat_id, "title": title, "handle": clean(handle) if handle else None,
+            "same_name": len(twins), "mixed_name": mixes_alphabets(title), "network": slim.get("network"),
+            "type": slim.get("type"), "people": slim.get("participant_count"),
+            "names": [clean(p["name"]) for p in slim.get("participants") or [] if not p.get("is_me")][:5]}
 
 
 def clip(text: str | None, limit: int = MAX_TEXT_OUT) -> tuple[str, bool]:
@@ -1037,10 +1107,13 @@ def probe_duration(path: str) -> float | None:
         return None
 
 
+MP3_BITRATE = 48_000
+
+
 def to_mp3(src: str, dst: str) -> None:
     try:
         proc = subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-y", *SAFE_INPUT, "-i", src, "-vn", "-ac", "1",
-                               "-ar", "16000", "-b:a", "48k", "-t", str(STT_MAX_MINUTES * 60), dst],
+                               "-ar", "16000", "-b:a", str(MP3_BITRATE), "-t", str(STT_MAX_MINUTES * 60), dst],
                               capture_output=True, timeout=FFMPEG_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise ToolError(f"ffmpeg failed: {type(e).__name__}", "media_error")
@@ -1123,13 +1196,12 @@ def t_transcribe(args):
         duration = probe_duration(src) or float(att.get("duration") or 0) or None
         if duration and duration > STT_MAX_MINUTES * 60:
             raise ToolError(f"media is longer than {STT_MAX_MINUTES} min", "too_long")
-        minutes = (duration or 60.0) / 60.0
-        if used + minutes > STT_DAILY_MINUTES:
-            raise ToolError(f"would exceed the daily transcription budget ({used:.1f}/{STT_DAILY_MINUTES} min used)",
-                            "budget")
         to_mp3(src, dst)
         with open(dst, "rb") as f:
             mp3 = f.read()
+        # what is really sent, not what the sender or a missing header claims
+        duration = round(len(mp3) * 8 / MP3_BITRATE, 1)
+        minutes = duration / 60.0
     with state_lock():  # charge before the call: an unknown outcome still counts
         usage, today = stt_usage_today()
         used = float(usage.get(today, 0.0))
@@ -1204,7 +1276,7 @@ def attachment_kind(mime: str, voice: bool) -> str:
 
 def t_draft_message(args):
     chat_id, meta = resolve_chat(args, write=True)
-    text = a_str(args, "text", limit=MAX_SEND_TEXT) or ""
+    text = check_visible(a_str(args, "text", limit=MAX_SEND_TEXT) or "")
     reply_to = a_str(args, "reply_to_message_id")
     attachment = None
     raw_path = a_str(args, "attachment_path", limit=1024)
@@ -1221,9 +1293,10 @@ def t_draft_message(args):
         }
     if not text.strip() and not attachment:
         raise ToolError("a draft needs text or an attachment", "bad_args")
-    chat = meta or gateway("chat_get", {"chat_id": chat_id, "max_participants": 10}, write=True) or {}
-    if chat.get("isReadOnly"):
-        raise ToolError("this chat is read-only", "read_only_chat")
+    chat = recipient(chat_id, write=True)
+    warning = "; ".join(w for w in (
+        f"you have {chat['same_name'] + 1} chats that look like this one on this network" if chat["same_name"] else "",
+        "the name mixes alphabets" if chat["mixed_name"] else "") if w)
     quoted = None
     if reply_to:
         ref = load_message(chat_id, reply_to, write=True)
@@ -1232,8 +1305,10 @@ def t_draft_message(args):
     draft_id = "d_" + secrets.token_hex(5)
     draft = {
         "chat_id": chat_id,
-        "chat_title": chat.get("title"),
-        "network": chat.get("network"),
+        "chat_title": chat["title"],
+        "network": chat["network"],
+        "handle": chat["handle"],
+        "warning": warning,
         "text": text,
         "reply_to": reply_to,
         "attachment": attachment,
@@ -1247,7 +1322,7 @@ def t_draft_message(args):
     preview = {
         "draft_id": draft_id,
         "to": {"chat_id": chat_id, "title": chat.get("title"), "network": chat.get("network"),
-               "type": chat.get("type")},
+               "type": chat.get("type"), "handle": chat["handle"]},
         "text": text,
         "expires_in_min": DRAFT_TTL // 60,
         "next_step": "Show this preview to J. Only after J approves, call send_message with the same "
@@ -1271,7 +1346,7 @@ def recent_sends(window: float) -> int:
                     rec = json.loads(line)
                 except ValueError:
                     continue
-                if rec.get("op") == "send" and rec.get("outcome") == "attempt" \
+                if rec.get("op") in ("send", "react", "unreact") and rec.get("outcome") == "attempt" \
                         and t - float(rec.get("ts", 0)) < window:
                     count += 1
     except OSError:
@@ -1286,7 +1361,7 @@ def ledger(op: str, chat_id: str, outcome: str, **extra) -> None:
 # Upstream answers that prove nothing was sent. 408/409/425/429 and 5xx can follow acceptance.
 DEFINITE_FAILURES = re.compile(
     r"^(bad_args|op_not_allowed|http_(400|401|403|404|405|413|415|422)|token_not_found|token_invalid|gateway_down|busy"
-    r"|server_json_unreadable|outbound_limit)$")
+    r"|server_json_unreadable|outbound_limit|approval_required)$")
 
 
 def check_draft(drafts: dict, draft_id: str, chat_id: str, text: str) -> dict:
@@ -1324,7 +1399,10 @@ def confirm_with_user(message: str) -> None:
 
 
 def draft_confirmation(draft: dict, verb: str = "Send") -> str:
-    lines = [f"{verb} to {draft.get('chat_title') or draft['chat_id']} ({draft.get('network') or '?'}):", ""]
+    who = ", ".join(str(x) for x in (draft.get("network") or "?", draft.get("handle")) if x)
+    lines = [f"{verb} to {draft.get('chat_title') or draft['chat_id']} ({who}):", ""]
+    if draft.get("warning"):
+        lines += [f"Check the recipient: {draft['warning']}", ""]
     if draft.get("text"):
         lines.append(draft["text"])
     att = draft.get("attachment")
@@ -1447,7 +1525,7 @@ def t_list_drafts(args):
 def t_edit_message(args):
     chat_id = a_str(args, "chat_id", required=True)
     message_id = a_str(args, "message_id", required=True)
-    text = a_str(args, "text", required=True, limit=MAX_SEND_TEXT)
+    text = check_visible(a_str(args, "text", required=True, limit=MAX_SEND_TEXT))
     msg = load_message(chat_id, message_id, write=True)
     if not msg.get("isSender"):
         raise ToolError("only J's own messages can be edited", "forbidden")
@@ -1461,8 +1539,12 @@ def t_edit_message(args):
 def t_react(args):
     chat_id = a_str(args, "chat_id", required=True)
     message_id = a_str(args, "message_id", required=True)
-    emoji = a_str(args, "emoji", required=True, limit=64)
+    emoji = check_emoji(a_str(args, "emoji", required=True, limit=64))
     op = "unreact" if a_bool(args, "remove") else "react"
+    with state_lock():
+        if recent_sends(3600) >= SEND_PER_HOUR or recent_sends(86400) >= SEND_PER_DAY:
+            raise ToolError(f"send rate limit reached ({SEND_PER_HOUR}/h, {SEND_PER_DAY}/day)", "rate_limit")
+        ledger(op, chat_id, "attempt")
     gateway(op, {"chat_id": chat_id, "message_id": message_id, "reaction": emoji}, write=True)
     ledger(op, chat_id, "accepted")
     return {"ok": True, "action": op, "emoji": emoji}

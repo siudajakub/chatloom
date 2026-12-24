@@ -11,10 +11,10 @@ SupplementaryGroups=@OWNER_GROUP@
 RuntimeDirectory=chatloom-mcp
 RuntimeDirectoryMode=0750
 UMask=0077
-# keeps the hourly send limit across restarts
+# hourly limits, trusted passkeys and used approvals
 StateDirectory=chatloom-mcp-gateway
 StateDirectoryMode=0700
-ExecStart=/usr/bin/python3 -I /opt/chatloom-mcp/current/gateway.py --serve /run/chatloom-mcp/gateway.sock --allow-uid @UID@ --state /var/lib/chatloom-mcp-gateway/outbound.json
+ExecStart=/usr/bin/python3 -I /opt/chatloom-mcp/current/gateway.py --serve /run/chatloom-mcp/gateway.sock --allow-uid @UID@ --state-dir /var/lib/chatloom-mcp-gateway
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

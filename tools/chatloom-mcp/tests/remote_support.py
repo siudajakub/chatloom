@@ -139,7 +139,8 @@ class Service:
         threading.Thread(target=self.worker.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         sock = os.path.join(d, "g.sock")
         self.gateway = subprocess.Popen(
-            [sys.executable, os.path.join(ROOT, "gateway.py"), "--serve", sock, "--allow-uid", str(os.getuid())],
+            [sys.executable, os.path.join(ROOT, "gateway.py"), "--serve", sock, "--allow-uid", str(os.getuid()),
+             "--state-dir", os.path.join(d, "gw")],
             env={"PATH": os.environ["PATH"], "CHATLOOM_GW_SERVER_JSON": server_json,
                  "CHATLOOM_GW_BASE": self.beeper.base,
                  "CHATLOOM_GW_WORKER_SOCKET": os.path.join(d, "w.sock")})
@@ -152,7 +153,7 @@ class Service:
         self.clock = Clock()
         cfg = {"public_url": "https://mcp.example.test", "state_dir": d, "gateway_socket": sock,
                "address": ("127.0.0.1", 0), "rp_id": "mcp.example.test",
-               "redirect_hosts": remote_app.REDIRECT_HOSTS, "scopes": [s for s in remote_app.SCOPES if
+               "callbacks": remote_app.CALLBACKS, "scopes": [s for s in remote_app.SCOPES if
                                                                        s != "chats.transcribe"], **config}
         self.origin = cfg["public_url"]
         self.host = urllib.parse.urlsplit(self.origin).netloc
@@ -162,7 +163,8 @@ class Service:
         self.server.app.log = self.logs.append
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-        self.passkey = SoftPasskey(self.origin, cfg["rp_id"])
+        self.rp_id = cfg["rp_id"]
+        self.passkey = SoftPasskey(self.origin, self.rp_id)
         self.cookies: dict[str, str] = {}
 
     def close(self):
@@ -210,7 +212,16 @@ class Service:
     def enrol(self):
         link = self.store.put_once("enrolments", 900)
         c = self.api("/api/enrol/options", {"link": link}).data
-        return self.api("/api/enrol", {"link": link, "label": "Test", "credential": self.passkey.create(c["challenge"])})
+        out = self.api("/api/enrol", {"link": link, "label": "Test", "credential": self.passkey.create(c["challenge"])})
+        self.trust()
+        return out
+
+    def trust(self):
+        """What install.sh trust does."""
+        os.makedirs(os.path.join(self.tmp.name, "gw"), mode=0o700, exist_ok=True)
+        with open(os.path.join(self.tmp.name, "gw", "passkeys.json"), "w") as f:
+            json.dump({"origin": self.origin, "rp_id": self.rp_id, "keys": {
+                r["id"]: b64u(r["public_key"]) for r in self.store.all("SELECT * FROM passkeys")}}, f)
 
     def sign(self, purpose, extra=None, **kw):
         c = self.api("/api/challenge", {"purpose": purpose, **(extra or {})})
@@ -225,11 +236,15 @@ class Service:
 
     # -------------------------------------------------------------- agent
 
-    def register(self, uri=CLAUDE, ip="192.0.2.1", **extra):
+    def register(self, uri=CLAUDE, ip="192.0.2.1", window=True, **extra):
+        if window:
+            self.store.open_window(900)
         return self.http("POST", "/oauth/register", json.dumps({"client_name": "Agent", "redirect_uris": [uri], **extra}),
                          {"Content-Type": "application/json", "X-Real-IP": ip})
 
-    def authorize(self, client_id, uri=CLAUDE, verifier=None, **over):
+    def authorize(self, client_id, uri=CLAUDE, verifier=None, window=True, **over):
+        if window:
+            self.store.open_window(900)
         self.verifier = verifier or secrets.token_urlsafe(48)
         q = {"client_id": client_id, "redirect_uri": uri, "response_type": "code", "state": "st&ate",
              "code_challenge": b64u(hashlib.sha256(self.verifier.encode()).digest()), "code_challenge_method": "S256",

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS counters(
   bucket TEXT NOT NULL, slot INTEGER NOT NULL, n REAL NOT NULL, expires REAL NOT NULL,
   PRIMARY KEY(bucket, slot));
 CREATE INDEX IF NOT EXISTS counters_expires ON counters(expires);
+CREATE TABLE IF NOT EXISTS connect_window(only INTEGER PRIMARY KEY CHECK(only=1), expires REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS keys(name TEXT PRIMARY KEY, value BLOB NOT NULL);
 """
 
@@ -142,6 +143,17 @@ class Store:
                 return None
             db.execute(f"DELETE FROM {table} WHERE hash=?", (row["hash"],))
             return row if row["expires"] > self.clock() else None
+
+    def open_window(self, ttl: float) -> None:
+        """J is about to connect one agent. Outside this window nobody can even ask."""
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO connect_window VALUES(1,?)", (self.clock() + ttl,))
+
+    def window(self, db=None) -> float | None:
+        with self.lock:
+            row = (db or self.db).execute("SELECT expires FROM connect_window WHERE expires>?",
+                                          (self.clock(),)).fetchone()
+        return row["expires"] if row else None
 
     def key(self, name: str) -> bytes:
         """A random secret of this installation, made on first use."""

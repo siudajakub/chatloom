@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import secrets
-import unicodedata
 
 try:
     from .store import digest
@@ -30,20 +29,9 @@ EXPLAIN = {
 }
 
 
-def hidden_characters(text: str) -> list[str]:
-    """Characters J could not see on the approval page (bidi tricks, zero width, tag characters)."""
-    found = []
-    for i, c in enumerate(text):
-        if c in "\n\t\ufe0f" or (c == "\u200d" and 0 < i < len(text) - 1):
-            continue  # emoji sequences
-        if unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Zl", "Zp") or c in "\u115f\u1160\u3164\uffa0\u2800":
-            found.append(f"U+{ord(c):04X}")
-    return found
-
-
 class Approvals:
     def __init__(self, store, execute, failures, error, per_hour: int = 20, per_day: int = 100):
-        """``execute(action, payload) -> dict`` performs one action; ``failures`` matches the
+        """``execute(action, payload, proof) -> dict`` performs one action; ``failures`` matches the
         error codes that prove nothing was sent."""
         self.store, self.execute, self.failures, self.error = store, execute, failures, error
         self.per_hour, self.per_day = per_hour, per_day
@@ -125,7 +113,7 @@ class Approvals:
         self._close(approval_id, ("pending",), "cancelled")
         return self.public(self.for_grant(grant_id, approval_id))
 
-    def approve(self, approval_id: str, content: str) -> dict:
+    def approve(self, approval_id: str, content: str, assertion=None) -> dict:
         """Call only after the passkey signed ``subject(approval_id, content)``."""
         row = self.store.one("SELECT * FROM approvals WHERE id=?", approval_id)
         if row is None or row["state"] != "pending" or row["digest"] != content:
@@ -138,7 +126,9 @@ class Approvals:
         if row is None:
             raise self.error("this proposal was already decided or has expired", "not_pending")
         try:
-            result, state = self.execute(row["action"], json.loads(row["payload"])), "sent"
+            # the gateway checks the signature again, with its own copy of the public keys
+            proof = {"approval_id": approval_id, "summary": json.loads(row["summary"]), "assertion": assertion}
+            result, state = self.execute(row["action"], json.loads(row["payload"]), proof), "sent"
         except Exception as e:
             code = getattr(e, "code", None)
             code = code if isinstance(code, str) else "internal"

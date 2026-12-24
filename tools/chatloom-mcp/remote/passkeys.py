@@ -44,48 +44,82 @@ def unb64u(text, limit: int = 8192) -> bytes:
         raise PasskeyError("bad encoding")
 
 
+def client_data(raw: bytes, kind: str, origin: str) -> bytes:
+    """The challenge the browser signed for, after checking the ceremony and the origin."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise PasskeyError("bad client data")
+    if not isinstance(data, dict) or data.get("type") != kind:
+        raise PasskeyError("wrong ceremony")
+    if data.get("origin") != origin or data.get("crossOrigin") is True:
+        raise PasskeyError("wrong origin")
+    return unb64u(data.get("challenge"))
+
+
+def bound_to(purpose: str, subject: str) -> bytes:
+    return hashlib.sha256(f"{purpose}\0{subject}".encode()).digest()
+
+
+def auth_data(raw: bytes, rp_id: str) -> tuple[int, int]:
+    if len(raw) < 37 or not hmac.compare_digest(raw[:32], hashlib.sha256(rp_id.encode()).digest()):
+        raise PasskeyError("wrong relying party")
+    flags = raw[32]
+    if not flags & USER_PRESENT or not flags & USER_VERIFIED:
+        raise PasskeyError("user verification is required")
+    if flags & BACKED_UP and not flags & BACKUP_ELIGIBLE:
+        raise PasskeyError("inconsistent passkey flags")
+    return flags, int.from_bytes(raw[33:37], "big")
+
+
+def load_key(spki: bytes) -> ec.EllipticCurvePublicKey:
+    try:
+        key = load_der_public_key(spki)
+    except Exception:
+        raise PasskeyError("unreadable public key")
+    if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise PasskeyError("only ES256 passkeys are accepted")
+    return key
+
+
+def check_signature(body: dict, spki: bytes, rp_id: str) -> int:
+    """Verify one assertion and return the authenticator's counter."""
+    auth = unb64u(body.get("authenticatorData"))
+    flags, count = auth_data(auth, rp_id)
+    if flags & HAS_CREDENTIAL or (len(auth) > 37) != bool(flags & HAS_EXTENSIONS):
+        raise PasskeyError("malformed authenticator data")
+    try:
+        load_key(spki).verify(unb64u(body.get("signature")),
+                              auth + hashlib.sha256(unb64u(body.get("clientDataJSON"))).digest(),
+                              ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature:
+        raise PasskeyError("bad signature")
+    return count
+
+
 class Passkeys:
     def __init__(self, store, origin: str, rp_id: str):
         self.store, self.origin, self.rp_id = store, origin, rp_id
 
     def challenge(self, purpose: str, subject: str) -> str:
         value = self.store.put_once("challenges", CHALLENGE_TTL, purpose=purpose, subject=subject)
-        return b64u(value.encode() + hashlib.sha256(f"{purpose}\0{subject}".encode()).digest())
+        return b64u(value.encode() + bound_to(purpose, subject))
 
     def _client_data(self, raw: bytes, kind: str, purpose: str, subject: str) -> None:
-        try:
-            data = json.loads(raw)
-        except ValueError:
-            raise PasskeyError("bad client data")
-        if not isinstance(data, dict) or data.get("type") != kind:
-            raise PasskeyError("wrong ceremony")
-        if data.get("origin") != self.origin or data.get("crossOrigin") is True:
-            raise PasskeyError("wrong origin")
-        signed = unb64u(data.get("challenge"))
+        signed = client_data(raw, kind, self.origin)
         value, bound = signed[:-32], signed[-32:]
         try:
             row = self.store.take("challenges", value.decode("ascii"))
         except UnicodeDecodeError:
             raise PasskeyError("bad challenge")
-        expected = hashlib.sha256(f"{purpose}\0{subject}".encode()).digest()
         if row is None or row["purpose"] != purpose or row["subject"] != subject \
-                or not hmac.compare_digest(bound, expected):
+                or not hmac.compare_digest(bound, bound_to(purpose, subject)):
             raise PasskeyError("challenge expired or does not match")
-
-    def _auth_data(self, raw: bytes) -> tuple[int, int]:
-        if len(raw) < 37 or not hmac.compare_digest(raw[:32], hashlib.sha256(self.rp_id.encode()).digest()):
-            raise PasskeyError("wrong relying party")
-        flags = raw[32]
-        if not flags & USER_PRESENT or not flags & USER_VERIFIED:
-            raise PasskeyError("user verification is required")
-        if flags & BACKED_UP and not flags & BACKUP_ELIGIBLE:
-            raise PasskeyError("inconsistent passkey flags")
-        return flags, int.from_bytes(raw[33:37], "big")
 
     def register(self, body: dict, subject: str, label: str) -> str:
         self._client_data(unb64u(body.get("clientDataJSON")), "webauthn.create", "enrol", subject)
         auth = unb64u(body.get("authenticatorData"))
-        flags, count = self._auth_data(auth)
+        flags, count = auth_data(auth, self.rp_id)
         cred_id = unb64u(body.get("id"), 2048)
         if not flags & HAS_CREDENTIAL or len(auth) < 55:
             raise PasskeyError("no credential in response")
@@ -109,16 +143,6 @@ class Passkeys:
         self.store.audit("passkey_added")
         return b64u(cred_id)
 
-    @staticmethod
-    def _load(spki: bytes) -> ec.EllipticCurvePublicKey:
-        try:
-            key = load_der_public_key(spki)
-        except Exception:
-            raise PasskeyError("unreadable public key")
-        if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
-            raise PasskeyError("only ES256 passkeys are accepted")
-        return key
-
     def verify(self, body, purpose: str, subject: str) -> str:
         if not isinstance(body, dict):
             raise PasskeyError("bad request")
@@ -127,16 +151,7 @@ class Passkeys:
         row = self.store.one("SELECT * FROM passkeys WHERE id=?", b64u(unb64u(body.get("id"), 2048)))
         if row is None:
             raise PasskeyError("unknown passkey")
-        auth = unb64u(body.get("authenticatorData"))
-        flags, count = self._auth_data(auth)
-        if flags & HAS_CREDENTIAL or (len(auth) > 37) != bool(flags & HAS_EXTENSIONS):
-            raise PasskeyError("malformed authenticator data")
-        try:
-            self._load(row["public_key"]).verify(
-                unb64u(body.get("signature")), auth + hashlib.sha256(raw_client).digest(),
-                ec.ECDSA(hashes.SHA256()))
-        except InvalidSignature:
-            raise PasskeyError("bad signature")
+        count = check_signature(body, row["public_key"], self.rp_id)
         with self.store.tx() as db:
             stored = db.execute("SELECT sign_count FROM passkeys WHERE id=?", (row["id"],)).fetchone()
             if stored is None or ((count or stored["sign_count"]) and count <= stored["sign_count"]):

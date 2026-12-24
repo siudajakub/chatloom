@@ -22,6 +22,9 @@ Pure standard library, Python 3.10+. Read mode never calls anything but GET.
 from __future__ import annotations
 
 import base64
+import fcntl
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -582,6 +585,87 @@ def answer(mode: str, raw: bytes) -> tuple[dict, bool]:
 
 
 MAX_OUTBOUND_PER_HOUR = 60
+MAX_CHANGES_PER_HOUR = 200
+OUTBOUND = ("send", "edit", "react", "unreact")
+
+
+SSH_LIMIT = os.path.join(os.environ.get("CHATLOOM_GW_STATE") or os.path.expanduser("~/.local/state/chatloom-mcp-gateway"),
+                         "outbound.json")
+
+
+class HourlyLimit:
+    """A backstop on this side: it holds across restarts, across processes, and even if the caller
+    is taken over. A state file that cannot be read or written means no."""
+
+    def __init__(self, path: str, most: int):
+        self.path, self.most = path, most
+
+    def take(self) -> bool:
+        now = time.time()
+        try:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "r+", encoding="utf-8") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                raw = f.read()
+                times = [min(float(t), now) for t in (json.loads(raw) if raw.strip() else [])]
+                times = [t for t in times if t > now - 3600]
+                if len(times) >= self.most:
+                    return False
+                f.seek(0)
+                f.truncate()
+                json.dump([*times, now], f)
+            return True
+        except (OSError, ValueError, TypeError):
+            return False
+
+
+class Signatures:
+    """Checks the owner's passkey signature on every outbound action, on the owner's side.
+
+    The public service checks it too, but that process faces the internet. The public keys here are
+    copied by the owner with ``install.sh trust``, so a taken-over service can neither send on its own
+    nor add a key. Each signature covers one proposal with its exact content and works once."""
+
+    def __init__(self, keys_path: str, used_path: str):
+        self.keys_path, self.used_path = keys_path, used_path
+
+    def check(self, op: str, payload: dict, proof) -> None:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "remote"))
+        import passkeys  # needs python3-cryptography, which only this mode uses
+        try:
+            with open(self.keys_path, encoding="utf-8") as f:
+                trusted = json.load(f)
+            keys, origin, rp_id = trusted["keys"], trusted["origin"], trusted["rp_id"]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise GatewayError("approval_required", "no trusted passkey; run install.sh trust on the server")
+        try:
+            body, approval_id = proof["assertion"], proof["approval_id"]
+            content = json.dumps({"action": op, "payload": payload, "summary": proof["summary"]}, sort_keys=True,
+                                 ensure_ascii=False)
+            subject = f"{approval_id}\0{hashlib.sha256(content.encode()).hexdigest()}"
+            signed = passkeys.client_data(passkeys.unb64u(body["clientDataJSON"]), "webauthn.get", origin)
+            if not hmac.compare_digest(signed[-32:], passkeys.bound_to("approve", subject)):
+                raise passkeys.PasskeyError("the signature covers something else")
+            passkeys.check_signature(body, passkeys.unb64u(keys[body["id"]]), rp_id)
+        except (KeyError, TypeError, AttributeError):
+            raise GatewayError("approval_required", "no signature by a trusted passkey")
+        except passkeys.PasskeyError as e:
+            raise GatewayError("approval_required", str(e))
+        self.use(hashlib.sha256(str(approval_id).encode()).hexdigest())
+
+    def use(self, mark: str) -> None:
+        try:
+            fd = os.open(self.used_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "r+", encoding="ascii") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                if mark in f.read().split():
+                    raise GatewayError("approval_required", "this approval was already used")
+                f.write(mark + "\n")  # kept for good: a signature has no date of its own
+                f.flush()
+                os.fsync(f.fileno())
+        except (OSError, ValueError):
+            raise GatewayError("approval_required", "the record of used approvals is not available")
 
 
 class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -590,11 +674,12 @@ class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     request_queue_size = 32
 
-    def __init__(self, path: str, allow_uid: int, state: str | None = None):
-        self.allow_uid, self.state = allow_uid, state
+    def __init__(self, path: str, allow_uid: int, state: str):
+        self.allow_uid = allow_uid
         self.slots = threading.BoundedSemaphore(16)
-        self.outbound = self.load()
-        self.lock = threading.Lock()
+        self.outbound = HourlyLimit(os.path.join(state, "outbound.json"), MAX_OUTBOUND_PER_HOUR)
+        self.changes = HourlyLimit(os.path.join(state, "changes.json"), MAX_CHANGES_PER_HOUR)
+        self.signatures = Signatures(os.path.join(state, "passkeys.json"), os.path.join(state, "used-approvals"))
         try:
             if stat.S_ISSOCK(os.lstat(path).st_mode):
                 os.unlink(path)
@@ -602,32 +687,6 @@ class Daemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             pass
         super().__init__(path, DaemonHandler)
         os.chmod(path, 0o660)
-
-    def load(self) -> list[float]:
-        try:
-            with open(self.state or "", encoding="utf-8") as f:
-                return [float(t) for t in json.load(f)]
-        except FileNotFoundError:
-            return []
-        except (OSError, ValueError, TypeError):  # unreadable: assume the worst for one hour
-            return [time.time()] * MAX_OUTBOUND_PER_HOUR
-
-    def may_send(self) -> bool:
-        """A backstop that holds even if the public service is taken over, and across restarts."""
-        now = time.time()
-        with self.lock:
-            self.outbound = [min(t, now) for t in self.outbound if t > now - 3600]
-            if len(self.outbound) >= MAX_OUTBOUND_PER_HOUR:
-                return False
-            self.outbound.append(now)
-            if self.state:
-                try:
-                    with open(self.state + ".new", "w", encoding="utf-8") as f:
-                        json.dump(self.outbound, f)
-                    os.replace(self.state + ".new", self.state)
-                except OSError:
-                    return False
-            return True
 
     def verify_request(self, request, client_address):
         creds = request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
@@ -648,22 +707,34 @@ class DaemonHandler(socketserver.StreamRequestHandler):
             raw = self.rfile.readline(MAX_REQUEST + 1)
             try:
                 request = json.loads(raw)
-                mode, op = request.get("mode"), request.get("op")
-            except (ValueError, AttributeError, RecursionError):
-                mode = op = None
-            if mode == "write" and op in ("send", "edit", "react", "unreact") and not self.server.may_send():
-                self.reply({"ok": False, "error": "outbound_limit"})
+                write, op, args = request.get("mode") == "write", request.get("op"), request.get("args") or {}
+                refusal = self.refusal(op, args) if write and op in WRITE_OPS else None
+            except GatewayError as e:
+                refusal = {"ok": False, "error": e.code, "detail": e.detail}
+            except Exception:
+                write, refusal = False, None  # answer() names the problem and changes nothing
+            if refusal:
+                self.reply(refusal)
                 return
-            self.reply(answer("write" if mode == "write" else "read", raw)[0])
+            self.reply(answer("write" if write else "read", raw)[0])
         finally:
             self.server.slots.release()
+
+    def refusal(self, op: str, args: dict) -> dict | None:
+        if op == "upload":  # remote agents have no use for it
+            return {"ok": False, "error": "op_not_allowed"}
+        if op not in OUTBOUND:
+            return None if self.server.changes.take() else {"ok": False, "error": "outbound_limit"}
+        payload = {k: v for k, v in args.items() if k != "approval"}
+        self.server.signatures.check(op, payload, args.get("approval"))
+        return None if self.server.outbound.take() else {"ok": False, "error": "outbound_limit"}
 
     def reply(self, data: dict) -> None:
         self.request.settimeout(60)
         self.wfile.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
 
 
-def serve(path: str, allow_uid: int, state: str | None = None) -> int:
+def serve(path: str, allow_uid: int, state: str) -> int:
     server = Daemon(path, allow_uid, state)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown).start())
     server.serve_forever(poll_interval=0.5)
@@ -680,11 +751,11 @@ def option(argv: list[str], name: str) -> str | None:
 
 def main(argv: list[str]) -> int:
     if "--serve" in argv:
-        path, uid = option(argv, "--serve") or "", option(argv, "--allow-uid") or ""
-        if not path.startswith("/") or not uid.isdigit():
-            print("usage: gateway.py --serve /run/.../gateway.sock --allow-uid UID", file=sys.stderr)
+        path, uid, state = (option(argv, name) or "" for name in ("--serve", "--allow-uid", "--state-dir"))
+        if not path.startswith("/") or not uid.isdigit() or not state.startswith("/"):
+            print("usage: gateway.py --serve /run/.../gateway.sock --allow-uid UID --state-dir DIR", file=sys.stderr)
             return 2
-        return serve(path, int(uid), option(argv, "--state") or None)
+        return serve(path, int(uid), state)
     mode = "read"
     if "--mode" in argv:
         idx = argv.index("--mode")
@@ -692,7 +763,15 @@ def main(argv: list[str]) -> int:
     if mode not in ("read", "write"):
         print(json.dumps({"ok": False, "error": "bad_mode"}))
         return 2
-    result, ok = answer(mode, sys.stdin.buffer.read(MAX_REQUEST + 1))
+    raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
+    try:
+        outbound = mode == "write" and json.loads(raw).get("op") in OUTBOUND
+    except Exception:
+        outbound = False
+    if outbound and not HourlyLimit(SSH_LIMIT, MAX_OUTBOUND_PER_HOUR).take():
+        print(json.dumps({"ok": False, "error": "outbound_limit"}))
+        return 1
+    result, ok = answer(mode, raw)
     sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
     return 0 if ok else 1
 

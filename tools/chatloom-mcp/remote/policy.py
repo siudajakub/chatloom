@@ -42,6 +42,11 @@ class Policy:
         except Exception:
             return False
 
+    def _every_network(self) -> bool:
+        accounts = self.raw("accounts") or []
+        accounts = accounts.get("items") or [] if isinstance(accounts, dict) else accounts
+        return {a.get("accountID") for a in accounts if isinstance(a, dict)} <= self.networks
+
     def _need(self, chat_id) -> None:
         if not self.allowed(chat_id):
             raise self.error("this connection has no access to that chat", "forbidden")
@@ -61,6 +66,11 @@ class Policy:
                 args["account_ids"] = ids
                 for chat_id in args.get("chat_ids") or []:
                     self._need(chat_id)
+            elif op == "chatloom_summaries":
+                if args.get("chat_id") is not None:
+                    self._need(args["chat_id"])
+                if not self._every_network():  # one of a merged person mixes networks but names only one chat
+                    raise self.error("summaries can mix networks, so they need access to all of them", "forbidden")
             elif args.get("chat_id") is not None:
                 self._need(args["chat_id"])
                 if op in ("chatloom_set_placement", "chatloom_move_down"):  # moves every chat of a merged person

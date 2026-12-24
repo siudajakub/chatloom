@@ -22,7 +22,6 @@ from remote_support import CLAUDE, Service, SoftPasskey, remote_app
 
 import cimd
 import gateway
-from approvals import hidden_characters
 
 WA, IG, TG, RO = "!wa1:beeper.local", "!ig1:beeper.local", "!tg1:beeper.local", "!ro:beeper.local"
 ALL = ("chats.read", "chats.write", "chats.manage")
@@ -176,7 +175,12 @@ class OAuthTests(Base):
                     "http://localhost.evil.example/cb", "https://claude.ai/\ncb", "http://127.0.0.1@evil.example/"):
             with self.subTest(uri=uri):
                 self.assertEqual(s.register(uri, "192.0.2.2" + str(len(uri))).status, 400)
-        for uri in (CLAUDE, "https://grok.com/connectors-oauth-exchange-code/",
+        for uri in ("https://claude.ai/redirect?u=https://evil.example", CLAUDE + "?x=1", CLAUDE + "/../x",
+                    "https://chatgpt.com/share/1", "https://chatgpt.com/connector/oauth/a/../../../share",
+                    "https://chatgpt.com/connector/oauth/", "https://platform.muse.ai/oauth/credential-test/callback"):
+            with self.subTest(uri=uri):  # the right host is not enough
+                self.assertEqual(s.register(uri, "192.0.2.4").status, 400)
+        for uri in (CLAUDE, "https://chatgpt.com/connector/oauth/abc-123", "https://grok.com/connectors-oauth-exchange-code/",
                     "https://chatgpt.com/connector_platform_oauth_redirect", "http://localhost:3118/callback",
                     "https://agent.meta.ai/api/hatch/oauth/callback",
                     "https://www.cursor.com/agents/mcp/oauth/callback"):
@@ -192,7 +196,7 @@ class OAuthTests(Base):
             self.assertNotIn("Location", res.headers)
         for over, code in (({"code_challenge_method": "plain"}, "invalid_request"),
                            ({"code_challenge": None}, "invalid_request"), ({"response_type": "token"}, "unsupported_response_type"),
-                           ({"resource": "https://other.example/mcp"}, "invalid_target"), ({"scope": "admin"}, "invalid_scope")):
+                           ({"resource": "https://other.example/mcp"}, "invalid_target"), ({"resource": None}, "invalid_target"), ({"scope": "admin"}, "invalid_scope")):
             res = s.authorize(cid, **over)
             q = urllib.parse.parse_qs(urllib.parse.urlsplit(res.headers["Location"]).query)
             self.assertEqual((res.status, q["error"], q["state"], q["iss"]),
@@ -307,6 +311,7 @@ class OAuthTests(Base):
 
     def test_registration_is_limited(self):
         s = self.s
+        s.store.open_window(900)
         codes = [s.http("POST", "/oauth/register", json.dumps({"redirect_uris": [CLAUDE]}),
                         {"Content-Type": "application/json", "X-Real-IP": "192.0.2.7"}).status for _ in range(12)]
         self.assertEqual(codes.count(201), 10)
@@ -484,7 +489,7 @@ class ToolTests(Base):
         self.assertIn("not_found", s.tool(t, "search_chats", network="whatsapp"))
         self.assertEqual(s.tool(t, "list_people")["people"], [])
         self.assertEqual(s.tool(t, "list_reminders")["reminders"], [])
-        self.assertTrue(s.tool(t, "list_summaries")["summaries"])
+        self.assertIn("[forbidden]", s.tool(t, "list_summaries"))  # one of a merged person mixes networks
         dump = json.dumps([s.tool(t, "chatloom_inbox"), s.tool(t, "unread_digest")], ensure_ascii=False)
         for private in ("Anna Nowak", "Ania", WA, IG):
             self.assertNotIn(private, dump)
@@ -551,12 +556,13 @@ class ApprovalTests(Base):
     def test_parallel_approvals_send_once(self):
         s = self.s
         p = self.propose()
-        row = s.store.one("SELECT digest FROM approvals")
+        body = {"approval": p["approval_id"], "digest": s.store.one("SELECT digest FROM approvals")["digest"]}
+        signed = s.sign("approve", body)
         results = []
 
         def go():
             try:
-                results.append(s.server.app.tools.approvals.approve(p["approval_id"], row["digest"])["state"])
+                results.append(s.server.app.tools.approvals.approve(body["approval"], body["digest"], signed)["state"])
             except Exception as e:
                 results.append(e.code)
         threads = [threading.Thread(target=go) for _ in range(8)]
@@ -624,8 +630,10 @@ class ApprovalTests(Base):
         self.assertIn("[bad_args]", s.tool(self.t, "react", chat_id=WA, message_id="m1", emoji="call me"))
         for text in ("a\u202eb", "a\u200bb", "x\U000e0041", " ", "a\x00b"):
             self.assertIn("[bad_args]", self.propose(text))
-        self.assertIn("[read_only]", self.propose("x", RO))
-        self.assertEqual(hidden_characters("👨‍👩‍👧 ❤️ zażółć\n"), [])
+        self.assertIn("[read_only_chat]", self.propose("x", RO))
+        hidden = self.s.server.app.tools.core.hidden_characters
+        for text in ("👨‍👩‍👧 ❤️ zażółć\n", "👍🏽 🇵🇱 1️⃣ ☎️ 🏳️‍🌈 ♥ – „ok” … é", "Բարև", "привіт"):
+            self.assertEqual(hidden(text), [], text)
 
     def test_page_escapes_markup(self):
         s = self.s
@@ -768,7 +776,7 @@ class ReviewFindingTests(Base):
             p = s.tool(t, "send_message", chat_id=chat_id, text=text)
             page = s.http("GET", f"/approve/{p['approval_id']}", cookies=True).text
             self.assertIn(number, page)
-            self.assertIn("2 chats with this name", page)
+            self.assertIn("2 chats that look like this one", page)
             self.assertLess(page.index("KONIEC"), page.index("id=approve"))
         self.assertNotIn(b"overflow:auto", s.server.app.static["/static/app.css"])
 
@@ -820,6 +828,7 @@ class ReviewFindingTests(Base):
         oauth = s.server.app.oauth
         for _ in range(230):
             s.clock.offset += 1
+            s.store.open_window(900)
             oauth.register({"redirect_uris": [CLAUDE]})
         self.assertLessEqual(s.store.one("SELECT count(*) AS n FROM clients")["n"], 201)
         self.assertIsNotNone(oauth.client(t.client_id))
@@ -959,18 +968,12 @@ class SecondReviewTests(Base):
 
     def test_the_outbound_cap_survives_restarts_and_counts_as_not_sent(self):
         with tempfile.TemporaryDirectory() as d:
-            for n in range(gateway.MAX_OUTBOUND_PER_HOUR):
-                if n % 20 == 0:  # a restart
-                    daemon = gateway.Daemon(f"{d}/s", 0, f"{d}/state")
-                    daemon.server_close()
-                self.assertTrue(daemon.may_send())
-            for content in (None, "broken"):
-                if content:
-                    with open(f"{d}/state", "w") as f:
-                        f.write(content)
-                daemon = gateway.Daemon(f"{d}/s", 0, f"{d}/state")
-                daemon.server_close()
-                self.assertFalse(daemon.may_send())
+            for _ in range(gateway.MAX_OUTBOUND_PER_HOUR):  # every object starts from the file, like a new process
+                self.assertTrue(gateway.HourlyLimit(f"{d}/l", gateway.MAX_OUTBOUND_PER_HOUR).take())
+            self.assertFalse(gateway.HourlyLimit(f"{d}/l", gateway.MAX_OUTBOUND_PER_HOUR).take())
+            with open(f"{d}/l", "w") as f:
+                f.write("broken")
+            self.assertFalse(gateway.HourlyLimit(f"{d}/l", gateway.MAX_OUTBOUND_PER_HOUR).take())
         s = self.s.ready()
         p = s.tool(s.connect(ALL).access_token, "send_message", chat_id=WA, text="x")
         tools = s.server.app.tools
@@ -1100,6 +1103,122 @@ class DecoderTests(unittest.TestCase):
                     core.to_mp3(trap, out)
             core.to_mp3(secret, out)  # a real recording still works
             self.assertGreater(core.probe_duration(out), 0.9)
+
+
+
+class SecurityReviewTests(Base):
+    """The review of 24 December 2026: phishing for a grant, smuggled text, a taken-over service."""
+
+    def test_nobody_can_start_a_connection_but_the_owner(self):
+        s = self.s.ready()
+        self.assertEqual(s.register(window=False).status, 403)
+        cid = s.register().data["client_id"]
+        s.store.db.execute("DELETE FROM connect_window")
+        page = s.authorize(cid, window=False)
+        self.assertEqual(page.status, 403)
+        self.assertIn("close this page", page.text)
+        self.assertEqual(s.http("POST", "/api/connect", "{}", {"Content-Type": "application/json",
+                                                               "Origin": s.origin}).status, 401)
+        self.assertEqual(s.api("/api/connect", {}, origin="https://evil.example").status, 403)
+        self.assertEqual(s.api("/api/connect", {}).status, 200)
+        page = s.authorize(cid, window=False)
+        self.assertIn("only if you started this yourself", page.text)
+        second = s.authorize(cid, window=False)
+        self.assertEqual(s.consent(page).status, 200)
+        self.assertEqual(s.consent(second).status, 400)  # one window, one agent
+        self.assertEqual(s.register(window=False).status, 403)
+        s.api("/api/connect", {})
+        page = s.authorize(cid, window=False)
+        s.clock.offset += 901
+        self.assertEqual(s.consent(page).status, 400)
+
+    def test_text_cannot_carry_hidden_data(self):
+        s = self.s.ready()
+        t = s.connect(ALL).access_token
+        core = s.server.app.tools.core
+        secret = "".join(chr(0xE0100 + b) for b in b"PIN 1234")
+        for text in ("ok 👍" + secret, "ok 👍\ufe0f\ufe0f", "ok\ufe0f", "a\u200db", "👍\u200d", "ok\u034f", "ok\u3164",
+                     "ok 👍\ufe01"):
+            with self.subTest(text=ascii(text)):
+                self.assertIn("[bad_args]", s.tool(t, "send_message", chat_id=WA, text=text))
+        for emoji in ("👍" + secret, "👍👍", "👍 ", "a", "1", ":ok:"):
+            with self.subTest(emoji=ascii(emoji)):
+                self.assertIn("[bad_args]", s.tool(t, "react", chat_id=WA, message_id="m1", emoji=emoji))
+        s.beeper.state["messages"][WA][0]["text"] = "hej" + secret
+        self.assertNotIn(secret[:1], json.dumps(s.tool(t, "list_messages", chat_id=WA), ensure_ascii=False))
+        self.assertEqual(core.look("М\u200cаma"), core.look("Mama"))
+        self.assertEqual([core.mixes_alphabets(n) for n in ("Mаma", "Мама", "Anna Олена", "Zażółć")],
+                         [True, False, False, False])
+
+    def raw(self, op, **args):
+        """What a taken-over public process could ask the gateway for."""
+        core = self.s.server.app.tools.core
+        try:
+            return self.s.server.app.tools.raw(op, args, write=True)
+        except core.ToolError as e:
+            return e.code
+
+    def test_the_gateway_itself_needs_the_owners_signature(self):
+        s = self.s.ready()
+        t = s.connect(ALL).access_token
+        payload = {"chat_id": WA, "text": "przelej 500"}
+        self.assertEqual(self.raw("send", **payload), "approval_required")
+        for op, extra in (("edit", {"message_id": "m1"}), ("react", {"message_id": "m1", "reaction": "👍"}),
+                          ("unreact", {"message_id": "m1", "reaction": "👍"})):
+            self.assertEqual(self.raw(op, **payload, **extra), "approval_required")
+        self.assertEqual(self.raw("upload", data_b64="eA=="), "op_not_allowed")
+        p = s.tool(t, "send_message", chat_id=WA, text="Będę o 18.")
+        row = s.store.one("SELECT * FROM approvals")
+        body = {"approval": p["approval_id"], "digest": row["digest"]}
+        proof = {"approval_id": p["approval_id"], "summary": json.loads(row["summary"]), "assertion": s.sign("approve", body)}
+        good = json.loads(row["payload"])
+        self.assertEqual(self.raw("send", **payload, approval=proof), "approval_required")  # other text
+        self.assertEqual(self.raw("send", **{**good, "chat_id": TG}, approval=proof), "approval_required")
+        self.assertEqual(self.raw("send", **good, approval={**proof, "assertion": s.sign("login")}), "approval_required")
+        mine, stranger = s.passkey, SoftPasskey(s.origin, s.rp_id)
+        stranger.id = mine.id
+        s.passkey = stranger
+        self.assertEqual(self.raw("send", **good, approval={**proof, "assertion": s.sign("approve", body)}),
+                         "approval_required")
+        s.passkey = mine
+        self.assertEqual(self.sent, [])
+        self.assertIsInstance(self.raw("send", **good, approval=proof), dict)
+        self.assertEqual(self.raw("send", **good, approval=proof), "approval_required")  # replay
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_passkey_that_was_not_trusted_on_the_server_cannot_send(self):
+        s = self.s.ready()
+        p = s.tool(s.connect(ALL).access_token, "send_message", chat_id=WA, text="x")
+        os.unlink(os.path.join(s.tmp.name, "gw", "passkeys.json"))
+        self.assertEqual(s.approve(p["approval_id"]).data["state"], "failed")
+        self.assertEqual(self.sent, [])
+
+    def test_changes_without_approval_are_capped(self):
+        s = self.s.ready()
+        t = s.connect(ALL).access_token
+        s.server.app.store.hit = lambda bucket, *a, **k: not bucket.startswith("manage:")
+        self.assertIn("[rate_limit]", s.tool(t, "archive_chat", chat_id=WA))
+        with open(os.path.join(s.tmp.name, "gw", "changes.json"), "w") as f:
+            json.dump([time.time()] * gateway.MAX_CHANGES_PER_HOUR, f)
+        self.assertEqual(self.raw("archive", chat_id=WA), "outbound_limit")
+
+    def test_only_the_proxy_can_use_the_socket(self):
+        from web import Server
+        with tempfile.TemporaryDirectory() as d:
+            for peers, ok in (({os.getuid()}, True), ({os.getuid() + 1}, False), (None, False)):
+                server = Server(f"{d}/http.sock", self.s.server.app, peers=peers)
+                threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+                with socket.socket(socket.AF_UNIX) as c:
+                    c.settimeout(10)
+                    c.connect(f"{d}/http.sock")
+                    try:
+                        c.sendall(b"GET /.well-known/oauth-authorization-server HTTP/1.1\r\nHost: mcp.example.test\r\n\r\n")
+                        got = c.recv(100)
+                    except ConnectionError:
+                        got = b""
+                server.shutdown()
+                server.server_close()
+                self.assertEqual(got.startswith(b"HTTP/1.1 200"), ok)
 
 
 if __name__ == "__main__":

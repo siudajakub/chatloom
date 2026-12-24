@@ -3,8 +3,9 @@
 Authorization code + PKCE S256 only. Opaque tokens, stored hashed, bound to the
 MCP resource. Refresh tokens rotate; reuse of an old one revokes the grant.
 Clients come from dynamic registration (RFC 7591), a client ID metadata
-document, or the operator's config. Redirects go only to hosts on the
-operator's allowlist, or to loopback for command line clients.
+document, or the operator's config. Codes go only to the exact callback addresses
+on the operator's allowlist, or to loopback for command line clients, and only
+while the owner has opened the connect window.
 """
 from __future__ import annotations
 
@@ -38,9 +39,11 @@ REFRESH_TTL = 30 * 86400
 ROTATION_GRACE = 30  # a client that lost the response, or two of its processes racing
 REQUEST_TTL = 600
 CIMD_TTL = 86400
+WINDOW_TTL = 900
 MAX_UNAPPROVED = 200
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
+CALLBACK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 CHALLENGE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
 AUTH_METHODS = ("none", "client_secret_post", "client_secret_basic")
 
@@ -65,13 +68,17 @@ def clean_name(value, fallback: str = "Unnamed client") -> str:
 
 
 class OAuth:
-    def __init__(self, store, public_url: str, redirect_hosts: list[str], static_clients=(),
+    def __init__(self, store, public_url: str, callbacks: list[str], static_clients=(),
                  scopes=tuple(SCOPES), fetch=cimd.fetch):
         self.store = store
         self.refresh_key = store.key("refresh")
         self.issuer = public_url
         self.resource = public_url + "/mcp"
-        self.redirect_hosts = frozenset(h.lower() for h in redirect_hosts)
+        self.callbacks = frozenset(c for c in callbacks if not c.endswith("/*"))
+        self.callback_folders = tuple(c[:-1] for c in callbacks if c.endswith("/*"))
+        self.agent_origins = frozenset("https://" + urllib.parse.urlsplit(c).netloc for c in callbacks)
+        if any(not c.startswith("https://") or not urllib.parse.urlsplit(c).path.strip("/*") for c in callbacks):
+            raise ValueError("a callback must be a full https address with a path")
         self.scopes = tuple(scopes)
         self.fetch = fetch
         now = store.clock()
@@ -118,19 +125,21 @@ class OAuth:
     # ------------------------------------------------------------------ clients
 
     def redirect_ok(self, uri) -> bool:
-        """https on an allowlisted host, or http on loopback."""
+        """An allowlisted callback, or http on loopback. The host alone proves nothing: agent
+        vendors serve pages of other users and redirects on the same host."""
         if not isinstance(uri, str) or len(uri) > 1024 or any(ord(c) <= 32 or ord(c) > 126 for c in uri):
             return False
         try:
             parts = urllib.parse.urlsplit(uri)
-            port, host = parts.port, (parts.hostname or "").lower()
+            _, host = parts.port, (parts.hostname or "").lower()
         except ValueError:
             return False
         if "#" in uri or "\\" in uri or parts.username is not None or parts.password is not None:
             return False
         if parts.scheme == "http":
             return host in LOOPBACK
-        return parts.scheme == "https" and port in (None, 443) and host in self.redirect_hosts
+        return uri in self.callbacks or any(
+            uri.startswith(f) and CALLBACK_ID_RE.match(uri[len(f):]) for f in self.callback_folders)
 
     @staticmethod
     def redirect_matches(registered: list[str], uri: str) -> bool:
@@ -148,6 +157,9 @@ class OAuth:
 
     def register(self, body) -> dict:
         """RFC 7591. Unknown metadata is ignored; registration alone grants nothing."""
+        if self.store.window() is None:
+            raise OAuthError("access_denied", "connecting is off; the owner first presses Connect an agent at "
+                             + self.issuer, 403)
         if not isinstance(body, dict):
             raise OAuthError("invalid_client_metadata", "expected a JSON object")
         uris = body.get("redirect_uris")
@@ -231,8 +243,9 @@ class OAuth:
             fail("unsupported_response_type", "only code is supported")
         if q.get("code_challenge_method") != "S256" or not CHALLENGE_RE.match(q.get("code_challenge") or ""):
             fail("invalid_request", "PKCE with S256 is required")
-        if any(not self.resource_ok(r) for r in query.get("resource", [])):
-            fail("invalid_target", "unknown resource")
+        # required (RFC 8707): it proves the agent wants this server, not one that borrowed our login page
+        if not query.get("resource") or any(not self.resource_ok(r) for r in query["resource"]):
+            fail("invalid_target", "the resource parameter must name this server")
         asked = (q.get("scope") or "").split()
         if not asked or set(asked) == {OFFLINE}:
             asked = list(self.scopes)
@@ -293,6 +306,10 @@ class OAuth:
             raise OAuthError("invalid_request", "already decided")
         grant_id, code, now = "g_" + secrets.token_urlsafe(12), new_secret(), self.store.clock()
         with self.store.tx() as db:
+            if self.store.window(db) is None:
+                raise OAuthError("access_denied", "Connecting was turned off. Open ChatLoom, press Connect an agent, "
+                                 "and start again from the agent")
+            db.execute("DELETE FROM connect_window")  # one window, one agent
             if db.execute("SELECT 1 FROM clients WHERE id=?", (params["client_id"],)).fetchone() is None:
                 raise OAuthError("invalid_request", "this connection request is no longer valid; start again from the agent")
             db.execute("INSERT INTO grants(id,client_id,client_name,scopes,networks,resource,created,expires) "

@@ -78,4 +78,5 @@ on("reject", async () => {
 });
 document.querySelectorAll("button[data-revoke]").forEach((b) => b.addEventListener("click", () => run(async () => {
   await post("/api/revoke", { grant: b.dataset.revoke }); location.reload(); })));
+on("connect", async () => { await post("/api/connect", {}); location.reload(); });
 on("logout", async () => { await post("/api/logout", {}); location.reload(); });

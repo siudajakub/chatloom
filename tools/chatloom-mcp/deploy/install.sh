@@ -2,6 +2,7 @@
 # Install, roll back or remove the remote MCP on the Beeper host. Run as root.
 #
 #   install.sh install OWNER PUBLIC_URL   OWNER is the account that runs Beeper Server
+#   install.sh trust                      let the passkeys added so far approve messages
 #   install.sh rollback                   back to the previous release
 #   install.sh uninstall                  stop and remove; keeps /var/lib and /etc data
 #
@@ -52,6 +53,18 @@ install)
   restart
   echo "installed release $id; config: $CONF"
   ;;
+trust)
+  # The gateway keeps its own copy, so the public service cannot add a key that sends.
+  unit=$UNITS/chatloom-mcp-gateway.service
+  owner=$(sed -n 's/^User=//p' "$unit") || die "install first"
+  keys=$(runuser -u chatloom-mcp -- python3 -I "$APP/current/remote/app.py" --config "$CONF" trusted-keys)
+  runuser -u chatloom-mcp -- python3 -I "$APP/current/remote/app.py" --config "$CONF" status | grep '^passkey' || die "no passkey yet"
+  read -r -p "Are these all yours? They will be able to approve messages. [y/N] " yes
+  [ "$yes" = y ] || die "nothing changed"
+  state=$R/var/lib/chatloom-mcp-gateway
+  printf '%s\n' "$keys" | install -m 600 -o "$owner" /dev/stdin "$state/passkeys.json"
+  echo "trusted. Run this again after you add or remove a passkey."
+  ;;
 rollback)
   [ -s "$APP/previous" ] || die "no previous release"
   now=$(readlink "$APP/current")
@@ -66,5 +79,5 @@ uninstall)
   ctl daemon-reload
   echo "removed the services; kept $APP, $CONF and /var/lib/chatloom-mcp"
   ;;
-*) die "usage: install.sh install OWNER PUBLIC_URL | rollback | uninstall" ;;
+*) die "usage: install.sh install OWNER PUBLIC_URL | trust | rollback | uninstall" ;;
 esac

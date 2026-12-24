@@ -67,6 +67,8 @@ async def main(services):
         check("the secret leaves the address bar", link not in page.url)
         await shot(page, "enrol")
         await page.click("#enrol")
+        await page.wait_for_selector("text=Passkey added")
+        service.trust()
         await page.get_by_text("Passkey added").wait_for()
         check("passkey added", len(service.store.all("SELECT * FROM passkeys")) == 1)
 

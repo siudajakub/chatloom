@@ -1,4 +1,4 @@
-# Public side: OAuth, passkeys, approvals and /mcp on loopback, behind a TLS reverse proxy.
+# Public side: OAuth, passkeys, approvals and /mcp on a Unix socket for the TLS reverse proxy.
 # Its own user, no Beeper token, no access to home folders.
 [Unit]
 Description=ChatLoom remote MCP
@@ -10,6 +10,9 @@ User=chatloom-mcp
 Group=chatloom-mcp
 StateDirectory=chatloom-mcp
 StateDirectoryMode=0700
+# owned by this user, so no other account can put its own socket here
+RuntimeDirectory=chatloom-mcp-http
+RuntimeDirectoryMode=0755
 UMask=0077
 ExecStart=/usr/bin/python3 -I /opt/chatloom-mcp/current/remote/app.py --config /etc/chatloom-mcp/config.json serve
 Restart=on-failure

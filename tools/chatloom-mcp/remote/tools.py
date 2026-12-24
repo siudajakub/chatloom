@@ -7,11 +7,11 @@ import threading
 import time
 
 try:
-    from .approvals import Approvals, hidden_characters
+    from .approvals import Approvals
     from .oauth import MANAGE, READ, TRANSCRIBE, WRITE
     from .policy import Current, Policy
 except ImportError:
-    from approvals import Approvals, hidden_characters
+    from approvals import Approvals
     from oauth import MANAGE, READ, TRANSCRIBE, WRITE
     from policy import Current, Policy
 
@@ -27,6 +27,7 @@ INSTRUCTIONS = (
 MANAGE_TOOLS = ("mark_read", "archive_chat", "set_reminder", "clear_reminder", "set_placement", "move_down",
                 "create_chatloom_reminder", "cancel_chatloom_reminder")
 MAX_PER_GRANT = 5
+MAX_MANAGE = 60  # an injected agent could otherwise hide or mark read the whole inbox
 MAX_IMAGE = 2_000_000
 MAX_TEXT_FILE = 200_000
 IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp", "image/gif")
@@ -156,6 +157,8 @@ class RemoteTools:
                 raise core.ToolError("this connection was ended", "forbidden")
             if arguments.get("chat_id"):  # also covers tools that answer from a local cache
                 policy._need(arguments["chat_id"])
+            if name in MANAGE_TOOLS and not self.store.hit(f"manage:{grant['id']}", MAX_MANAGE, 3600):
+                raise core.ToolError(f"more than {MAX_MANAGE} changes this hour", "rate_limit")
             result = fn(arguments)
             if isinstance(result, dict) and "_content" in result:
                 return {"content": result["_content"]}
@@ -202,35 +205,7 @@ class RemoteTools:
         text = self.core.a_str(args, "text", required=True, limit=self.core.MAX_SEND_TEXT)
         if not text.strip():
             raise self.core.ToolError("text is empty", "bad_args")
-        hidden = hidden_characters(text)
-        if hidden:
-            raise self.core.ToolError(f"text contains invisible characters ({', '.join(hidden[:3])})", "bad_args")
-        return text
-
-    def _recipient(self, chat_id: str) -> dict:
-        chat = self.core.gateway("chat_get", {"chat_id": chat_id, "max_participants": 6}) or {}
-        if chat.get("isReadOnly"):
-            raise self.core.ToolError("this chat is read-only", "read_only")
-        slim = self.core.slim_chat(chat, participants=True)
-
-        def clean(value):  # contacts choose their own names
-            return self.core.clip(str(value), 80)[0]
-
-        parts = chat.get("participants")
-        parts = parts.get("items") if isinstance(parts, dict) else parts
-        others = [p for p in parts or [] if isinstance(p, dict) and not p.get("isSelf")]
-        # a name can be copied, a number or handle cannot
-        handle = next((str(others[0][k]) for k in ("phoneNumber", "username", "email", "id") if others[0].get(k)), None) \
-            if slim.get("type") == "single" and others else None
-        title = clean(slim.get("title") or "(no title)")
-        found = self.core.gateway("chats_search", {"query": title, "account_ids": [chat.get("accountID")],
-                                                   "include_muted": True, "limit": 200}) or {}
-        twins = [c for c in found.get("items") or [] if isinstance(c, dict) and c.get("id") != chat.get("id")
-                 and clean(c.get("title") or "").casefold() == title.casefold()]
-        return {"chat_id": chat_id, "title": title, "handle": clean(handle) if handle else None,
-                "same_name": len(twins), "network": slim.get("network"),
-                "type": slim.get("type"), "people": slim.get("participant_count"),
-                "names": [clean(p["name"]) for p in slim.get("participants") or [] if not p.get("is_me")][:5]}
+        return self.core.check_visible(text)
 
     def _quote(self, chat_id: str, message_id: str) -> dict:
         slim = self.core.slim_message(self.core.load_message(chat_id, message_id), chat_id)
@@ -250,7 +225,7 @@ class RemoteTools:
     def t_send(self, args):
         chat_id, _ = self.core.resolve_chat(args)
         text, reply = self._text(args), self.core.a_str(args, "reply_to_message_id")
-        summary = {"to": self._recipient(chat_id), "text": text}
+        summary = {"to": self.core.recipient(chat_id), "text": text}
         payload = {"chat_id": chat_id, "text": text}
         if reply:
             summary["reply_to"] = self._quote(chat_id, reply)
@@ -264,17 +239,15 @@ class RemoteTools:
         if not old["from_me"]:
             raise self.core.ToolError("only J's own messages can be edited", "forbidden")
         return self._propose("edit", {"chat_id": chat_id, "message_id": message_id, "text": text},
-                             {"to": self._recipient(chat_id), "text": text, "original": old})
+                             {"to": self.core.recipient(chat_id), "text": text, "original": old})
 
     def t_react(self, args):
         chat_id = self.core.a_str(args, "chat_id", required=True)
         message_id = self.core.a_str(args, "message_id", required=True)
-        emoji = self.core.a_str(args, "emoji", required=True, limit=32)
-        if hidden_characters(emoji) or any(c.isalnum() and ord(c) < 128 and c not in "0123456789" for c in emoji):
-            raise self.core.ToolError("emoji must be one emoji", "bad_args")
+        emoji = self.core.check_emoji(self.core.a_str(args, "emoji", required=True, limit=64))
         action = "unreact" if self.core.a_bool(args, "remove") else "react"
         return self._propose(action, {"chat_id": chat_id, "message_id": message_id, "reaction": emoji},
-                             {"to": self._recipient(chat_id), "text": emoji,
+                             {"to": self.core.recipient(chat_id), "text": emoji,
                               "original": self._quote(chat_id, message_id)})
 
     def t_status(self, args):
@@ -293,11 +266,11 @@ class RemoteTools:
 
     # ------------------------------------------------------------------ after approval
 
-    def execute(self, action: str, payload: dict) -> dict:
+    def execute(self, action: str, payload: dict, proof: dict) -> dict:
         """Runs once, in the web request that carried J's passkey signature."""
         if action not in ("send", "edit", "react", "unreact"):
             raise self.core.ToolError("unknown action", "op_not_allowed")
-        result = self.raw(action, payload, write=True, timeout=50) or {}
+        result = self.raw(action, {**payload, "approval": proof}, write=True, timeout=50) or {}
         pending = result.get("pendingMessageID") or result.get("messageID")
         return {"message_id": pending} if pending else {}
 

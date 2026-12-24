@@ -6,6 +6,7 @@
   app.py --config FILE status            agents, passkeys, waiting proposals
   app.py --config FILE revoke ID|all     disconnect agents
   app.py --config FILE remove-passkey ID also ends every browser session
+  app.py --config FILE trusted-keys      public keys for install.sh trust
   app.py --config FILE audit [N]         last N events; never message text
 
 See REMOTE.md. Run with ``python3 -I``.
@@ -17,6 +18,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import pwd
 import signal
 import sys
 import threading
@@ -26,13 +28,16 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # -I drops the script folder; the modules live next to this file
 
 from oauth import SCOPES, OAuth  # noqa: E402
-from passkeys import Passkeys  # noqa: E402
+from passkeys import Passkeys, b64u  # noqa: E402
 from store import Store  # noqa: E402
 
-# Only these hosts can ever receive an authorization code. Loopback is allowed for CLI clients.
-REDIRECT_HOSTS = ["claude.ai", "claude.com", "chatgpt.com", "grok.com", "www.cursor.com",
-                  "agent.meta.ai", "muse.ai", "platform.muse.ai"]
-KEYS = {"public_url", "listen", "state_dir", "gateway_socket", "redirect_hosts", "static_clients",
+# Only these addresses can ever receive an authorization code. "/*" stands for one path segment.
+# Loopback is allowed for CLI clients.
+CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback",
+             "https://chatgpt.com/connector_platform_oauth_redirect", "https://chatgpt.com/connector/oauth/*",
+             "https://grok.com/connectors-oauth-exchange-code/", "https://www.cursor.com/agents/mcp/oauth/callback",
+             "https://agent.meta.ai/api/hatch/oauth/callback", "https://muse.ai/api/hatch/oauth/callback"]
+KEYS = {"public_url", "listen", "proxy_user", "state_dir", "gateway_socket", "callbacks", "static_clients",
         "openrouter_key_file", "scopes", "timezone", "sends_per_hour", "sends_per_day"}
 
 
@@ -47,12 +52,18 @@ def load_config(path: str) -> dict:
     if (url.scheme != "https" and not dev) or not url.hostname or url.path or url.query or url.fragment \
             or (url.port is not None and not dev) or url.username is not None or cfg["public_url"] != cfg["public_url"].lower():
         raise SystemExit("public_url must be a lower-case https origin without a port or path")
-    host, _, port = cfg.get("listen", "127.0.0.1:8790").rpartition(":")
-    if host != "127.0.0.1":
-        raise SystemExit("listen must be on 127.0.0.1; a TLS reverse proxy goes in front")
-    cfg["address"] = (host, int(port))
+    listen = cfg.get("listen", "127.0.0.1:8790")
+    host, _, port = listen.rpartition(":")
+    if listen.startswith("unix:/"):
+        cfg["address"] = listen.removeprefix("unix:")
+        if not cfg.get("proxy_user"):
+            raise SystemExit("proxy_user must name the account of the reverse proxy")
+    elif host == "127.0.0.1":
+        cfg["address"] = (host, int(port))
+    else:
+        raise SystemExit("listen must be a unix: socket or on 127.0.0.1; a TLS reverse proxy goes in front")
     cfg["rp_id"] = url.hostname
-    cfg.setdefault("redirect_hosts", REDIRECT_HOSTS)
+    cfg.setdefault("callbacks", CALLBACKS)
     cfg["db"] = os.path.join(cfg["state_dir"], "remote.sqlite")
     scopes = cfg.setdefault("scopes", [s for s in SCOPES if s != "chats.transcribe" or cfg.get("openrouter_key_file")])
     if not set(scopes) <= set(SCOPES):
@@ -88,13 +99,14 @@ def build(cfg: dict, store=None, fetch=None):
     core = load_core(cfg)
     store = store or Store(cfg["db"])
     extra = {"fetch": fetch} if fetch else {}
-    oauth = OAuth(store, cfg["public_url"], cfg["redirect_hosts"], cfg.get("static_clients", ()),
+    oauth = OAuth(store, cfg["public_url"], cfg["callbacks"], cfg.get("static_clients", ()),
                   scopes=[s for s in SCOPES if s in cfg["scopes"]], **extra)
     tools = RemoteTools(core, store, cfg["public_url"], "chats.transcribe" in cfg["scopes"],
                         {"per_hour": cfg.get("sends_per_hour", 20), "per_day": cfg.get("sends_per_day", 100)})
     app = App(store, oauth, Passkeys(store, cfg["public_url"], cfg["rp_id"]), tools,
               Protocol(tools, core.VERSION), cfg["public_url"], core.tz())
-    return Server(cfg["address"], app)
+    peers = {pwd.getpwnam(cfg["proxy_user"]).pw_uid} if cfg.get("proxy_user") else None
+    return Server(cfg["address"], app, peers=peers)
 
 
 def serve(cfg: dict) -> int:
@@ -127,6 +139,10 @@ def admin(cfg: dict, args) -> int:
         store.audit("enrol_link_created")
         print("Open on the device that will approve (valid 15 minutes, one use):")
         print(f"{cfg['public_url']}/enrol#{link}")
+    elif args.command == "trusted-keys":
+        rows = store.all("SELECT id, public_key FROM passkeys ORDER BY created")
+        print(json.dumps({"origin": cfg["public_url"], "rp_id": cfg["rp_id"],
+                          "keys": {r["id"]: b64u(r["public_key"]) for r in rows}}, indent=1))
     elif args.command == "status":
         for g in store.all("SELECT * FROM grants WHERE revoked IS NULL AND expires>?", store.clock()):
             print(f"agent   {g['id']}  {g['client_name']!r}  {g['scopes']}  until {stamp(g['expires'])}  "
@@ -158,7 +174,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="ChatLoom remote MCP")
     parser.add_argument("--config", required=True)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("serve", "enrol-link", "status"):
+    for name in ("serve", "enrol-link", "status", "trusted-keys"):
         sub.add_parser(name)
     for name in ("revoke", "remove-passkey"):
         sub.add_parser(name).add_argument("id")

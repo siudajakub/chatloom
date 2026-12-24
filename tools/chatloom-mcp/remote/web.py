@@ -12,6 +12,8 @@ import ipaddress
 import json
 import os
 import re
+import socket
+import struct
 import sys
 import threading
 import urllib.parse
@@ -19,12 +21,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
     from .cimd import FetchError
-    from .oauth import SCOPES, OAuthError, RedirectableError
+    from .oauth import SCOPES, WINDOW_TTL, OAuthError, RedirectableError
     from .passkeys import PasskeyError, b64u
     from .store import digest, new_secret
 except ImportError:
     from cimd import FetchError
-    from oauth import SCOPES, OAuthError, RedirectableError
+    from oauth import SCOPES, WINDOW_TTL, OAuthError, RedirectableError
     from passkeys import PasskeyError, b64u
     from store import digest, new_secret
 
@@ -52,7 +54,7 @@ class App:
         self.store, self.oauth, self.passkeys = store, oauth, passkeys
         self.tools, self.protocol, self.public_url, self.tz = tools, protocol, public_url, tz
         self.host = urllib.parse.urlsplit(public_url).netloc
-        self.origins = {public_url} | {f"https://{h}" for h in oauth.redirect_hosts}
+        self.origins = {public_url} | set(oauth.agent_origins)
         self.log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
         self.static = {}
@@ -68,10 +70,29 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
 
-    def __init__(self, address, app: App, max_connections: int = 64):
-        self.app = app
+    def __init__(self, address, app: App, max_connections: int = 64, peers: set[int] | None = None):
+        """``address`` is a Unix socket path, where only the accounts in ``peers`` may connect, or
+        a loopback address, which any local account could also take over while the service is down."""
+        self.app, self.peers = app, peers
         self.slots = threading.BoundedSemaphore(max_connections)
+        if isinstance(address, str):
+            self.address_family = socket.AF_UNIX
         super().__init__(address, Handler)
+
+    def server_bind(self):
+        if self.address_family == socket.AF_UNIX:
+            if os.path.exists(self.server_address):
+                os.unlink(self.server_address)
+            self.socket.bind(self.server_address)
+            os.chmod(self.server_address, 0o666)  # who may connect is decided by peer credentials
+        else:
+            super().server_bind()
+
+    def verify_request(self, request, client_address):
+        if self.address_family != socket.AF_UNIX:
+            return True
+        cred = request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        return struct.unpack("3i", cred)[1] in (self.peers or ())
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -192,8 +213,8 @@ class Handler(BaseHTTPRequestHandler):
         return bool(value) and self.app.store.peek("sessions", value) is not None
 
     def limit(self, bucket: str, per_ip: int, window: int, overall: int | None = None) -> None:
-        """X-Real-IP is set by our own reverse proxy; the service listens on loopback only."""
-        ip = self.headers.get("X-Real-IP") or self.client_address[0]
+        """X-Real-IP is set by our own reverse proxy, the only one that can connect."""
+        ip = self.headers.get("X-Real-IP") or "local"
         if ":" in ip:  # one IPv6 customer holds a whole /64
             try:
                 ip = str(ipaddress.ip_network((ip, 64), strict=False))
@@ -277,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
         api = {"/api/challenge": self.api_challenge, "/api/login": self.api_login, "/api/logout": self.api_logout,
                "/api/enrol/options": self.api_enrol_options, "/api/enrol": self.api_enrol,
                "/api/consent": self.api_consent, "/api/approve": self.api_approve, "/api/reject": self.api_reject,
-               "/api/revoke": self.api_revoke}.get(path)
+               "/api/revoke": self.api_revoke, "/api/connect": self.api_connect}.get(path)
         if api is None:
             return self.json(404, {"error": "not found"})
         if self.headers.get("Origin") != app.public_url:  # browsers always send it on POST
@@ -326,6 +347,11 @@ class Handler(BaseHTTPRequestHandler):
         self.limit("authorize", 30, 60)
         if not self.signed_in():  # same URL again after the login, with the session cookie
             return self.login()
+        if self.app.store.window() is None:
+            return self.page(403, "Connecting is off", "<h1>Connecting is off</h1><p class=warn>If a link or a message "
+                             "brought you here, close this page. Someone may be trying to read your chats.</p>"
+                             "<p>If you are adding an agent yourself, <a href='/'>open ChatLoom</a>, press Connect an "
+                             "agent, then start again from the agent.</p>")
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, keep_blank_values=True,
                                       max_num_fields=30)
         browser, app = self.cookie(BROWSER) or new_secret(), self.app
@@ -342,9 +368,10 @@ class Handler(BaseHTTPRequestHandler):
         host = html.escape(urllib.parse.urlsplit(params["redirect_uri"]).hostname or "")
         name = html.escape(params["client_name"])
         local = host in ("127.0.0.1", "localhost", "::1")
-        where = ("<p class=warn>Access goes to a program on the computer this browser runs on. Continue only if you "
-                 "just started connecting it yourself.</p>" if local else
-                 f"<p>Access goes to <span class=host>{host}</span>.</p>")
+        where = ("<p>Access goes to a program on the computer this browser runs on.</p>" if local else
+                 f"<p>Access goes to an account at <span class=host>{host}</span>.</p>")
+        where += ("<p class=warn>Continue only if you started this yourself in your own account, just now. If a link "
+                  "or a message brought you here, choose Don't allow.</p>")
         scopes = "".join(
             f'<label class=row><input type=checkbox name=scope value="{s}"{" checked" if s == "chats.read" else ""}'
             f'{" disabled" if s == "chats.read" else ""}><span>{html.escape(SCOPES[s])}</span></label>'
@@ -377,8 +404,11 @@ class Handler(BaseHTTPRequestHandler):
         if not to.get("handle"):  # nothing else tells two chats with one name apart
             names += f"<div class='muted small'>Chat ID: <span class=host>{html.escape(to['chat_id'])}</span></div>"
         if to.get("same_name"):
-            names += (f"<p class='warn small'>You have {to['same_name'] + 1} chats with this name on this network. "
-                      "Check that this is the right one.</p>")
+            names += (f"<p class='warn small'>You have {to['same_name'] + 1} chats that look like this one on this "
+                      "network. Check that this is the right one.</p>")
+        if to.get("mixed_name"):
+            names += ("<p class='warn small'>This name mixes letters of different alphabets, a way to imitate someone "
+                      "else. Check that this is the right chat.</p>")
         quote = ""
         for key, label in (("reply_to", "Reply to"), ("original", "Message now")):
             if key in s:
@@ -415,8 +445,12 @@ class Handler(BaseHTTPRequestHandler):
             f"</div></div><button class=plain data-revoke='{g['id']}'>Disconnect</button></div></div>"
             for g in app.store.all("SELECT * FROM grants WHERE revoked IS NULL AND expires>? ORDER BY created DESC", now)
         ) or "<p class=muted>No agents are connected.</p>"
+        until = app.store.window()
+        connect = (f"<p class=muted>Waiting for one agent until {app.when(until)}. Add {html.escape(app.public_url)}/mcp "
+                   "in the agent now.</p>" if until else
+                   "<div class=actions><button id=connect>Connect an agent</button></div>")
         self.page(200, "ChatLoom agents", f"<div class=line><h1>Agents</h1><button id=logout class=plain>Sign out"
-                  f"</button></div><h2>Waiting for you</h2>{pending}<h2>Connected</h2>{grants}")
+                  f"</button></div><h2>Waiting for you</h2>{pending}<h2>Connected</h2>{grants}{connect}")
 
     # ------------------------------------------------------------------ J's actions
 
@@ -499,11 +533,16 @@ class Handler(BaseHTTPRequestHandler):
     def api_approve(self, body: dict) -> None:
         subject = self._approval_subject(body)
         self.app.passkeys.verify(body.get("assertion"), "approve", subject)
-        self.json(200, self.app.tools.approvals.approve(body["approval"], body["digest"]))
+        self.json(200, self.app.tools.approvals.approve(body["approval"], body["digest"], body["assertion"]))
 
     def api_reject(self, body: dict) -> None:
         if not self.app.tools.approvals.reject(str(body.get("approval") or "")):
             raise Refuse(409, "This proposal was already decided or has expired.")
+        self.json(200, {})
+
+    def api_connect(self, body: dict) -> None:
+        self.app.store.open_window(WINDOW_TTL)
+        self.app.store.audit("connect_window_opened")
         self.json(200, {})
 
     def api_revoke(self, body: dict) -> None:
