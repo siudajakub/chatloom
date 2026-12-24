@@ -131,9 +131,6 @@ void main() {
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
     await AppSettings.init(loadWebConfigFile: false);
-    // Loaded once per process: started inside a test's fake time it would
-    // stay unfinished for all of them.
-    await L10n.delegate.load(const Locale('en'));
   });
 
   late ConversationClient client;
@@ -173,14 +170,15 @@ void main() {
         ),
       ),
     );
-    // Localizations load asynchronously. No time passes until the page is
-    // built, and nothing is drawn after its first frame.
+    // Localizations finish loading in a zero timer, which only a pump with a
+    // duration runs. No time passes until the page is built, and nothing is
+    // drawn after its first frame.
     for (
       var i = 0;
       i < 20 && find.byType(MergedChatPage).evaluate().isEmpty;
       i++
     ) {
-      await tester.pump();
+      await tester.pump(Duration.zero);
     }
     expect(find.byType(MergedChatPage), findsOneWidget);
   }
