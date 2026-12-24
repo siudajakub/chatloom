@@ -101,10 +101,14 @@ class UiHarness {
         rule.waitForIdle()
     }
 
-    /** Time for everything that waits outside the composition: the minute, the player, the end of a subscription. */
+    /**
+     * Time for everything that waits. Effects of the composition (the minute, a notice) run on the test's
+     * own clock, the player and the end of a subscription on the main looper; a watch has one time for both.
+     */
     fun pass(rule: ComposeContentTestRule, time: Duration) {
         rule.waitForIdle()
         clock.advance(time)
+        rule.mainClock.advanceTimeBy(time.toMillis())
         shadowOf(Looper.getMainLooper()).idleFor(time)
         rule.waitForIdle()
     }

@@ -4,6 +4,7 @@ package pl.personal.chatloom.wear.surface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Inbox
@@ -19,9 +20,9 @@ class SurfaceStateTest {
     )
 
     @Test
-    fun showsTheThreeNewestThatAreNotMuted() {
+    fun showsTheTwoNewestThatAreNotMuted() {
         val state = surfaceState(inbox, filledSecure = true, secure = true) as SurfaceState.Chats
-        assertEquals(listOf("a", "b", "c"), state.chats.map { it.id })
+        assertEquals(listOf("a", "b"), state.chats.map { it.id })
         assertEquals(5, state.unread)
     }
 
@@ -57,8 +58,12 @@ class SurfaceStateTest {
 
     @Test
     fun texts() {
-        assertEquals("Anna · 2", Chat("a", "Anna", unread = 2).tileTitle())
-        assertEquals("Anna · 99+", Chat("a", "Anna", unread = 120).tileTitle())
+        // The name has its line to itself; the count is said once, as a number or in words.
+        assertEquals("Anna", Chat("a", "Anna", unread = 2).tileTitle())
+        assertEquals("Unknown", Chat("a", " ").tileTitle())
+        assertEquals("99+", Chat("a", unread = 120, preview = "Hi").tileCount())
+        assertNull(Chat("a", unread = 3).tileCount())
+        assertNull(Chat("a", preview = "Hi").tileCount())
         assertEquals("Marek: line two", Chat("a", preview = "line\ntwo", previewSender = "Marek").tileDetail())
         assertEquals("3 new messages", Chat("a", unread = 3).tileDetail())
         assertEquals("😀", initialOf(" 😀 Family"))

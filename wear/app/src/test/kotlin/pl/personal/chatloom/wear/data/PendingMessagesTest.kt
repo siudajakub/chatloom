@@ -43,6 +43,29 @@ class PendingMessagesTest {
         assertEquals(listOf("local:a" to "failed"), shown(listOf(own("$1", "a", "failed")), queued))
         assertEquals(listOf("local:a" to "unconfirmed"), shown(listOf(own("$1", "a", "unconfirmed")), queued))
         assertEquals(listOf("local:a" to "sending"), shown(listOf(own("$1", "a", "failed")), send("a")))
+        assertEquals(listOf("local:a" to "waiting"), shown(listOf(own("$1", "a", "failed")), send("a", state = PendingSend.WAITING)))
+    }
+
+    @Test
+    fun aReplyBelongsToTheNetworkOfItsMessage() {
+        val reply = send("a").copy(replyTo = "$1", network = "whatsapp")
+        val shown = PendingMessages.show(emptyList(), listOf(reply, send("b", at = 2_001)), "messenger")
+        assertEquals(listOf("whatsapp", "messenger"), shown.map { it.network })
+    }
+
+    @Test
+    fun whatThePhoneCanNeverSendOffersNoRetry() {
+        val refused = send("a", state = PendingSend.FAILED).copy(refused = true)
+        val shown = PendingMessages.show(emptyList(), listOf(refused, send("b", state = PendingSend.FAILED)), null)
+        assertEquals(listOf(false, true), shown.map { it.canRetry })
+    }
+
+    @Test
+    fun aWaitingMessageStaysAtTheEnd() {
+        assertEquals(
+            listOf("$1" to "sent", "local:a" to "waiting"),
+            shown(listOf(own("$1", null, ts = 3_000)), send("a", state = PendingSend.WAITING)),
+        )
     }
 
     @Test

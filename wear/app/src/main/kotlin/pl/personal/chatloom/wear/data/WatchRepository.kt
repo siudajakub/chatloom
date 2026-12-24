@@ -29,9 +29,9 @@ interface WatchRepository {
     suspend fun sendText(chatId: String, text: String, replyTo: String? = null): Outcome<Unit>
 
     /** As [sendText]; after a failure the recording is still where it was. */
-    suspend fun sendVoice(chatId: String, recording: Recording): Outcome<Unit>
+    suspend fun sendVoice(chatId: String, recording: Recording, replyTo: String? = null): Outcome<Unit>
 
-    /** Same action id as the first attempt. */
+    /** Same action id as the first attempt. A `waiting` message needs none, but may be tried early. */
     fun retry(chatId: String, messageId: String)
 
     suspend fun react(chatId: String, messageId: String, key: String, remove: Boolean): Outcome<Unit>

@@ -192,7 +192,8 @@ private fun ChatList(
     header: TransformingLazyColumnScope.() -> Unit,
 ) {
     val app = LocalApp.current
-    val chats: List<Chat>? = loaded.value?.chats
+    // A chat named twice would be two rows with one key, which the list does not survive.
+    val chats: List<Chat>? = remember(loaded.value) { loaded.value?.chats?.distinctBy { it.id } }
     // An empty cached list says nothing yet; keep the skeleton until the phone answers.
     val loading = chats == null || (chats.isEmpty() && loaded.stale && !offline)
     LaunchedEffect(chats) { chats?.forEach { app.known[it.id] = it } }
@@ -267,7 +268,7 @@ fun SearchScreen(model: SearchViewModel, query: String, onChat: (String) -> Unit
     when {
         block != null && block != Blocked.Loading -> BlockedScreen(block, onRetry = model::search)
         loaded.value?.chats?.isEmpty() == true -> EmptyScreen("No chats found", "Nothing matches \"$query\".")
-        else -> ChatList(loaded, offline, onChat, onActions) { item(key = "title") { ScreenTitle(query) } }
+        else -> ChatList(loaded, offline, onChat, onActions) { item(key = "title") { ScreenTitle("\"$query\"") } }
     }
 }
 

@@ -5,11 +5,13 @@ import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -52,6 +54,15 @@ fun <T, R> StateFlow<T>.select(key: Any? = null, pick: (T) -> R): State<R> {
     val slice = remember(flow, key) { flow.map(pick).distinctUntilChanged() }
     val first = remember(flow, key) { pick(flow.value) }
     return slice.collectAsStateWithLifecycle(first)
+}
+
+/** As [select], but also while nobody looks: for what must be known before the screen lights up again. */
+@Composable
+internal fun <T, R> StateFlow<T>.selectAlways(pick: (T) -> R): State<R> {
+    val flow = this
+    val slice = remember(flow) { mutableStateOf(pick(flow.value)) }
+    LaunchedEffect(flow) { flow.collect { slice.value = pick(it) } }
+    return slice
 }
 
 /** Ticks at each full minute, and at once when [owner] starts again; between the two there is no timer. */

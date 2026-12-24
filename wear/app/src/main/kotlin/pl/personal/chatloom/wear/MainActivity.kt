@@ -17,9 +17,11 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import java.io.File
 import java.security.MessageDigest
 import java.time.Clock
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,9 +36,7 @@ class MainActivity : ComponentActivity() {
     private val app: AppViewModel by viewModels {
         viewModelFactory { initializer { AppViewModel(androidServices(WatchGraph.repository(applicationContext)), createSavedStateHandle()) } }
     }
-    private val openChat = Channel<String>(Channel.CONFLATED)
-    private val chatsToOpen = openChat.receiveAsFlow()
-    private var opening: Job? = null
+    private val opener by lazy { ChatOpener(lifecycleScope) { withContext(Dispatchers.IO) { WatchGraph.launchToken(applicationContext) } } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -45,14 +45,14 @@ class MainActivity : ComponentActivity() {
         val latest = SystemClock.uptimeMillis() + SplashMs
         splash.setKeepOnScreenCondition { !app.ready && SystemClock.uptimeMillis() < latest }
         // A restored activity already stands where its user left it.
-        if (savedInstanceState == null) open(intent)
-        setContent { WearApp(app, chatsToOpen) }
+        if (savedInstanceState == null) opener.open(intent)
+        setContent { WearApp(app, opener.chats) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        open(intent)
+        opener.open(intent)
     }
 
     @Suppress("DEPRECATION") // Android 14 and later only send the levels above this one.
@@ -61,20 +61,28 @@ class MainActivity : ComponentActivity() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && lifecycle.currentState.isAtLeast(Lifecycle.State.CREATED)) app.images.trim()
     }
 
-    /** The last intent wins, also over one whose token is still being read. */
-    private fun open(intent: Intent?) {
-        opening?.cancel()
-        if (intent?.hasExtra(ExtraChatId) != true) return
-        opening = lifecycleScope.launch {
-            val token = withContext(Dispatchers.IO) { WatchGraph.launchToken(applicationContext) }
-            chatToOpen(intent, token)?.let { openChat.trySend(it) }
-        }
-    }
-
     companion object {
         const val ExtraChatId = "chatId"
         const val ExtraLaunchToken = "launchToken"
         private const val SplashMs = 300L
+    }
+}
+
+/** Turns intents into [chats]. [token] reads a file, so it is only asked for when an intent names a chat. */
+internal class ChatOpener(private val scope: CoroutineScope, private val token: suspend () -> String) {
+    private val asked = Channel<String>(Channel.CONFLATED)
+    val chats = asked.receiveAsFlow()
+    private var opening: Job? = null
+
+    /** The last intent wins, also over one whose token is still being read. */
+    fun open(intent: Intent?) {
+        opening?.cancel()
+        if (intent?.hasExtra(MainActivity.ExtraChatId) != true) return
+        opening = scope.launch {
+            val expected = token()
+            ensureActive()
+            chatToOpen(intent, expected)?.let { asked.trySend(it) }
+        }
     }
 }
 

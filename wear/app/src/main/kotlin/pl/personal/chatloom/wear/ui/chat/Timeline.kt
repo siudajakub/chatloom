@@ -2,7 +2,10 @@
 package pl.personal.chatloom.wear.ui.chat
 
 import androidx.compose.runtime.Immutable
+import pl.personal.chatloom.wear.data.Chat
+import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.data.Message
+import pl.personal.chatloom.wear.data.Poll
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.ui.Times
 
@@ -34,7 +37,8 @@ private val Unbubbled = setOf("call", "notice")
 
 /** Messenger-like grouping, newest row first (the list is laid out from the bottom). */
 fun timeline(thread: Thread, times: Times): List<TimelineRow> {
-    val messages = thread.messages
+    // Two rows with one key would crash the list; the later copy is the newer one.
+    val messages = thread.messages.asReversed().distinctBy { it.id }.asReversed()
     val merged = thread.chat.networks.size > 1
     // Only the last delivered own message says "Read" or "Sent", as in Messenger.
     val lastOwn = messages.lastOrNull()?.takeIf { it.own }?.id
@@ -53,6 +57,9 @@ fun timeline(thread: Thread, times: Times): List<TimelineRow> {
             b.ts - a.ts < GroupGapMs && b.replyTo == null && a.kind !in Unbubbled && b.kind !in Unbubbled
     }
 
+    /** Several messages waiting in a row say so once, under the last. */
+    fun sameWait(index: Int) = messages[index].status == "waiting" && messages.getOrNull(index + 1)?.let { it.own && it.status == "waiting" } == true
+
     val rows = ArrayList<TimelineRow>(messages.size + 8)
     messages.forEachIndexed { index, message ->
         if (separated(index)) rows += TimelineRow.Separator("t:${message.id}", message.ts)
@@ -63,7 +70,7 @@ fun timeline(thread: Thread, times: Times): List<TimelineRow> {
             joinsBelow = joined(index + 1),
             sender = message.sender.takeIf { thread.chat.group && !message.own && !joinsAbove && message.kind !in Unbubbled },
             network = message.network.takeIf { merged && (index == 0 || messages[index - 1].network != it) },
-            showStatus = message.own && (message.id == lastOwn || message.status !in setOf("sent", "read")),
+            showStatus = message.own && (message.id == lastOwn || message.status !in setOf("sent", "read")) && !sameWait(index),
         )
     }
     return rows.asReversed()
@@ -85,4 +92,34 @@ fun Message.summary(): String = when {
 fun Thread.newestDelivered(): Message? = messages.lastOrNull { !it.own || it.status == "sent" || it.status == "read" }
 
 /** Not with the phone yet: it can neither be answered nor reacted to there. */
-val Message.unsent get() = own && status in setOf("sending", "failed", "unconfirmed")
+val Message.unsent get() = own && status in setOf("sending", "waiting", "failed", "unconfirmed")
+
+/** On its way, now or as soon as the phone is back: nothing for the user to do. */
+val Message.pending get() = own && (status == "sending" || status == "waiting")
+
+/** The choices of a poll, each once: the phone's list may repeat an id. */
+val Poll.choices get() = options.distinctBy { it.id }
+
+fun Loaded<Thread>.message(id: String?): Message? = if (id == null) null else value?.messages?.lastOrNull { it.id == id }
+
+/** Where an answer goes: [quote] is null for a new message, [network] is named only if there are several to choose from. */
+@Immutable
+data class Target(val quote: String?, val network: String?)
+
+/**
+ * A reply goes where its message came from, whatever the chat would choose for
+ * a new one. [original] is null while it is not loaded: then the network is
+ * not known, and naming the chat's own could be wrong.
+ */
+fun Chat.target(replyTo: String?, original: Message?): Target {
+    val merged = networks.size > 1
+    if (replyTo == null) return Target(null, sendVia.takeIf { merged })
+    if (original == null) return Target("An earlier message", null)
+    return Target("${if (original.own) "You" else original.sender}: ${original.summary()}", original.network.takeIf { merged })
+}
+
+/** The message [reply] quotes, if it is certain which one that is. The quote itself carries no id. */
+fun Thread.quotedBy(reply: Message): Message? {
+    val quote = reply.replyTo ?: return null
+    return messages.filter { it.id != reply.id && it.sender == quote.sender && it.text.startsWith(quote.text) }.singleOrNull()
+}

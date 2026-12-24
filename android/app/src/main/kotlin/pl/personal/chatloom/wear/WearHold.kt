@@ -2,55 +2,30 @@
 package pl.personal.chatloom.wear
 
 /**
- * Work that is not finished yet, and the wait that keeps the listener service
- * in the middle of a callback meanwhile.
- *
- * WearableListenerService delivers every event on one thread and binds to
- * itself for as long as an event runs or waits there. Returning at once would
- * let the system drop and freeze a background process before Dart has
- * answered; waiting for one answer would block the requests behind it. So the
- * wait covers all open work and ends as soon as another event is queued; that
- * event's own callback then goes on waiting.
+ * Work that is not finished yet. [WearBridge] keeps the phone awake and the
+ * listener service in place from the first piece to the last; nothing waits on
+ * a thread for it, so a slow request never holds up the events behind it.
  */
-internal class WearHold(private val nanoTime: () -> Long = System::nanoTime) {
-    private val lock = Object()
+internal class WearHold {
+    private val lock = Any()
     private val open = HashSet<Any>()
 
-    /** Told the new number of open pieces of work, outside the lock. */
+    /** Told outside the lock, and only when the first piece begins or the last one ends. */
     @Volatile
-    var onChange: (Int) -> Unit = {}
+    var onChange: () -> Unit = {}
 
     fun begin(): Any {
         val work = Any()
-        val count = synchronized(lock) { open.add(work); open.size }
-        onChange(count)
+        val first = synchronized(lock) { open.add(work); open.size == 1 }
+        if (first) onChange()
         return work
     }
 
     /** Ending twice is harmless: an answer and its timeout may both do it. */
     fun end(work: Any) {
-        val count = synchronized(lock) {
-            if (!open.remove(work)) return
-            lock.notifyAll()
-            open.size
-        }
-        onChange(count)
+        val last = synchronized(lock) { open.remove(work) && open.isEmpty() }
+        if (last) onChange()
     }
 
     val isBusy get() = synchronized(lock) { open.isNotEmpty() }
-
-    /** Ends early once [leave] is true; it is asked again every [POLL_MS] on the calling thread. */
-    fun await(maxMs: Long, leave: () -> Boolean) {
-        val deadline = nanoTime() + maxMs * 1_000_000
-        while (true) {
-            if (leave()) return
-            synchronized(lock) {
-                val left = (deadline - nanoTime()) / 1_000_000
-                if (open.isEmpty() || left <= 0) return
-                lock.wait(minOf(left, POLL_MS))
-            }
-        }
-    }
-
-    private companion object { const val POLL_MS = 50L }
 }

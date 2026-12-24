@@ -9,11 +9,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Message
+import pl.personal.chatloom.wear.data.Poll
+import pl.personal.chatloom.wear.data.PollOption
 import pl.personal.chatloom.wear.data.Quote
 import pl.personal.chatloom.wear.data.Thread
+import pl.personal.chatloom.wear.ui.chat.Target
 import pl.personal.chatloom.wear.ui.chat.TimelineRow
+import pl.personal.chatloom.wear.ui.chat.choices
 import pl.personal.chatloom.wear.ui.chat.isEmojiOnly
 import pl.personal.chatloom.wear.ui.chat.newestDelivered
+import pl.personal.chatloom.wear.ui.chat.quotedBy
+import pl.personal.chatloom.wear.ui.chat.target
 import pl.personal.chatloom.wear.ui.chat.timeline
 import pl.personal.chatloom.wear.ui.chat.unsent
 
@@ -73,11 +79,47 @@ class TimelineTest {
     @Test fun `a pending send is never the message marked as read`() {
         val thread = Thread(Chat("c"), listOf(message("a", "Ana", 0), message("local", "You", 1).copy(status = "sending")))
         assertEquals("a", thread.newestDelivered()?.id)
+        assertEquals("a", thread.copy(messages = thread.messages.map { if (it.own) it.copy(status = "waiting") else it }).newestDelivered()?.id)
+    }
+
+    @Test fun `messages waiting in a row say so once`() {
+        fun waiting(id: String, minute: Int) = message(id, "You", minute).copy(status = "waiting")
+        val thread = Thread(Chat("c"), listOf(waiting("a", 0), waiting("b", 1), message("c", "Ana", 2), waiting("d", 3)))
+        assertEquals(listOf(false, true, false, true), listOf("a", "b", "c", "d").map { entry(thread, it).showStatus })
+    }
+
+    @Test fun `a repeated id is one row, with the later content`() {
+        val thread = Thread(Chat("c"), listOf(message("a", "Ana", 0), message("b", "Ana", 1), message("a", "Ana", 2).copy(text = "edited")))
+        val keys = rows(thread).map { it.key }
+        assertEquals(keys.distinct(), keys)
+        assertEquals("edited", entry(thread, "a").message.text)
+    }
+
+    @Test fun `a repeated choice is one choice`() {
+        val poll = Poll("When?", options = listOf(PollOption("o1", "Friday"), PollOption("o1", "Friday"), PollOption("o2", "Saturday")))
+        assertEquals(listOf("o1", "o2"), poll.choices.map { it.id })
+    }
+
+    @Test fun `an answer goes where its message came from`() {
+        val merged = Chat("c", networks = listOf("messenger", "whatsapp"), sendVia = "messenger")
+        val original = message("a", "Ana", 0, "whatsapp")
+        assertEquals(Target(null, "messenger"), merged.target(null, null))
+        assertEquals(Target("Ana: a", "whatsapp"), merged.target("a", original))
+        assertEquals("not loaded, so not named", Target("An earlier message", null), merged.target("a", null))
+        assertEquals("one network is no question", Target("Ana: a", null), Chat("c", networks = listOf("whatsapp")).target("a", original))
+    }
+
+    @Test fun `a quote leads back to its message only when that is certain`() {
+        val reply = message("r", "You", 5).copy(replyTo = Quote("Ana", "a"))
+        val thread = Thread(Chat("c"), listOf(message("a", "Ana", 0), message("b", "Ana", 1), reply))
+        assertEquals("a", thread.quotedBy(reply)?.id)
+        assertNull(thread.copy(messages = thread.messages + message("x", "Ana", 6).copy(text = "a")).quotedBy(reply))
+        assertNull(thread.quotedBy(reply.copy(replyTo = null)))
     }
 
     @Test fun `only messages the phone has can be answered`() {
         val own = message("a", "You", 0)
-        listOf("sending", "failed", "unconfirmed").forEach { assertTrue(it, own.copy(status = it).unsent) }
+        listOf("sending", "waiting", "failed", "unconfirmed").forEach { assertTrue(it, own.copy(status = it).unsent) }
         listOf("sent", "read").forEach { assertFalse(it, own.copy(status = it).unsent) }
         assertFalse(message("b", "Ana", 0).copy(status = "failed").unsent)
     }

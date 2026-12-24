@@ -86,11 +86,10 @@ internal fun drawn(stored: Inbox?): Drawn {
     return Drawn(hash.joinToString("") { "%02x".format(it) }, unreadLabel(state.unread))
 }
 
-internal fun Chat.tileTitle(): String = when {
-    unread > 99 -> "$title · 99+"
-    unread > 0 -> "$title · $unread"
-    else -> title
-}
+internal fun Chat.tileTitle(): String = title.ifBlank { "Unknown" }
+
+/** The number in front of the preview; without a preview, [tileDetail] says it in words. */
+internal fun Chat.tileCount(): String? = if (unread > 0 && preview.isNotBlank()) unreadLabel(unread) else null
 
 internal fun Chat.tileDetail(): String {
     val text = preview.replace(Regex("\\s+"), " ").trim()

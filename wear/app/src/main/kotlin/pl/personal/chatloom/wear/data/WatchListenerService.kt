@@ -20,7 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Any of them may have started the process, so each does only what somebody
  * waits for. A phone that comes and goes is not among them: that matters to an
- * open screen alone, which listens by itself ([PhoneTransport.phoneChanges]).
+ * open screen, which listens by itself ([PhoneTransport.phoneChanges]), and to
+ * a message that waits, for which there is [PhoneBackService].
  */
 class WatchListenerService : WearableListenerService() {
     override fun onMessageReceived(event: MessageEvent) {

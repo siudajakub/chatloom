@@ -84,6 +84,7 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.data.Thread
 import pl.personal.chatloom.wear.ui.LocalApp
@@ -122,10 +123,10 @@ fun ChatScreen(
     val loaded by model.thread.collectAsStateWithLifecycle()
     val link by app.repository.link.collectAsStateWithLifecycle()
     val hidden by app.repository.hello.select { it.hidden }
-    val title = loaded.value?.chat?.title ?: app.known[model.chatId]?.title
+    val chat = loaded.value?.chat ?: app.known[model.chatId]
     when (val block = blocked(loaded, link, hidden)) {
         null -> Conversation(model, loaded, loaded.value!!, link.offline, onReply, onMessage, onActions)
-        Blocked.Loading -> LoadingChat(title)
+        Blocked.Loading -> LoadingChat(chat)
         else -> {
             val retrying by model.retrying.collectAsStateWithLifecycle()
             BlockedScreen(block, retrying, model::retryLoad)
@@ -133,11 +134,14 @@ fun ChatScreen(
     }
 }
 
+/** For a person whose whole name does not fit above the messages. */
+private val Chat.firstName get() = title.substringBefore(' ').takeIf { !group && it.length > 1 }
+
 @Composable
-internal fun LoadingChat(title: String?) {
+internal fun LoadingChat(chat: Chat?) {
     val waiting = rememberWaited(true, SkeletonAfterMs)
     val slow = rememberSlow(true)
-    ScreenScaffold(timeText = { StatusTimeText(null, title) }) {
+    ScreenScaffold(timeText = { StatusTimeText(null, chat?.title?.ifBlank { null }, chat?.firstName) }) {
         Box(Modifier.fillMaxSize().semantics { contentDescription = "Loading messages" }) {
             if (slow) {
                 WakingText(Modifier.align(Alignment.Center))
@@ -203,7 +207,7 @@ private fun Conversation(
         val arrived = newest != null && !newest.own && (newest.ts > seenAt || thread.messages.any { it.id == seenId })
         seenId = newestId
         seenAt = newest?.ts ?: 0L
-        val pending = newest != null && newest.own && newest.status == "sending"
+        val pending = newest?.pending == true
         if (resting || pending) {
             if (still) list.scrollToItem(Newest) else list.animateScrollToItem(Newest)
             resting = true
@@ -244,7 +248,7 @@ private fun Conversation(
     val focus = remember { FocusRequester() }
     ScreenScaffold(
         scrollInfoProvider = scroll,
-        timeText = { StatusTimeText(if (offline) "Offline" else null, thread.chat.title.ifBlank { null }) },
+        timeText = { StatusTimeText(if (offline) "Offline" else null, thread.chat.title.ifBlank { null }, thread.chat.firstName) },
         scrollIndicator = { ScrollIndicator(list, Modifier.align(Alignment.CenterEnd)) },
     ) {
         LazyColumn(
@@ -256,7 +260,8 @@ private fun Conversation(
                 .requestFocusOnHierarchyActive()
                 .rotaryScrollable(RotaryScrollableDefaults.behavior(list), focus, reverseDirection = true),
             state = list,
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = titleRoom, bottom = ReplyBarHeight + ReplyBarGap),
+            // More room at the end: the scroll indicator must not touch the user's own bubbles.
+            contentPadding = PaddingValues(start = 10.dp, end = 13.dp, top = titleRoom, bottom = ReplyBarHeight + ReplyBarGap),
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
         ) {
@@ -267,7 +272,7 @@ private fun Conversation(
                 val modifier = remember(list, row.key, side) { Modifier.hugCircle(list, row.key, side) }
                 when (row) {
                     is TimelineRow.Separator -> TimeSeparator(row.ts, modifier)
-                    is TimelineRow.Entry -> MessageRow(row, model.chatId, offline, onMessage, retry, modifier)
+                    is TimelineRow.Entry -> MessageRow(row, model.chatId, onMessage, retry, modifier)
                 }
             }
             if (hasMore) item(key = "older") { OlderRow(older, model::loadOlder) }

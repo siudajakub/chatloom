@@ -54,7 +54,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.ui.LocalApp
 import pl.personal.chatloom.wear.ui.chat.ChatViewModel
-import pl.personal.chatloom.wear.ui.chat.summary
+import pl.personal.chatloom.wear.ui.chat.Target
+import pl.personal.chatloom.wear.ui.chat.message
+import pl.personal.chatloom.wear.ui.chat.target
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.NetworkGlyph
 import pl.personal.chatloom.wear.ui.components.RoundText
@@ -109,7 +111,7 @@ fun ReplyScreen(
     model: ChatViewModel,
     replyTo: String?,
     onSent: () -> Unit,
-    onVoice: () -> Unit,
+    onVoice: (VoiceFormat) -> Unit,
     onEmoji: () -> Unit,
     onActions: () -> Unit,
 ) {
@@ -119,9 +121,11 @@ fun ReplyScreen(
     val quickReplies by app.repository.hello.select { it.quickReplies }
     val offline by app.repository.link.select { it.offline }
     val chat = open ?: app.known[chatId] ?: Chat(chatId)
-    val quote by model.thread.select(replyTo) { loaded ->
-        loaded.value?.messages?.firstOrNull { it.id == replyTo }?.let { "${if (it.own) "You" else it.sender}: ${it.summary()}" }
-    }
+    val original by model.thread.select(replyTo) { it.message(replyTo) }
+    val target = chat.target(replyTo, original)
+    // A merged chat holds networks that record differently, or not at all; which one it is, only the message tells.
+    val unknown = replyTo != null && original == null && chat.networks.size > 1
+    val format = if (unknown) null else VoiceFormat.of(chat.voiceFor(original))
     val send = rememberSendOnce(chatId, replyTo, onSent)
     var draft by remember { mutableStateOf(app.draft(chatId)) }
     val write = rememberTextInput("Message") { text ->
@@ -131,7 +135,7 @@ fun ReplyScreen(
 
     draft?.let { text ->
         ReviewDraft(
-            text, chat, quote, offline,
+            text, chat, target, offline,
             onSend = { send(text) },
             onRewrite = write,
             onDiscard = {
@@ -144,18 +148,20 @@ fun ReplyScreen(
 
     val list = rememberTransformingLazyColumnState()
     val spec = rememberRowSpec()
-    StayAtTop(list, listOf(chat.title, chat.sendVia, quote, offline))
+    StayAtTop(list, listOf(chat.title, target, offline))
     ScreenScaffold(list) {
         TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            item(key = "title") { ReplyHeader(chat, quote, offline, roundRow(spec)) }
+            item(key = "title") { ReplyHeader(chat, target, offline) }
             item(key = "ways") {
                 Row(
                     roundRow(spec).fillMaxWidth().padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
-                    if (VoiceFormat.of(chat.voice) != null) Way(Icons.Filled.Mic, "Voice", "Record a voice message", true, onVoice)
-                    Way(Icons.Outlined.Keyboard, "Text", "Dictate or type", VoiceFormat.of(chat.voice) == null, write)
-                    Way(Icons.Outlined.EmojiEmotions, "Emoji", "Send an emoji", false, onEmoji)
+                    // A longer header moves this row to where the screen has no room for words under it.
+                    val named = target.quote == null && !offline
+                    if (format != null) Way(Icons.Filled.Mic, "Voice".takeIf { named }, "Record a voice message", true) { onVoice(format) }
+                    Way(Icons.Outlined.Keyboard, "Text".takeIf { named }, "Dictate or type", format == null, write)
+                    Way(Icons.Outlined.EmojiEmotions, "Emoji".takeIf { named }, "Send an emoji", false, onEmoji)
                 }
             }
             items(quickReplies.size, key = { "quick$it" }) { index ->
@@ -176,8 +182,8 @@ fun ReplyScreen(
 }
 
 @Composable
-private fun ReplyHeader(chat: Chat, quote: String?, offline: Boolean, modifier: Modifier) {
-    Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun ReplyHeader(chat: Chat, target: Target, offline: Boolean) {
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         // One line, so that the ways to answer stay in view under it; TalkBack hears the whole of it.
         Text(
             if (chat.title.isBlank()) "Reply" else "To ${chat.title}",
@@ -187,9 +193,9 @@ private fun ReplyHeader(chat: Chat, quote: String?, offline: Boolean, modifier: 
             },
             style = Type.Title, color = Ink.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        SendVia(chat)
+        SendVia(target.network)
         if (offline) Text("Sends when your phone is back", Modifier.padding(top = 2.dp), style = Type.Meta, color = Ink.Warning, textAlign = TextAlign.Center)
-        quote?.let {
+        target.quote?.let {
             Text(
                 it,
                 Modifier.padding(top = 6.dp).clip(Radius.Card).background(Ink.Selected).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -199,19 +205,18 @@ private fun ReplyHeader(chat: Chat, quote: String?, offline: Boolean, modifier: 
     }
 }
 
-/** Only where it is a real question: a person reachable over several networks. */
 @Composable
-private fun SendVia(chat: Chat) {
-    val name = networkName(chat.sendVia)?.takeIf { chat.networks.size > 1 } ?: return
+private fun SendVia(network: String?) {
+    val name = networkName(network) ?: return
     Row(Modifier.padding(top = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-        NetworkGlyph(chat.sendVia!!, 11.dp, color = Ink.TextSecondary, cutout = Ink.Background)
+        NetworkGlyph(network!!, 11.dp, color = Ink.TextSecondary, cutout = Ink.Background)
         Spacer(Modifier.width(5.dp))
         Text("via $name", style = Type.Meta, color = Ink.TextSecondary)
     }
 }
 
 @Composable
-private fun RowScope.Way(icon: ImageVector, label: String, spoken: String, strong: Boolean, onClick: () -> Unit) {
+private fun RowScope.Way(icon: ImageVector, label: String?, spoken: String, strong: Boolean, onClick: () -> Unit) {
     Column(
         Modifier.weight(1f, fill = false).clip(Radius.Card).clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) { contentDescription = spoken },
@@ -220,19 +225,19 @@ private fun RowScope.Way(icon: ImageVector, label: String, spoken: String, stron
         Box(Modifier.size(50.dp).clip(Radius.Pill).background(if (strong) LocalPalette.current.accentFill else Ink.Selected), Alignment.Center) {
             Icon(icon, null, Modifier.size(24.dp), tint = if (strong) Color.White else Ink.Text)
         }
-        Text(label, Modifier.padding(top = 3.dp).clearAndSetSemantics { }, style = Type.Meta, color = Ink.TextSecondary, maxLines = 1)
+        if (label != null) Text(label, Modifier.padding(top = 3.dp).clearAndSetSemantics { }, style = Type.Meta, color = Ink.TextSecondary, maxLines = 1)
     }
 }
 
 /** Dictation mishears; what goes out is what stands here. */
 @Composable
-private fun ReviewDraft(text: String, chat: Chat, quote: String?, offline: Boolean, onSend: () -> Unit, onRewrite: () -> Unit, onDiscard: () -> Unit) {
+private fun ReviewDraft(text: String, chat: Chat, target: Target, offline: Boolean, onSend: () -> Unit, onRewrite: () -> Unit, onDiscard: () -> Unit) {
     val list = rememberTransformingLazyColumnState()
     val spec = rememberRowSpec()
-    StayAtTop(list, listOf(chat.title, chat.sendVia, quote, offline, text))
+    StayAtTop(list, listOf(chat.title, target, offline, text))
     ScreenScaffold(list) {
         TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            item { ReplyHeader(chat, quote, offline, roundRow(spec)) }
+            item { ReplyHeader(chat, target, offline) }
             item {
                 RoundText(
                     text,

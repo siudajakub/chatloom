@@ -13,26 +13,40 @@ failed=0
 adb() { timeout 60 adb "$@"; }
 alive() { [ "$(timeout 20 adb get-state 2>/dev/null)" = device ]; }
 gone() { echo 'The emulator itself stopped' >&2; exit 3; }
+fail() { alive || gone; echo "$1" >&2; failed=1; }
+# A check that could not run has not passed.
+start() { # component, more arguments
+  local answer
+  answer=$(adb shell am start -S -W -n "$app/$1" "${@:2}") || fail "Could not start $1"
+  echo "$answer"
+  grep -q '^Status: ok' <<< "$answer" || fail "Did not start: $1 ${*:2}"
+}
+picture() { # file
+  adb exec-out screencap -p > "$1" || fail "No picture: $1"
+  [ "$(head -c 4 "$1" | tail -c 3)" = PNG ] || fail "Not a picture: $1"
+}
+running() { adb shell pidof "$app" | tr -d '\r'; }
 (cd wear && ./gradlew :app:connectedDebugAndroidTest) || failed=1
 alive || gone
 adb logcat -c
 adb install -r -g wear/app/build/outputs/apk/debug/app-debug.apk || exit 1
 adb shell settings put global animator_duration_scale 1
 for _ in 1 2 3; do
-  adb shell am start -S -W -n "$app/pl.personal.chatloom.wear.MainActivity" | tee -a "$out/start.txt"
+  start pl.personal.chatloom.wear.MainActivity >> "$out/start.txt"
   sleep 4
 done
-adb exec-out screencap -p > "$out/no-phone.png"
+cat "$out/start.txt"
+picture "$out/no-phone.png"
 adb shell dumpsys meminfo "$app" > "$out/meminfo.txt"
-adb shell pidof "$app" || { echo 'The watch app is not running after a cold start' >&2; failed=1; }
+[ -n "$(running)" ] || fail 'The watch app is not running after a cold start'
 # The enum constants of DemoScreen.kt: one per line, four spaces in.
 screens=$(sed -nE '/^\) \{/,/^    ;/s/^    ([A-Z][A-Za-z]+)[(,].*/\1/p' \
   wear/app/src/debug/kotlin/pl/personal/chatloom/wear/demo/DemoScreen.kt)
-[ -n "$screens" ] || { echo 'No demo screens found' >&2; failed=1; }
+[ "$(wc -w <<< "$screens")" -ge 30 ] || fail "Too few demo screens found: $screens"
 for screen in $screens; do
-  adb shell am start -S -W -n "$app/pl.personal.chatloom.wear.demo.DemoActivity" --es screen "$screen" > /dev/null
+  start pl.personal.chatloom.wear.demo.DemoActivity --es screen "$screen" > /dev/null
   sleep 3
-  adb exec-out screencap -p > "$out/screens/$screen.png"
+  picture "$out/screens/$screen.png"
   adb shell dumpsys gfxinfo "$app" reset > /dev/null
   sleep 4
   frames=$(adb shell dumpsys gfxinfo "$app" | sed -nE 's/^ *Total frames rendered: ([0-9]+).*/\1/p' | head -1)
@@ -40,25 +54,28 @@ for screen in $screens; do
   # A skeleton may move while it waits; the clock may tick once.
   case "$screen" in
     *Loading*) ;;
-    *) [ "${frames:-99}" -le 5 ] || { alive || gone; echo "Still drawing at rest: $screen ($frames frames in 4 s)" >&2; failed=1; } ;;
+    *) [ "${frames:-99}" -le 5 ] || fail "Still drawing at rest: $screen (${frames:-unknown} frames in 4 s)" ;;
   esac
-  adb shell pidof "$app" > /dev/null || { alive || gone; echo "Not running: $screen" >&2; failed=1; }
+  [ -n "$(running)" ] || fail "Not running: $screen"
 done
 # Left alone in the background, the process must not use the CPU.
-adb shell am start -S -W -n "$app/pl.personal.chatloom.wear.MainActivity" > /dev/null
+start pl.personal.chatloom.wear.MainActivity > /dev/null
 sleep 5
 adb shell input keyevent KEYCODE_HOME
 sleep 8
-ticks() { adb shell "cat /proc/\$(pidof $app)/stat" 2>/dev/null | awk '{print $14 + $15}'; }
-before=$(ticks); sleep 20; after=$(ticks)
+ticks() { adb shell cat "/proc/$1/stat" 2>/dev/null | awk '{print $14 + $15}'; }
+pid=$(running); before=$(ticks "$pid"); sleep 20; after=$(ticks "$pid")
 echo "Background CPU ticks (10 ms) in 20 s: before=${before:-none} after=${after:-none}" | tee "$out/background.txt"
-if [ -n "$before" ] && [ -n "$after" ] && [ $((after - before)) -gt 20 ]; then
-  echo 'The watch app is busy in the background' >&2
-  failed=1
+if [ -z "$pid" ] || [ -z "$before" ] || [ -z "$after" ] || [ "$(running)" != "$pid" ]; then
+  fail 'No two CPU samples of the same process in the background'
+elif [ $((after - before)) -gt 20 ]; then
+  fail 'The watch app is busy in the background'
 fi
-adb logcat -d > "$out/logcat.txt"
+adb logcat -d > "$out/logcat.txt" || fail 'No log'
+[ -s "$out/logcat.txt" ] || fail 'The log is empty'
 if grep -E "FATAL EXCEPTION|ANR in $app" "$out/logcat.txt"; then
   echo 'The watch app crashed or hung' >&2
   failed=1
 fi
+alive || gone
 exit "$failed"

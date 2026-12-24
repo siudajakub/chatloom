@@ -15,16 +15,24 @@ internal data class PendingSend(
     val actionId: String,
     val chatId: String,
     val createdAt: Long,
+    /** The phone's hash of the account it was written for; null while that is not known yet. */
+    val account: String? = null,
     val kind: String = "text",
     val text: String = "",
     val replyTo: String? = null,
     val quote: Quote? = null,
+    /** Of the message replied to, when that is known: the reply goes there. */
+    val network: String? = null,
     val file: String? = null,
     val durationMs: Long = 0,
     val waveform: List<Int> = emptyList(),
     val state: String = SENDING,
     /** An earlier attempt may have arrived: a later "not reached" does not make it a definite failure. */
     val uncertain: Boolean = false,
+    /** Written before the request goes out. A [SENDING] without it has certainly not left the watch. */
+    val left: Boolean = false,
+    /** The phone can never send this one. */
+    val refused: Boolean = false,
     val settledAt: Long = 0,
     val ephemeral: Boolean = false,
 ) {
@@ -32,6 +40,9 @@ internal data class PendingSend(
 
     companion object {
         const val SENDING = "sending"
+
+        /** Has certainly not left the watch; goes out by itself when the phone is back. */
+        const val WAITING = "waiting"
         const val FAILED = "failed"
         const val UNCONFIRMED = "unconfirmed"
 
@@ -45,10 +56,15 @@ internal data class PendingSend(
 }
 
 /** The part of a list that may be on the disk; the tile and the complication draw only this. */
-internal fun Inbox.stored(): Inbox = copy(
-    hasMore = hasMore || chats.size > WatchStore.PAGE,
-    chats = chats.take(WatchStore.PAGE).filterNot { it.ephemeral },
-)
+internal fun Inbox.stored(): Inbox {
+    val page = chats.take(WatchStore.PAGE)
+    return copy(
+        hasMore = hasMore || chats.size > page.size,
+        chats = page.filterNot { it.ephemeral },
+        rev = null,
+        confirmed = confirmed?.let { known -> page.take(known).count { !it.ephemeral } },
+    )
+}
 
 /**
  * App-private files. Calls are blocking and must come from one thread at a
@@ -110,7 +126,7 @@ internal class WatchStore(
             Thread.serializer(),
             // The cursor belongs to the oldest loaded message; after a cut it
             // would skip the messages in between.
-            thread.copy(messages = last, cursor = thread.cursor.takeUnless { cut }, hasMore = thread.hasMore || cut),
+            thread.copy(messages = last, cursor = thread.cursor.takeUnless { cut }, hasMore = thread.hasMore || cut, rev = null),
         )
         // An unchanged thread is not written, but it was used.
         if (new) trim(threads, threadCount.toLong()) { 1 } else file.setLastModified(System.currentTimeMillis())

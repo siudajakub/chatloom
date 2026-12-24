@@ -27,7 +27,10 @@ class ScreenshotTest(private val screen: String, private val size: Int, private 
     @Test fun capture() {
         if (size != 198) RuntimeEnvironment.setQualifiers("w${size}dp-h${size}dp-round-xhdpi")
         if (font != 1f) RuntimeEnvironment.setFontScale(font)
-        UiHarness().show(rule, DemoScreen.valueOf(screen))
+        val ui = UiHarness()
+        ui.show(rule, DemoScreen.valueOf(screen))
+        rule.waitUntil(10_000) { ui.app.images.loading == 0 }
+        rule.waitForIdle()
         val name = screen.replace(Regex("(?<=[a-z])(?=[A-Z])"), "-").lowercase()
         // First the placeholder, then the words that take its place.
         if (screen.endsWith("Loading")) {
@@ -48,7 +51,8 @@ class ScreenshotTest(private val screen: String, private val size: Int, private 
 
     companion object {
         private val large = setOf(
-            DemoScreen.Chats, DemoScreen.Chat, DemoScreen.ChatGroup, DemoScreen.ChatStates, DemoScreen.Reply, DemoScreen.ReplyDraft,
+            DemoScreen.Chats, DemoScreen.Chat, DemoScreen.ChatGroup, DemoScreen.ChatStates, DemoScreen.ChatLoading, DemoScreen.ChatWaiting,
+            DemoScreen.Reply, DemoScreen.ReplyQuote, DemoScreen.ReplyDraft, DemoScreen.VoiceReply, DemoScreen.MessageRefused,
             DemoScreen.MessagePoll, DemoScreen.MessageVoice, DemoScreen.MessageFailed, DemoScreen.Emoji, DemoScreen.Voice, DemoScreen.Actions,
             DemoScreen.Hidden, DemoScreen.NoPhoneApp, DemoScreen.NeedsReview,
         )

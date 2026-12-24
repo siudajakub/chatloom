@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.AddReaction
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.HowToVote
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +82,8 @@ import pl.personal.chatloom.wear.data.Poll
 import pl.personal.chatloom.wear.data.PollOption
 import pl.personal.chatloom.wear.ui.AppViewModel
 import pl.personal.chatloom.wear.ui.LocalApp
+import pl.personal.chatloom.wear.ui.LocalNow
+import pl.personal.chatloom.wear.ui.LocalTimes
 import pl.personal.chatloom.wear.ui.TimedText
 import pl.personal.chatloom.wear.ui.components.ActionButton
 import pl.personal.chatloom.wear.ui.components.Picture
@@ -121,6 +125,7 @@ fun MessageScreen(
     onReply: () -> Unit,
     onImage: (String) -> Unit,
     onMoreReactions: () -> Unit,
+    onWrite: (replyTo: String?) -> Unit,
     onGone: () -> Unit,
 ) {
     val app = LocalApp.current
@@ -155,6 +160,8 @@ fun MessageScreen(
     val reactions = loaded.value?.reactions?.ifEmpty { null } ?: usual
     val canSend = loaded.value?.chat?.canSend == true
     val merged = (loaded.value?.chat?.networks?.size ?: 0) > 1
+    val failed = message.own && message.status == "failed"
+    val again = message.own && message.status in setOf("failed", "unconfirmed") && message.canRetry
     val ballot = message.poll?.let { rememberBallot(it, "$chatId/${message.id}") }
 
     // A transcript that arrives, or an update of the status, must not carry the reader away from the start.
@@ -162,27 +169,42 @@ fun MessageScreen(
     ScreenScaffold(list) {
         TransformingLazyColumn(Modifier.fillMaxSize(), list, listPadding(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(key = "head") {
-                Column(roundRow(spec).fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         if (message.own) "You" else message.sender, style = Type.Title, color = Ink.Text, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                     )
                     val facts = listOfNotNull(networkName(message.network).takeIf { merged }, "Edited".takeIf { message.edited })
-                    TimedText(Type.Meta, Ink.TextTertiary, textAlign = TextAlign.Center, key = message.ts to facts) { now ->
+                    // The time of a failed message stands on its button, which then fits on the first screen.
+                    if (!failed || !again) TimedText(Type.Meta, Ink.TextTertiary, textAlign = TextAlign.Center, key = message.ts to facts) { now ->
                         (listOf(separator(message.ts, now)) + facts).joinToString(" · ")
                     }
                 }
             }
             messageBody(message, chatId, spec, onImage)
+            if (message.pending) note("status", if (message.status == "waiting") "$WaitingForPhone. It sends by itself." else "Sending…", spec)
             // What did not go out comes first: nobody can answer or react to it yet.
-            if (message.own && message.status in setOf("failed", "unconfirmed")) {
+            if (again) {
                 item(key = "retry") {
+                    val times = LocalTimes.current
+                    val now = LocalNow.current
+                    val sentAt by remember(times, now, message.ts) { derivedStateOf { times.separator(message.ts, now.value) } }
                     ActionButton(
                         "Try again",
                         { if (app.retry(chatId, message.id)) haptics.performHapticFeedback(HapticFeedbackType.Confirm) },
                         rowHeight(spec), icon = Icons.Outlined.Refresh, filled = true,
-                        secondary = if (message.status == "failed") "Not sent" else "Never sends it twice", transformation = SurfaceTransformation(spec),
+                        secondary = if (failed) "Not sent · $sentAt" else "Never sends it twice", transformation = SurfaceTransformation(spec),
                     )
+                }
+            }
+            if (failed && !again) {
+                note("refused", if (message.kind == "voice") "Not sent. This network doesn't take voice messages." else "Not sent. This network doesn't take it.", spec)
+                val original = loaded.value?.quotedBy(message)
+                // Without its message the text could go to another network, so then there is no short way.
+                if (canSend && (message.replyTo == null || original != null)) {
+                    item(key = "write") {
+                        ActionButton("Reply with text", { onWrite(original?.id) }, rowHeight(spec), icon = Icons.Outlined.Keyboard, filled = true, transformation = SurfaceTransformation(spec))
+                    }
                 }
             }
             if (message.poll != null && ballot != null) pollItems(message.poll, ballot, spec)
@@ -323,17 +345,18 @@ private class Ballot(val mine: List<String>, chosen: MutableState<List<String>>)
 
 @Composable
 private fun rememberBallot(poll: Poll, key: String): Ballot {
-    val mine = remember(poll) { poll.options.filter { it.own }.map { it.id } }
+    val mine = remember(poll) { poll.choices.filter { it.own }.map { it.id } }
     val chosen = rememberSaveable(key, mine) { mutableStateOf(mine) }
     return remember(chosen, mine) { Ballot(mine, chosen) }
 }
 
 private fun TransformingLazyColumnScope.pollItems(poll: Poll, ballot: Ballot, spec: TransformationSpec) {
-    val votes = poll.options.sumOf { it.votes }.coerceAtLeast(1)
+    val choices = poll.choices
+    val votes = choices.sumOf { it.votes }.coerceAtLeast(1)
     item(key = "question") {
         Text(poll.question, roundRow(spec).fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp), style = Type.Label, color = Ink.Text, textAlign = TextAlign.Center)
     }
-    items(poll.options.size, key = { "option:${poll.options[it].id}" }) { PollChoice(poll, poll.options[it], votes, ballot, roundRow(spec)) }
+    items(choices.size, key = { "option:${choices[it].id}" }) { PollChoice(poll, choices[it], votes, ballot, roundRow(spec)) }
     if (poll.closed) {
         note("closed", "Poll closed", spec)
     } else {
@@ -379,7 +402,7 @@ private fun PollChoice(poll: Poll, option: PollOption, votes: Int, ballot: Ballo
 
 @Composable
 private fun ConfirmVote(poll: Poll, ballot: Ballot, onVote: (List<String>) -> Unit) {
-    val names = poll.options.filter { it.id in ballot.chosen }.joinToString { it.text }
+    val names = poll.choices.filter { it.id in ballot.chosen }.joinToString { it.text }
     AlertDialog(
         visible = ballot.confirming,
         onDismissRequest = { ballot.confirming = false },

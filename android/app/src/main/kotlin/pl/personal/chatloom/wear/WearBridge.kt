@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package pl.personal.chatloom.wear
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -13,6 +17,7 @@ import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableListenerService
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ExecutorService
@@ -55,11 +60,26 @@ internal class WearBridge private constructor(private val context: Context) {
 
     private val askForJob = Runnable { if (hold.isBusy) WearKeepAliveJob.start(context) }
 
+    /**
+     * WearableListenerService binds to itself while one of its callbacks runs,
+     * and goes when the last one returns. This is the same binding for as long
+     * as our answers take, without a thread that has to wait for them.
+     */
+    private val stay = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) = Unit
+        override fun onServiceDisconnected(name: ComponentName) = Unit
+    }
+    private var staying = false
+
     @Synchronized
-    private fun onWorkChanged(ignored: Int) {
+    private fun onWorkChanged() {
         // Read again: two changes may report out of order.
-        if (hold.isBusy) {
-            wakeLock.acquire(WORK_LIMIT_MS)
+        val busy = hold.isBusy
+        stayBound(busy)
+        if (busy) {
+            // begin() ends every piece of work after this time at the latest,
+            // but later work can follow without a pause.
+            wakeLock.acquire(WAKE_LIMIT_MS)
             if (!jobAsked) {
                 jobAsked = true
                 main.postDelayed(askForJob, JOB_AFTER_MS)
@@ -73,6 +93,22 @@ internal class WearBridge private constructor(private val context: Context) {
     }
 
     private var jobAsked = false
+
+    private fun stayBound(busy: Boolean) {
+        if (busy == staying) return
+        staying = busy
+        try {
+            if (busy) {
+                val service = Intent(context, PhoneWearListenerService::class.java)
+                    .setAction(WearableListenerService.BIND_LISTENER_INTENT_ACTION)
+                context.bindService(service, stay, Context.BIND_AUTO_CREATE)
+            } else {
+                context.unbindService(stay)
+            }
+        } catch (e: RuntimeException) {
+            log("Service binding failed: ${e.javaClass.simpleName}")
+        }
+    }
 
     /** On the listener thread; returns without waiting for the answer. */
     fun onRequest(event: MessageEvent) {
@@ -178,6 +214,9 @@ internal class WearBridge private constructor(private val context: Context) {
         }
     }
 
+    /** What was allowed a moment ago no longer is; see `revokeMedia` in wear/PROTOCOL.md. */
+    fun revokeMedia() = media.refuseAll()
+
     private fun mayLeave(nodeId: String, requestId: String) = isEnabled() && media.mayLeave(nodeId, requestId)
 
     /**
@@ -265,6 +304,9 @@ internal class WearBridge private constructor(private val context: Context) {
 
         /** The longest answer the watch waits for (a transcription) and a little more. */
         private const val WORK_LIMIT_MS = 130_000L
+
+        /** Only against a leak: the lock is released when the last piece of work ends. */
+        private const val WAKE_LIMIT_MS = 10 * 60_000L
 
         @Volatile
         private var instance: WearBridge? = null

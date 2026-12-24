@@ -107,24 +107,41 @@ class FakeWatchRepository(
     override suspend fun sendText(chatId: String, text: String, replyTo: String?): Outcome<Unit> {
         store()?.let { return it }
         calls += "text $chatId ${replyTo ?: "-"} $text"
-        val quoted = replyTo?.let { id -> threadState(chatId).value.value?.messages?.firstOrNull { it.id == id } }
-        push(chatId, "text", text, quoted?.let { Quote(it.sender, it.text) })
+        push(chatId, "text", text, replyTo)
         return Outcome.Ok(Unit)
     }
 
-    override suspend fun sendVoice(chatId: String, recording: Recording): Outcome<Unit> {
+    override suspend fun sendVoice(chatId: String, recording: Recording, replyTo: String?): Outcome<Unit> {
         store()?.let { return it }
-        calls += "voice $chatId ${recording.durationMs}"
-        push(chatId, "voice", "Voice message", null, Media(durationMs = recording.durationMs, playable = true))
+        calls += "voice $chatId ${replyTo ?: "-"} ${recording.file.extension}"
+        push(chatId, "voice", "Voice message", replyTo, Media(durationMs = recording.durationMs, playable = true))
         return Outcome.Ok(Unit)
     }
 
-    private fun push(chatId: String, kind: String, text: String, quote: Quote?, media: Media? = null) = edit(chatId) {
-        it.copy(messages = it.messages + Message("local:${calls.size}", "You", true, clock(), kind, text, status = "sending", replyTo = quote, media = media))
+    private var pushed = 0
+
+    private fun push(chatId: String, kind: String, text: String, replyTo: String?, media: Media? = null, status: String = "sending") = edit(chatId) { thread ->
+        val quoted = replyTo?.let { id -> thread.messages.firstOrNull { it.id == id } }
+        thread.copy(
+            messages = thread.messages + Message(
+                "local:${++pushed}", "You", true, clock(), kind, text, status = status, media = media,
+                replyTo = quoted?.let { Quote(it.sender, it.text) }, network = quoted?.network ?: thread.chat.sendVia,
+            ),
+        )
     }
 
-    fun settle(chatId: String, status: String) =
-        edit(chatId) { thread -> thread.copy(messages = thread.messages.map { if (it.status == "sending") it.copy(status = status) else it }) }
+    fun settle(chatId: String, status: String, canRetry: Boolean = true) = edit(chatId) { thread ->
+        thread.copy(messages = thread.messages.map { if (it.status == "sending") it.copy(status = status, canRetry = canRetry) else it })
+    }
+
+    /** Written while the phone was away. */
+    fun queue(chatId: String, vararg texts: String) = texts.forEach { push(chatId, "text", it, null, status = "waiting") }
+
+    /** A recording that the network of [replyTo] cannot take. */
+    fun refuse(chatId: String, replyTo: String?) {
+        push(chatId, "voice", "Voice message", replyTo, Media(durationMs = 6_000, playable = true))
+        settle(chatId, "failed", canRetry = false)
+    }
 
     /** The user deleted the unsent message on the phone. */
     fun cancel(chatId: String) = edit(chatId) { thread -> thread.copy(messages = thread.messages.filterNot { it.status == "sending" }) }

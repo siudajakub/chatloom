@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -204,7 +205,9 @@ const val SkeletonAfterMs = 300L
 @Composable
 fun WakingText(modifier: Modifier = Modifier) {
     Column(modifier.padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(WakingPhone, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.Label, color = Ink.Text, textAlign = TextAlign.Center)
+        // Two short lines sit clear of the round edge in every place this is shown.
+        val room = LocalConfiguration.current.screenWidthDp.dp * .64f
+        Text(WakingPhone, Modifier.widthIn(max = room).semantics { liveRegion = LiveRegionMode.Polite }, style = Type.Label, color = Ink.Text, textAlign = TextAlign.Center)
         Text("This can take a minute", style = Type.Meta, color = Ink.TextSecondary, textAlign = TextAlign.Center)
     }
 }

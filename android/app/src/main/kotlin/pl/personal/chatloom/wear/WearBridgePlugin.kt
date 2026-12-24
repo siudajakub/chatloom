@@ -54,6 +54,10 @@ class WearBridgePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 }
                 "publishInbox" ->
                     bridge.publishInbox(call.required("json"), call.argument<Any>("urgent") != false, done)
+                "revokeMedia" -> {
+                    bridge.revokeMedia()
+                    result.success(null)
+                }
                 "event" -> bridge.sendEvent(call.required("nodeIds"), call.required("json"), done)
                 "sendFile" ->
                     bridge.sendFile(call.required("nodeId"), call.required("requestId"), call.required("path"), done)

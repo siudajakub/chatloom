@@ -62,7 +62,7 @@ internal class WearMediaRequests {
         if (entry.answered) entries.remove(node to id) else entry.ended = true
     }
 
-    /** The feature was switched off. */
+    /** The rules have changed: whatever was asked for before gets no file, sent halfway or not begun. */
     fun refuseAll() {
         val cancels = synchronized(this) { entries.values.mapNotNull { it.cancel }.also { entries.clear() } }
         cancels.forEach { it() }

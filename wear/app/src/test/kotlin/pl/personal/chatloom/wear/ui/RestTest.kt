@@ -51,6 +51,15 @@ class RestTest {
         assertEquals(emptyList<String>(), ui.composed)
     }
 
+    @Test fun `ages are right at once when the watch wakes`() {
+        ui.show(rule)
+        ui.ambient = true
+        ui.pass(rule, Duration.ofMinutes(5))
+        ui.ambient = false
+        rule.waitForIdle()
+        rule.onNodeWithText("8m", useUnmergedTree = true).assertExists()
+    }
+
     @Test fun `a changed chat composes its own row only`() {
         ui.show(rule)
         ui.composed.clear()
@@ -153,6 +162,7 @@ class RestTest {
         val down = listOf(.6f, .7f, .8f, .9f, 1f).map { rowScale(it, it + .28f) }
         assertEquals(down.sortedDescending(), down)
         assertTrue(down.last() < 1f)
+        assertEquals("the next row stays readable", .8f, listOf(.6f, .75f, .9f, 1.2f).minOf { rowScale(it, it + .28f) }, 0f)
         assertEquals("the same above and below", rowScale(.72f, 1f), rowScale(0f, .28f), .001f)
     }
 }

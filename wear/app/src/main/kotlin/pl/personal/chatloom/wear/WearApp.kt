@@ -8,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -32,9 +31,8 @@ import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.map
+import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.Failure
 import pl.personal.chatloom.wear.data.Hello
 import pl.personal.chatloom.wear.ui.AppViewModel
@@ -48,6 +46,8 @@ import pl.personal.chatloom.wear.ui.chat.ChatScreen
 import pl.personal.chatloom.wear.ui.chat.ChatViewModel
 import pl.personal.chatloom.wear.ui.chat.ImageScreen
 import pl.personal.chatloom.wear.ui.chat.MessageScreen
+import pl.personal.chatloom.wear.ui.chat.message
+import pl.personal.chatloom.wear.ui.chat.target
 import pl.personal.chatloom.wear.ui.chat.toggleReaction
 import pl.personal.chatloom.wear.ui.chats.ChatsScreen
 import pl.personal.chatloom.wear.ui.chats.ChatsViewModel
@@ -69,6 +69,7 @@ import pl.personal.chatloom.wear.ui.rememberScreenLifecycle
 import pl.personal.chatloom.wear.ui.rememberTimes
 import pl.personal.chatloom.wear.ui.reply.rememberSendOnce
 import pl.personal.chatloom.wear.ui.select
+import pl.personal.chatloom.wear.ui.selectAlways
 import pl.personal.chatloom.wear.ui.state.GuardContent
 import pl.personal.chatloom.wear.ui.theme.ChatLoomTheme
 import pl.personal.chatloom.wear.ui.voice.VoiceFormat
@@ -83,7 +84,8 @@ object Routes {
     fun chat(id: String) = "chat/${Uri.encode(id)}"
     fun reply(id: String, replyTo: String? = null) = "reply/${Uri.encode(id)}" + (replyTo?.let { "?to=${Uri.encode(it)}" } ?: "")
     fun emoji(id: String, replyTo: String? = null) = "emoji/${Uri.encode(id)}" + (replyTo?.let { "?to=${Uri.encode(it)}" } ?: "")
-    fun voice(id: String, format: VoiceFormat) = "voice/${Uri.encode(id)}/${format.name}"
+    fun voice(id: String, format: VoiceFormat, replyTo: String? = null) =
+        "voice/${Uri.encode(id)}/${format.name}" + (replyTo?.let { "?to=${Uri.encode(it)}" } ?: "")
     fun message(id: String, message: String) = "message/${Uri.encode(id)}/${Uri.encode(message)}"
     fun reactions(id: String, message: String) = "reactions/${Uri.encode(id)}/${Uri.encode(message)}"
     fun image(id: String, ref: String) = "image/${Uri.encode(id)}/${Uri.encode(ref)}"
@@ -102,7 +104,7 @@ fun WearApp(
 ) {
     val greeting = app.repository.hello
     // Not tied to the lifecycle: a lock taken off a dimmed watch must be known before it lights up.
-    val hidden by remember(greeting) { greeting.map { it.hidden }.distinctUntilChanged() }.collectAsState(greeting.value.hidden)
+    val hidden by greeting.selectAlways { it.hidden }
     val look by greeting.select { Hello(accent = it.accent, bubbleTop = it.bubbleTop, bubbleBottom = it.bubbleBottom) }
     val clock = app.services.clock
     val screens = rememberScreenLifecycle(resting = ambient.on)
@@ -221,10 +223,7 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                 ReplyScreen(
                     model, replyTo,
                     onSent = remember(chat) { { toChat() } },
-                    onVoice = {
-                        VoiceFormat.of((model.thread.value.value?.chat ?: app.known[chat])?.voice.orEmpty())
-                            ?.let { navigation.navigate(Routes.voice(chat, it)) { launchSingleTop = true } }
-                    },
+                    onVoice = { navigation.navigate(Routes.voice(chat, it, replyTo)) { launchSingleTop = true } },
                     onEmoji = { navigation.navigate(Routes.emoji(chat, replyTo)) { launchSingleTop = true } },
                     onActions = { navigation.navigate(Routes.actions(chat)) { launchSingleTop = true } },
                 )
@@ -239,10 +238,17 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                 EmojiScreen("Send emoji", remember(reactions) { emojiChoices(reactions) }, onPick = send)
             }
         }
-        composable("voice/{id}/{format}", id) { entry ->
+        composable("voice/{id}/{format}?to={to}", id + to) { entry ->
             val chat = entry.text("id")
+            val replyTo = entry.arguments?.getString("to")
+            val conversation = sharedChatModel(app, navigation, entry, chat)
             val model = viewModel(entry) { VoiceViewModel(app, VoiceFormat.valueOf(entry.text("format")), createSavedStateHandle()) }
-            Page(app, sharedChatModel(app, navigation, entry, chat)) { VoiceScreen(model, chat, onSent = { toChat() }) }
+            Page(app, conversation) {
+                val original by conversation.thread.select(replyTo) { it.message(replyTo) }
+                val open by conversation.thread.select { it.value?.chat }
+                val target = (open ?: app.known[chat] ?: Chat(chat)).target(replyTo, original)
+                VoiceScreen(model, chat, replyTo, target, onSent = { toChat() })
+            }
         }
         composable("message/{id}/{message}", id) { entry ->
             val chat = entry.text("id")
@@ -254,6 +260,7 @@ private fun Screens(app: AppViewModel, navigation: NavHostController) {
                     onReply = { navigation.navigate(Routes.reply(chat, message)) { launchSingleTop = true } },
                     onImage = { navigation.navigate(Routes.image(chat, it)) { launchSingleTop = true } },
                     onMoreReactions = { navigation.navigate(Routes.reactions(chat, message)) { launchSingleTop = true } },
+                    onWrite = { navigation.navigate(Routes.reply(chat, it)) { launchSingleTop = true } },
                     onGone = { toChat() },
                 )
             }

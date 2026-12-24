@@ -47,6 +47,7 @@ object WatchGraph {
             io = Dispatchers.IO.limitedParallelism(1),
             appVersion = BuildConfig.VERSION_NAME,
             onSnapshot = { tile, complication -> Surfaces.requestUpdate(app, tile, complication) },
+            onWaiting = { PhoneBackService.listen(app, it) },
         ).also { real = it }
     }
 

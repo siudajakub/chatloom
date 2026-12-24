@@ -126,9 +126,9 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '3.47.4', cache: true }
       - run: flutter pub get --enforce-lockfile
-      - run: flutter test --no-pub --total-shards 4 --shard-index ${{ matrix.shard }} --file-reporter json:test-results.json || true
+      - run: flutter test --no-pub --total-shards 4 --shard-index ${{ matrix.shard }} --file-reporter json:test-results.json || echo "FLUTTER_EXIT=$?" >> "$GITHUB_ENV"
       # Decides: failures that main has too are listed, new ones fail the job.
-      - run: python3 scripts/wear/phone-tests.py test-results.json
+      - run: python3 scripts/wear/phone-tests.py test-results.json "${FLUTTER_EXIT:-0}"
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

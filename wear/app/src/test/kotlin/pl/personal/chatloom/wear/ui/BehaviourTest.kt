@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.update
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -37,8 +38,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import pl.personal.chatloom.wear.Routes
 import pl.personal.chatloom.wear.data.Failure
+import pl.personal.chatloom.wear.data.InboxFilter
 import pl.personal.chatloom.wear.data.Loaded
 import pl.personal.chatloom.wear.data.Message
+import pl.personal.chatloom.wear.data.Outcome
 import pl.personal.chatloom.wear.demo.DemoScreen
 import pl.personal.chatloom.wear.ui.components.WakingPhone
 import pl.personal.chatloom.wear.ui.voice.PlayPhase
@@ -157,6 +160,123 @@ class BehaviourTest {
         text("Not sent").doubleTap()
         assertEquals(listOf("retry r:leo l4"), calls("retry"))
         assertEquals(emptyList<String>(), calls("text"))
+    }
+
+    // --- Merged chats, and what waits or cannot go
+
+    /** Messenger by default; the message to answer came over WhatsApp. */
+    private fun merged(voice: String?) = phone.threadState("p:anna").update { loaded ->
+        loaded.copy(value = loaded.value!!.let { thread ->
+            thread.copy(
+                chat = thread.chat.copy(sendVia = "messenger", voice = "aac"),
+                messages = thread.messages.map { if (it.id == "a3") it.copy(voice = voice) else it },
+            )
+        })
+    }
+
+    @Test fun `a voice reply keeps its message, network and format`() {
+        merged(voice = "opus")
+        allowMicrophone()
+        ui.show(rule, DemoScreen.ReplyQuote)
+        text("via WhatsApp").assertExists()
+        gone("via Messenger")
+        said("Record a voice message").performClick()
+        rule.waitForIdle()
+        text("Record for WhatsApp").assertExists()
+        said("Replying to Anna: Are we still on for today?, via WhatsApp").assertExists()
+        said("Start recording").performClick()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(4))
+        said("Stop recording").performClick()
+        rule.waitForIdle()
+        said("Send voice message").doubleTap()
+        assertEquals(listOf("voice p:anna a3 ogg"), calls("voice"))
+        assertEquals("chat/{id}", ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `a new voice message in the same chat goes its usual way`() {
+        merged(voice = "opus")
+        ui.show(rule, DemoScreen.Reply)
+        text("via Messenger").assertExists()
+        said("Record a voice message").performClick()
+        rule.waitForIdle()
+        text("Record for Messenger").assertExists()
+        assertEquals("Aac", ui.navigation.currentBackStackEntry?.arguments?.getString("format"))
+        assertNull(ui.navigation.currentBackStackEntry?.arguments?.getString("to"))
+    }
+
+    @Test fun `where the message's network takes no voice, only text and emoji are offered`() {
+        merged(voice = "none")
+        ui.show(rule, DemoScreen.ReplyQuote)
+        assertEquals(0, rule.onAllNodesWithContentDescription("Record a voice message").fetchSemanticsNodes().size)
+        said("Dictate or type").assertIsDisplayed()
+        said("Send an emoji").assertIsDisplayed()
+    }
+
+    @Test fun `no voice while the message to answer, and so its network, is unknown`() {
+        merged(voice = "opus")
+        phone.threadState("p:anna").update { it.copy(value = it.value!!.copy(messages = it.value!!.messages.filter { message -> message.id != "a3" })) }
+        ui.show(rule, DemoScreen.Chat)
+        rule.runOnIdle { ui.navigation.navigate(Routes.reply("p:anna", "a3")) }
+        rule.waitForIdle()
+        text("An earlier message").assertExists()
+        gone("via Messenger")
+        assertEquals(0, rule.onAllNodesWithContentDescription("Record a voice message").fetchSemanticsNodes().size)
+    }
+
+    @Test fun `a refused recording says why and leads back to text`() {
+        phone.refuse("p:anna", "a3")
+        ui.show(rule, DemoScreen.Chat)
+        gone("Tap to try again")
+        text("Not on this network").performClick()
+        rule.waitForIdle()
+        text("Not sent. This network doesn't take voice messages.").assertExists()
+        gone("Try again")
+        scrollTo("Reply with text")
+        text("Reply with text").performClick()
+        rule.waitForIdle()
+        assertEquals("reply/{id}?to={to}", ui.navigation.currentDestination?.route)
+        assertEquals("a3", ui.navigation.currentBackStackEntry?.arguments?.getString("to"))
+        assertEquals(emptyList<String>(), calls("retry"))
+    }
+
+    @Test fun `a waiting message is neither sending nor failed, and can be opened`() {
+        ui.show(rule, DemoScreen.ChatWaiting)
+        text("Waiting for phone").assertIsDisplayed()
+        gone("Sending…")
+        gone("Not sent")
+        text("Order me a tea?").performClick()
+        rule.waitForIdle()
+        text("Waiting for phone. It sends by itself.").assertExists()
+        gone("Try again")
+        assertEquals(0, rule.onAllNodesWithContentDescription("More reactions").fetchSemanticsNodes().size)
+        rule.runOnIdle { phone.threadState("p:anna").update { it.copy(value = it.value!!.copy(messages = it.value!!.messages.map { message -> if (message.status == "waiting") message.copy(status = "sending") else message })) } }
+        rule.waitForIdle()
+        text("Sending…").assertExists()
+    }
+
+    // --- Repeated ids
+
+    @Test fun `a chat listed twice is one row`() {
+        phone.inboxes.getValue(InboxFilter.Main).update { it.copy(value = it.value!!.let { inbox -> inbox.copy(chats = inbox.chats + inbox.chats.first()) }) }
+        ui.show(rule)
+        assertEquals(1, rule.onAllNodesWithContentDescription("Anna Nowak", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test fun `a message listed twice is one bubble`() {
+        phone.threadState("p:anna").update { it.copy(value = it.value!!.let { thread -> thread.copy(messages = thread.messages + thread.messages.last()) }) }
+        ui.show(rule, DemoScreen.Chat)
+        assertEquals(1, rule.onAllNodesWithText("See you at six by the main entrance").fetchSemanticsNodes().size)
+    }
+
+    @Test fun `a poll that repeats a choice still opens`() {
+        phone.threadState("r:trip").update { loaded ->
+            loaded.copy(value = loaded.value!!.let { thread ->
+                thread.copy(messages = thread.messages.map { message -> message.copy(poll = message.poll?.let { it.copy(options = it.options + it.options.first()) }) })
+            })
+        }
+        ui.show(rule, DemoScreen.MessagePoll)
+        scrollTo("Vote")
+        text("Vote").assertExists()
     }
 
     // --- Reading
@@ -380,6 +500,44 @@ class BehaviourTest {
         assertEquals(listOf("archive p:anna true"), calls("archive"))
     }
 
+    @Test fun `a double yes archives once and leaves the chat`() {
+        ui.show(rule, DemoScreen.Chat)
+        rule.runOnIdle { ui.navigation.navigate(Routes.actions("p:anna")) }
+        rule.waitForIdle()
+        scrollTo("Archive")
+        text("Archive").performClick()
+        rule.waitForIdle()
+        confirm().doubleTapParent()
+        assertEquals(listOf("archive p:anna true"), calls("archive"))
+        assertEquals(Routes.Chats, ui.navigation.currentDestination?.route)
+    }
+
+    /** The options of a chat that has just been read. */
+    private fun optionsAfterReading() {
+        ui.show(rule, DemoScreen.Chat)
+        readable()
+        rule.runOnIdle { ui.navigation.navigate(Routes.actions("p:anna")) }
+        rule.waitForIdle()
+        scrollTo("Mark as unread")
+    }
+
+    @Test fun `marking as unread twice asks once and leaves the chat`() {
+        optionsAfterReading()
+        text("Mark as unread").doubleTap()
+        assertEquals(listOf("unread p:anna"), calls("unread"))
+        assertEquals(Routes.Chats, ui.navigation.currentDestination?.route)
+    }
+
+    @Test fun `a tap that asks nothing changes nothing`() {
+        optionsAfterReading()
+        rule.runOnIdle { ui.app.act("read:p:anna", "") { Outcome.Ok(Unit) } }
+        text("Mark as unread").performClick()
+        rule.waitForIdle()
+        assertEquals(emptyList<String>(), calls("unread"))
+        assertEquals(false, ui.app.known["p:anna"]?.isUnread)
+        assertEquals("actions/{id}", ui.navigation.currentDestination?.route)
+    }
+
     @Test fun `a failed action says why`() {
         phone.failWith = Failure.PhoneUnreachable
         ui.show(rule, DemoScreen.Actions)
@@ -442,6 +600,12 @@ class BehaviourTest {
         rule.waitForIdle()
     }
 
+    @Test fun `a double tap on a reaction gives it once`() {
+        ui.show(rule, DemoScreen.Message)
+        said("❤️").doubleTap()
+        assertEquals(listOf("react a9 ❤️ false"), calls("react"))
+    }
+
     @Test fun `an own reaction is taken back`() {
         ui.show(rule, DemoScreen.Reactions)
         said("👍, yours").performClick()
@@ -458,6 +622,9 @@ class BehaviourTest {
 
     // --- Voice
 
+    private fun allowMicrophone() =
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+
     @Test fun `without the microphone the screen explains itself`() {
         ui.show(rule, DemoScreen.Voice)
         said("Start recording").performClick()
@@ -465,7 +632,7 @@ class BehaviourTest {
     }
 
     @Test fun `a recording is sent once, and leaving sends nothing`() {
-        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        allowMicrophone()
         ui.show(rule, DemoScreen.Voice)
         said("Start recording").performClick()
         assertEquals(1, ui.recorder.starts)
@@ -482,7 +649,7 @@ class BehaviourTest {
     }
 
     private fun record() {
-        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        allowMicrophone()
         ui.show(rule, DemoScreen.Voice)
         said("Start recording").performClick()
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(4))

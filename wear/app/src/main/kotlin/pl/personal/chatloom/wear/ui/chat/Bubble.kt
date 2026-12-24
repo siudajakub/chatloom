@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.filled.Pause
@@ -107,7 +108,6 @@ private fun Modifier.overlapAbove(by: Dp) = layout { measurable, constraints ->
 fun MessageRow(
     row: TimelineRow.Entry,
     chatId: String,
-    offline: Boolean,
     onOpenMessage: (String) -> Unit,
     onRetryMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -131,7 +131,7 @@ fun MessageRow(
         message.replyTo?.let { QuotePill(it, message.own, maxWidth) }
         Bubble(row, chatId, maxWidth, onOpen)
         if (message.reactions.isNotEmpty()) Reactions(message.reactions, message.own)
-        if (row.showStatus) StatusLine(message, offline) { onRetryMessage(message.id) }
+        if (row.showStatus) StatusLine(message, { onRetryMessage(message.id) }, onOpen)
     }
 }
 
@@ -332,7 +332,7 @@ private fun PollContent(poll: Poll, message: Message, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(poll.question, style = Type.Label, color = message.ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
         PollBars(poll, message.ink, message.quietInk, limit = 3)
-        val left = poll.options.size - 3
+        val left = poll.choices.size - 3
         Text(
             when {
                 poll.closed -> "Poll closed"
@@ -346,8 +346,9 @@ private fun PollContent(poll: Poll, message: Message, modifier: Modifier) {
 
 @Composable
 fun PollBars(poll: Poll, ink: Color, quiet: Color, limit: Int) {
-    val total = poll.options.sumOf { it.votes }.coerceAtLeast(1)
-    poll.options.take(limit).forEach { option ->
+    val choices = remember(poll) { poll.choices }
+    val total = choices.sumOf { it.votes }.coerceAtLeast(1)
+    choices.take(limit).forEach { option ->
         Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(option.text, Modifier.weight(1f), style = Type.Preview, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -475,29 +476,40 @@ private fun Reactions(reactions: List<Reaction>, own: Boolean) {
 }
 
 @Composable
-private fun StatusLine(message: Message, offline: Boolean, onRetry: () -> Unit) {
+private fun StatusLine(message: Message, onRetry: () -> Unit, onOpen: () -> Unit) {
     when (message.status) {
         "failed", "unconfirmed" -> {
             val failed = message.status == "failed"
+            // What the network can never take is explained on the message's own screen, not tried again.
+            val again = message.canRetry
             Row(
-                Modifier.heightIn(min = 48.dp).clip(Radius.Pill).clickable(onClickLabel = "Try again", role = Role.Button, onClick = onRetry)
+                Modifier.heightIn(min = 48.dp).clip(Radius.Pill)
+                    .clickable(onClickLabel = if (again) "Try again" else "Open message", role = Role.Button, onClick = if (again) onRetry else onOpen)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val tint = if (failed) Ink.Danger else Ink.Warning
-                Icon(if (failed) Icons.Outlined.ErrorOutline else Icons.Outlined.Schedule, null, Modifier.size(16.dp), tint = tint)
+                Icon(if (failed) Icons.Outlined.ErrorOutline else Icons.AutoMirrored.Outlined.HelpOutline, null, Modifier.size(16.dp), tint = tint)
                 Spacer(Modifier.width(6.dp))
                 Column {
                     Text(if (failed) "Not sent" else "May not be sent", style = Type.Meta.copy(fontWeight = FontWeight.Medium), color = Ink.Text)
-                    Text("Tap to try again", style = Type.Micro, color = Ink.TextSecondary)
+                    Text(if (again) "Tap to try again" else "Not on this network", style = Type.Micro, color = Ink.TextSecondary)
                 }
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp), tint = Ink.Text)
+                if (again) {
+                    Spacer(Modifier.width(8.dp))
+                    Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp), tint = Ink.Text)
+                }
             }
+        }
+        // Neither trouble nor a job for the user, so it stays as quiet as "Sent".
+        "waiting" -> Row(Modifier.padding(horizontal = 12.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Schedule, null, Modifier.size(12.dp), tint = Ink.TextSecondary)
+            Spacer(Modifier.width(4.dp))
+            Text(WaitingForPhone, style = Type.Micro, color = Ink.TextSecondary, maxLines = 1)
         }
         else -> Text(
             when (message.status) {
-                "sending" -> if (offline) "Waiting for phone" else "Sending…"
+                "sending" -> "Sending…"
                 "read" -> "Read"
                 else -> "Sent"
             },
@@ -506,6 +518,8 @@ private fun StatusLine(message: Message, offline: Boolean, onRetry: () -> Unit) 
         )
     }
 }
+
+const val WaitingForPhone = "Waiting for phone"
 
 /** Up to three emoji and nothing else are shown large, as on the phone. */
 internal fun String.isEmojiOnly(): Boolean {

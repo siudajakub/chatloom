@@ -5,17 +5,22 @@ import android.content.ComponentName
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.wear.protolayout.ActionBuilders
+import androidx.wear.protolayout.DimensionBuilders.dp
 import androidx.wear.protolayout.DimensionBuilders.expand
 import androidx.wear.protolayout.LayoutElementBuilders.HORIZONTAL_ALIGN_START
 import androidx.wear.protolayout.LayoutElementBuilders.LayoutElement
+import androidx.wear.protolayout.LayoutElementBuilders.VERTICAL_ALIGN_CENTER
 import androidx.wear.protolayout.ModifiersBuilders.Clickable
 import androidx.wear.protolayout.layout.box
 import androidx.wear.protolayout.layout.column
 import androidx.wear.protolayout.layout.imageResource
 import androidx.wear.protolayout.layout.inlineImageResource
+import androidx.wear.protolayout.layout.row
+import androidx.wear.protolayout.layout.spacer
 import androidx.wear.protolayout.material3.ButtonDefaults.filledTonalButtonColors
 import androidx.wear.protolayout.material3.ColorScheme
 import androidx.wear.protolayout.material3.MaterialScope
+import androidx.wear.protolayout.material3.PrimaryLayoutMargins.Companion.customizedPrimaryLayoutMargin
 import androidx.wear.protolayout.material3.Typography
 import androidx.wear.protolayout.material3.avatarButton
 import androidx.wear.protolayout.material3.avatarImage
@@ -27,6 +32,7 @@ import androidx.wear.protolayout.modifiers.background
 import androidx.wear.protolayout.modifiers.clickable
 import androidx.wear.protolayout.modifiers.clip
 import androidx.wear.protolayout.modifiers.contentDescription
+import androidx.wear.protolayout.modifiers.padding
 import androidx.wear.protolayout.types.argb
 import androidx.wear.protolayout.types.layoutString
 import androidx.wear.tiles.Material3TileService
@@ -40,8 +46,8 @@ import kotlinx.coroutines.withContext
 import pl.personal.chatloom.wear.data.Chat
 import pl.personal.chatloom.wear.data.WatchGraph
 
-/** Up to three recent chats that are not muted; a tap opens the chat. */
-class ChatsTileService : Material3TileService(allowDynamicTheme = false, defaultColorScheme = COLORS) {
+/** Up to two recent chats that are not muted; a tap opens the chat. */
+class ChatsTileService : Material3TileService(allowDynamicTheme = false, defaultColorScheme = TILE_COLORS) {
 
     override suspend fun MaterialScope.tileResponse(requestParams: TileRequest): Tile {
         val state = withContext(Dispatchers.IO) { Surfaces.read(this@ChatsTileService) }
@@ -58,19 +64,22 @@ class ChatsTileService : Material3TileService(allowDynamicTheme = false, default
     }
 }
 
-/** Two rows fit the 40 mm watch with full-size touch targets, three the 44 mm one. */
-internal const val THREE_ROWS_FROM_DP = 225
-private const val AVATAR_PX = 72
+private const val AVATAR_PX = 88
 
-private val COLORS = ColorScheme(
+/** The app's greys (`Ink`) and one accent. Whatever the tile draws takes its color from here: the library's own are purple. */
+internal val TILE_COLORS = ColorScheme(
     primary = 0xFF0A7CFF.toInt().argb,
     onPrimary = 0xFFFFFFFF.toInt().argb,
-    primaryContainer = 0xFF0E5BB4.toInt().argb,
-    onPrimaryContainer = 0xFFFFFFFF.toInt().argb,
-    surfaceContainer = 0xFF252525.toInt().argb,
-    onSurface = 0xFFFFFFFF.toInt().argb,
-    onSurfaceVariant = 0xFFB8B8B8.toInt().argb,
+    background = 0xFF000000.toInt().argb,
+    onBackground = 0xFFE8E7E5.toInt().argb,
+    surfaceContainer = 0xFF1F1F1F.toInt().argb,
+    surfaceContainerHigh = 0xFF3A3A3A.toInt().argb,
+    onSurface = 0xFFE8E7E5.toInt().argb,
+    onSurfaceVariant = 0xFFAAAAA5.toInt().argb,
 )
+
+/** About as wide as two fully round rows can be before the round screen cuts their corners. */
+private val ROW_MARGINS = customizedPrimaryLayoutMargin(start = 0.065f, end = 0.065f, bottom = 0.1664f)
 
 internal fun MaterialScope.layout(
     state: SurfaceState,
@@ -90,64 +99,81 @@ internal fun MaterialScope.layout(
     is SurfaceState.Chats -> if (state.chats.isEmpty()) {
         notice("No recent chats", "${unreadLabel(state.unread)} unread")
     } else {
-        val rows = if (deviceConfiguration.screenHeightDp >= THREE_ROWS_FROM_DP) 3 else 2
         primaryLayout(
             titleSlot = { text("ChatLoom".layoutString) },
             mainSlot = {
                 column(
-                    *state.chats.take(rows).flatMapIndexed { index, chat ->
-                        listOfNotNull(gap().takeIf { index > 0 }, row(chat, avatars[chat.id], token))
+                    *state.chats.flatMapIndexed { index, chat ->
+                        listOfNotNull(spacer(height = dp(4f)).takeIf { index > 0 }, chatRow(chat, avatars[chat.id], token))
                     }.toTypedArray(),
                     width = expand(),
                     height = expand(),
                 )
             },
             onClick = openApp(),
+            margins = ROW_MARGINS,
         )
     }
 }
-
-private fun gap() = androidx.wear.protolayout.LayoutElementBuilders.Spacer.Builder()
-    .setHeight(androidx.wear.protolayout.DimensionBuilders.dp(4f)).build()
 
 private fun MaterialScope.notice(title: String, detail: String): LayoutElement = primaryLayout(
     titleSlot = { text("ChatLoom".layoutString) },
     mainSlot = {
         column(
-            text(title.layoutString, typography = Typography.TITLE_MEDIUM, maxLines = 2),
+            text(title.layoutString, typography = Typography.TITLE_MEDIUM, color = colorScheme.onSurface, maxLines = 2),
             text(detail.layoutString, typography = Typography.BODY_MEDIUM, color = colorScheme.onSurfaceVariant, maxLines = 2),
         )
     },
     bottomSlot = {
-        textEdgeButton(onClick = openApp(), modifier = LayoutModifier.contentDescription("Open ChatLoom")) { text("Open".layoutString) }
+        textEdgeButton(onClick = openApp(), modifier = LayoutModifier.contentDescription("Open ChatLoom")) {
+            // This label ignores the font scale by dividing by it. A renderer too
+            // old to report one would get a text of infinite size, which is blank.
+            text("Open".layoutString, scalable = deviceConfiguration.fontScale <= 0f)
+        }
     },
     onClick = openApp(),
 )
 
-private fun MaterialScope.row(chat: Chat, avatar: ByteArray?, token: String): LayoutElement {
+private fun MaterialScope.chatRow(chat: Chat, avatar: ByteArray?, token: String): LayoutElement {
     val detail = chat.tileDetail()
     return avatarButton(
         onClick = openChat(chat.id, token),
         modifier = LayoutModifier.contentDescription(
-            listOf(chat.title, if (chat.unread > 0) "${chat.unread} unread" else "", detail).filter { it.isNotEmpty() }.joinToString(", "),
+            listOf(chat.tileTitle(), if (chat.unread > 0) "${chat.unread} unread" else "", detail).filter { it.isNotEmpty() }.joinToString(", "),
         ),
         height = expand(),
         colors = filledTonalButtonColors(),
         horizontalAlignment = HORIZONTAL_ALIGN_START,
         labelContent = { text(chat.tileTitle().layoutString, maxLines = 1) },
-        secondaryLabelContent = if (detail.isEmpty()) null else ({ text(detail.layoutString, maxLines = 1) }),
+        secondaryLabelContent = if (detail.isEmpty()) null else ({ detailLine(chat.tileCount(), detail) }),
         avatarContent = {
             if (avatar != null) {
                 avatarImage(resource = imageResource(inlineImage = inlineImageResource(avatar, AVATAR_PX, AVATAR_PX)))
             } else {
                 box(
-                    text(initialOf(chat.title).layoutString, color = colorScheme.onPrimaryContainer),
+                    text(initialOf(chat.title).layoutString, typography = Typography.TITLE_MEDIUM, color = colorScheme.onSurface),
                     width = expand(),
                     height = expand(),
-                    modifier = LayoutModifier.background(colorScheme.primaryContainer).clip(shapes.full),
+                    modifier = LayoutModifier.background(colorScheme.surfaceContainerHigh).clip(shapes.full),
                 )
             }
         },
+    )
+}
+
+/** The count stands here and not beside the name, which needs its whole line. */
+private fun MaterialScope.detailLine(count: String?, detail: String): LayoutElement {
+    val text = text(detail.layoutString, maxLines = 1)
+    if (count == null) return text
+    return row(
+        box(
+            text(count.layoutString, typography = Typography.LABEL_SMALL, color = colorScheme.onPrimary),
+            modifier = LayoutModifier.background(colorScheme.primary).clip(shapes.full).padding(horizontal = 5f, vertical = 0f),
+        ),
+        spacer(width = dp(5f)),
+        box(text, width = expand(), horizontalAlignment = HORIZONTAL_ALIGN_START),
+        width = expand(),
+        verticalAlignment = VERTICAL_ALIGN_CENTER,
     )
 }
 

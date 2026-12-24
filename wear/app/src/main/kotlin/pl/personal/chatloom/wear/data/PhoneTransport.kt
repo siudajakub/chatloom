@@ -23,7 +23,7 @@ internal interface PhoneTransport {
     /** The phone to talk to right now; answers at once, never waits for a connection. */
     suspend fun findPhone(): Phone
 
-    /** False when the phone could not be reached: the message was then not delivered. */
+    /** False only when the message has certainly not left the watch; it may then be sent again without asking. */
     suspend fun send(nodeId: String, path: String, body: ByteArray): Boolean
 
     /** False when the file did not leave the watch completely. */

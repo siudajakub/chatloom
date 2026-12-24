@@ -6,10 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.wear.remote.interactions.RemoteActivityHelper
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
+import com.google.android.gms.wearable.WearableStatusCodes
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -55,9 +58,14 @@ internal class GmsPhoneTransport(private val context: Context) : PhoneTransport 
     override suspend fun send(nodeId: String, path: String, body: ByteArray): Boolean = quietly {
         // Not bounded by a timeout: giving up here would report a message as
         // unsent that Play services may still deliver. The caller bounds the whole exchange.
-        messages.sendMessage(nodeId, path, body).await()
-        true
-    } ?: false
+        try {
+            messages.sendMessage(nodeId, path, body).await()
+            true
+        } catch (e: ApiException) {
+            e.statusCode !in NOT_SENT
+        }
+        // Any other failure leaves it open: the answer, or its absence, decides.
+    } ?: true
 
     override suspend fun sendFile(nodeId: String, path: String, file: File): Boolean {
         val channel = quietly { channels.openChannel(nodeId, path).await() } ?: return false
@@ -127,5 +135,10 @@ internal class GmsPhoneTransport(private val context: Context) : PhoneTransport 
     private companion object {
         const val PLAY_SERVICES_MS = 5_000L
         const val OPEN_MS = 10_000L
+        val NOT_SENT = setOf(
+            WearableStatusCodes.TARGET_NODE_NOT_CONNECTED,
+            WearableStatusCodes.INVALID_TARGET_NODE,
+            CommonStatusCodes.API_NOT_CONNECTED,
+        )
     }
 }

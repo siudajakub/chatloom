@@ -25,6 +25,9 @@ internal class Refresher(private val scope: CoroutineScope, private val block: s
         }.also { running = it; it.start() }
     }
 
+    val isRunning: Boolean
+        @Synchronized get() = running?.isActive == true
+
     /** The current run, or a new one: for callers that only need an answer, not a newer one. */
     @Synchronized
     fun ensure(): Job = running?.takeIf { it.isActive } ?: kick()

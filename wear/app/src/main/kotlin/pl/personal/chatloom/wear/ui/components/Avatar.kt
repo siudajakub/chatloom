@@ -52,9 +52,14 @@ class ImageStore(private val repository: WatchRepository) {
 
     fun cached(ref: String, px: Int): ImageBitmap? = cache.get("$px:$ref")
 
+    /** Pictures on their way; a screenshot waits for them. */
+    internal var loading = 0
+        private set
+
     suspend fun load(ref: String, px: Int): ImageBitmap? {
         cached(ref, px)?.let { return it }
         val before = generation
+        loading++
         return try {
             val bytes = repository.image(ref, px) ?: return null
             withContext(Dispatchers.Default) { decode(bytes, px) }?.takeIf { generation == before }?.also { cache.put("$px:$ref", it) }
@@ -62,6 +67,8 @@ class ImageStore(private val repository: WatchRepository) {
             throw e
         } catch (_: Exception) {
             null
+        } finally {
+            loading--
         }
     }
 

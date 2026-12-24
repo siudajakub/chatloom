@@ -28,7 +28,11 @@ internal object PendingMessages {
         // Under the local id, so that Retry reuses the first action id.
         val result = messages.mapTo(ArrayList(messages.size + pending.size)) { message ->
             retryable[message.id]?.let {
-                message.copy(id = it.localId, status = if (it.state == PendingSend.SENDING) "sending" else message.status)
+                message.copy(
+                    id = it.localId,
+                    status = if (it.state == PendingSend.SENDING || it.state == PendingSend.WAITING) it.state else message.status,
+                    canRetry = !it.refused,
+                )
             } ?: message
         }
         pending.filter { it.actionId !in found }.sortedBy { it.createdAt }.forEach { send ->
@@ -47,12 +51,13 @@ internal object PendingMessages {
         ts = send.createdAt,
         kind = send.kind,
         text = if (send.kind == "voice") "Voice message" else send.text,
-        network = network,
+        network = send.network ?: network,
         replyTo = send.quote,
         status = when (send.state) {
             PendingSend.SENDING, PendingSend.QUEUED -> "sending"
             else -> send.state
         },
+        canRetry = !send.refused,
         media = if (send.kind == "voice") Media(durationMs = send.durationMs, playable = send.file != null) else null,
     )
 }

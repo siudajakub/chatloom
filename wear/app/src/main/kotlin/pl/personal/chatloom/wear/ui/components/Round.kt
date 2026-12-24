@@ -58,9 +58,10 @@ fun listPadding(extraTop: Dp = 0.dp): PaddingValues {
 }
 
 /**
- * How rows follow the round edge: each shrinks just enough to keep its words
- * inside. Other than the library's own it needs no offscreen buffer, which
- * would cost two per row in every frame.
+ * How rows follow the round edge: each shrinks to keep its words inside, but
+ * never so far that they are hard to read; the edge may cut the rest. Other
+ * than the library's own it needs no offscreen buffer, which would cost two
+ * per row in every frame.
  */
 @Composable
 fun rememberRowSpec(): TransformationSpec {
@@ -77,20 +78,22 @@ private class RoundSpec(private val base: TransformationSpec) : TransformationSp
     override fun GraphicsLayerScope.applyContentTransformation(scrollProgress: TransformingLazyColumnItemScrollProgress) {
         if (scrollProgress.isUnspecified) return
         with(base) { applyContentTransformation(scrollProgress) }
-        noBuffer()
+        dim()
     }
 
     override fun GraphicsLayerScope.applyContainerTransformation(scrollProgress: TransformingLazyColumnItemScrollProgress) {
         if (scrollProgress.isUnspecified) return
         with(base) { applyContainerTransformation(scrollProgress) }
-        noBuffer()
+        dim()
         val scale = rowScale(scrollProgress.topOffsetFraction, scrollProgress.bottomOffsetFraction)
         scaleX = scale
         scaleY = scale
         translationY = -size.height * (1 - scale) / 2
     }
 
-    private fun GraphicsLayerScope.noBuffer() {
+    /** A third of the library's fading: the row at the edge is the next one to read. */
+    private fun GraphicsLayerScope.dim() {
+        alpha = 1f - (1f - alpha) * .33f
         compositingStrategy = if (alpha < 1f) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
     }
 }
@@ -106,7 +109,7 @@ internal fun rowScale(top: Float, bottom: Float): Float {
 
 /** The words of a full row, as a part of the screen's width. */
 private const val WidestLine = .79f
-private const val SmallestRow = .65f
+private const val SmallestRow = .8f
 
 /** Rows above that grow must not push a list off its start, unless the reader has already moved it. [content]: what they depend on. */
 @Composable
@@ -119,6 +122,9 @@ fun StayAtTop(list: TransformingLazyColumnState, content: Any?) {
     }
     LaunchedEffect(content) { if (atTop) list.scrollToItem(0) }
 }
+
+/** Smaller than this a line is no longer read, so the edge cuts it until it is scrolled up. */
+private const val SmallestLine = .75f
 
 /** For a Material row, which takes a [SurfaceTransformation] for the rest. Remembered, so that an unchanged row is skipped. */
 @Composable
@@ -174,7 +180,7 @@ private fun DrawScope.drawRound(layout: TextLayoutResult, top: Float, radius: Fl
             continue
         }
         flush(from)
-        val shrunk = (room / need).coerceAtLeast(SmallestRow)
+        val shrunk = (room / need).coerceAtLeast(SmallestLine)
         withTransform({
             scale(shrunk, shrunk, Offset(middle, (from + to) / 2))
             clipRect(-radius, from, size.width + radius, to)
@@ -201,11 +207,23 @@ internal fun Modifier.ringScrim(halfDegrees: Float, solid: Dp, fade: Dp) = drawW
             drawArc(
                 brush, startAngle = 270 - halfDegrees - ScrimEnds, sweepAngle = 2 * (halfDegrees + ScrimEnds), useCenter = false,
                 topLeft = Offset(stroke.width / 2, stroke.width / 2), size = Size(size.width - stroke.width, size.height - stroke.width),
-                alpha = if (index == 0) 1f else .22f, style = stroke,
+                alpha = ScrimAlphas[index], style = stroke,
             )
         }
     }
 }
 
-private const val ScrimEnds = 12f
-private const val ScrimSteps = 8
+private const val ScrimEnds = 7f
+private const val ScrimSteps = 10
+
+/**
+ * Every wider stroke lies over the narrower ones. These are the strengths
+ * that add up to a soft fall from black to nothing, without a visible ring.
+ */
+private val ScrimAlphas = FloatArray(ScrimSteps + 1).also { alphas ->
+    fun cover(step: Int): Float {
+        val left = 1f - step / (ScrimSteps + 1f)
+        return left * left * (3 - 2 * left)
+    }
+    for (step in 0..ScrimSteps) alphas[step] = 1f - (1f - cover(step)) / (1f - cover(step + 1))
+}

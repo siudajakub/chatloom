@@ -6,9 +6,6 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import kotlin.concurrent.thread
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -40,7 +37,7 @@ class WearBridgeLogicTest {
 
     @Test
     fun aFilePathFromTheWatchIsAlwaysDropped() {
-        val evil = """{"v":1,"id":"r1","method":"sendVoice","params":{"actionId":"$action","filePath":"/data/x","text":"zażółć"}}"""
+        val evil = """{"v":1,"id":"r1","method":"sendVoice","params":{"actionId":"$action","filePath":"/data/x","replyTo":"m1","text":"zażółć"}}"""
         val request = WearRequest.parse(evil)!!
         assertTrue(request.isVoice)
         assertEquals(action, request.actionId)
@@ -48,6 +45,7 @@ class WearBridgeLogicTest {
         val own = JSONObject(request.json("/cache/ours")).getJSONObject("params")
         assertEquals("/cache/ours", own.getString("filePath"))
         assertEquals("zażółć", own.getString("text"))
+        assertEquals("m1", own.getString("replyTo"))
 
         val other = WearRequest.parse(evil.replace("sendVoice", "sendText"))!!
         assertFalse(JSONObject(other.json()).getJSONObject("params").has("filePath"))
@@ -105,6 +103,31 @@ class WearBridgeLogicTest {
         media.ended("n", "r4")
         media.answered("n", "r4", ok = false)
         assertEquals(2, closed)
+    }
+
+    @Test
+    fun aChangeOfTheRulesStopsEverythingAskedForBefore() {
+        val media = WearMediaRequests()
+        val closed = mutableListOf<String>()
+        media.asked("n", "open")
+        media.asked("n", "claimed")
+        assertTrue(media.claim("n", "claimed"))
+        for (id in listOf("writing", "written")) {
+            media.asked("n", id)
+            assertTrue(media.claim("n", id))
+            assertTrue(media.started("n", id) { closed += id })
+        }
+        media.ended("n", "written")
+        media.refuseAll()
+        assertEquals(setOf("writing", "written"), closed.toSet())
+        assertFalse(media.claim("n", "open"))
+        assertFalse(media.mayLeave("n", "claimed"))
+        assertFalse(media.started("n", "claimed") { closed += "claimed" })
+        // The answers of those requests change nothing any more, and new requests are not affected.
+        media.answered("n", "writing", ok = true)
+        assertFalse(media.mayLeave("n", "writing"))
+        media.asked("n", "later")
+        assertTrue(media.claim("n", "later"))
     }
 
     @Test
@@ -228,37 +251,23 @@ class WearBridgeLogicTest {
         assertEquals(9_000, target.length())
     }
 
-    // Waiting on the listener thread
+    // Open work
 
     @Test
-    fun waitsForAllOpenWorkOnly() {
+    fun onlyTheFirstAndTheLastPieceOfWorkChangeAnything() {
         val hold = WearHold()
-        hold.await(5_000) { false }
+        val seen = mutableListOf<Boolean>()
+        hold.onChange = { seen += hold.isBusy }
         val first = hold.begin()
         val second = hold.begin()
-        val left = CountDownLatch(1)
-        thread { hold.await(10_000) { false }; left.countDown() }
         hold.end(first)
         hold.end(first)
-        assertFalse(left.await(150, TimeUnit.MILLISECONDS))
+        assertEquals(listOf(true), seen)
         hold.end(second)
-        assertTrue(left.await(2, TimeUnit.SECONDS))
-    }
-
-    @Test
-    fun anotherEventADestroyedServiceOrTheLimitEndTheWait() {
-        val hold = WearHold()
-        hold.begin()
-        val started = System.nanoTime()
-        hold.await(200) { false }
-        assertTrue(System.nanoTime() - started >= 190_000_000)
-
-        var next = false
-        val left = CountDownLatch(1)
-        thread { hold.await(10_000) { next }; left.countDown() }
-        next = true
-        assertTrue(left.await(2, TimeUnit.SECONDS))
-        assertTrue(hold.isBusy)
+        hold.end(second)
+        assertEquals(listOf(true, false), seen)
+        hold.end(hold.begin())
+        assertEquals(listOf(true, false, true, false), seen)
     }
 
     // Requests before Dart is ready

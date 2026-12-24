@@ -45,6 +45,15 @@ recordings and starts again with `hello`. `not_ready` stays a passing state (the
 client is still starting) and deletes nothing. The published inbox carries
 `account` too; the watch never merges it with rows of another account.
 
+After a sign-out the published inbox is `{"hidden":true,"signedOut":true}` plus
+`updatedAt`, without `account`. The watch then deletes the account completely, as
+for `signed_out`, also with its app closed. Any other hidden inbox keeps unsent
+messages.
+
+`updatedAt` of an inbox never goes back: the phone uses max(now, last + 1) and
+keeps the last value across processes, whatever its clock does. The watch ignores
+a published inbox that is older than what it has.
+
 Unknown fields are ignored; unknown enum values map to a safe default
 (`kind: other`). Times are epoch milliseconds (UTC).
 
@@ -56,9 +65,16 @@ every content or action method with `content_hidden`, and the published inbox ha
 The phone remembers the last `secure` value per node; unknown counts as not secure.
 The phone checks this again right before a result leaves it (response, event, media
 channel): a lock set, or the feature switched off, while a request was running
-turns the answer into `content_hidden` or `disabled`, and no file is sent.
+turns the answer into `content_hidden` or `disabled`, and no file is sent. Media
+transfers that were asked for earlier are refused and their channels closed at once
+(`revokeMedia`). The watch checks its own lock again before it keeps or shows an
+image or a recording that has just arrived.
 When the watch gets a published inbox and its own `secure` differs from the value
 it last reported, it sends `hello` at once.
+Known limit: a watch without a lock that is out of reach keeps what it was allowed
+to show until it hears from the phone again. An item that was published while it
+still had a lock does not count as allowed: the watch empties itself when its lock
+goes, and then asks the phone instead of showing the item.
 When content becomes hidden, the watch also drops what is on screen: open
 pictures, playback and decoded images.
 `glance:false` (the phone's "Show sender and message preview" is off): the app on
@@ -72,11 +88,21 @@ error code, size and duration.
 ## Methods
 
 `actionId`: `[A-Za-z0-9_-]{8,64}`, made once per user action and reused on every
-retry, also after `failed`. `sent` is final: the phone repeats the stored result.
+retry, also after `failed`. The same `remind` (chat and `dueAt`) after an unknown
+result is a retry. `sent` is final: the phone repeats the stored result.
 The request `id` may repeat on a retry: never dedupe or cache by it.
 Any other state or an error may be retried with the same `actionId`; the phone
 reuses the same Matrix transaction id, so a retry never makes a second message.
 The watch stores an action before it sends it; if that fails, nothing is sent.
+
+`replyTo` is the `id` of a message in `chatId`. The phone answers in the room,
+network and thread of that message, and sends a recording in the format that
+network needs. If the message cannot be found, text and voice fail alike; they
+never go to another chat or network. The watch records a voice reply in
+`message.voice ?? chat.voice`; with `none` it offers none for that message. The phone
+answers `unsupported`, before anything is shown or sent, when a recording surely does
+not fit the network. That is final for this recording: the watch shows it as not sent
+and offers no retry.
 
 `markRead` with `messageId` means "shown up to here": the phone sends a receipt
 only if its own settings send one automatically (in incognito it sends nothing and
@@ -86,10 +112,10 @@ the same as on a phone row; in incognito its receipt is always private.
 | Method | Params | Result |
 |---|---|---|
 | `hello` | `appVersion` | `protocol`, `account`, `accent` `#RRGGBB`, `bubbleTop`, `bubbleBottom`, `quickReplies[]`, `reactions[]`, `hidden`, `unread` |
-| `inbox` | `filter` `main\|aside\|requests\|unread\|all`, `query?`, `offset`, `limit`≤30 | `account`, `hidden`, `glance`, `unread`, `updatedAt`, `chats[]`, `hasMore` |
-| `messages` | `chatId`, `before?` (cursor), `limit`≤30 | `chat`, `messages[]` oldest first, `cursor?`, `hasMore`, `reactions[]` |
+| `inbox` | `filter` `main\|aside\|requests\|unread\|all`, `query?`, `offset`, `limit`≤30 | `account`, `hidden`, `glance`, `unread`, `updatedAt`, `chats[]`, `hasMore`, `rev?` |
+| `messages` | `chatId`, `before?` (cursor), `limit`≤30 | `chat`, `messages[]` oldest first, `cursor?`, `hasMore`, `reactions[]`, `rev?` |
 | `sendText` | `chatId`, `text`, `actionId`, `replyTo?` | `state` |
-| `sendVoice` | `chatId`, `actionId`, `durationMs`, `waveform[]` 0–1024 ≤100 | `state` |
+| `sendVoice` | `chatId`, `actionId`, `durationMs`, `waveform[]` 0–1024 ≤100, `replyTo?` | `state` |
 | `react` | `chatId`, `messageId`, `key`, `remove`, `actionId` | – |
 | `vote` | `chatId`, `messageId`, `optionIds[]`, `actionId` | – |
 | `markRead` | `chatId`, `messageId?` (newest shown) | – |
@@ -100,11 +126,18 @@ the same as on a phone row; in incognito its receipt is always private.
 | `transcribe` | `chatId`, `messageId` | `transcript` (explicit tap only; may cost money) |
 | `image` | `ref`, `px`≤480 | `data` base64 JPEG/PNG/WebP, ≤60 KB decoded |
 | `media` | `chatId`, `messageId` | `mime`; the file arrives on `/media/<request id>` |
-| `subscribe` | `chatId?` | – ; for 90 s the phone reports changes, runs one catch-up if idle |
+| `subscribe` | `chatId?` | `rev?`; for 90 s the phone reports changes, runs one catch-up if idle |
 
 `state`: `sent`, `queued` (stored, still sending), `unconfirmed` (may have been
 sent; never resend under a new `actionId`), `failed`, `cancelled` (the user
 deleted the unsent message on the phone; final, the watch drops it).
+
+`rev` is an opaque string for one chat (`messages`, `subscribe` with `chatId`) or for
+the list (`inbox`, `subscribe` without). It changes with every change that the phone
+would report as an event for it, and with every new phone process. The phone takes
+it before it reads the content. When a renewed subscription answers with another
+`rev` than the content on the screen came with, an event was missed and the watch
+loads again. Equal: nothing is fetched. Missing: unknown, ignored.
 
 The phone may need 25 s to start and 24 s to answer, so the watch waits 52 s for
 an ordinary request.
@@ -124,14 +157,26 @@ open the app).
 `text|voice|image|video|round|sticker|poll|call|file|location|deleted|notice|other`,
 `text` (already a readable label for non-text kinds), `edited`, `network?` (merged
 chats), `replyTo?` `{sender,text}`, `reactions[]` `{key,count,own}`,
+`voice?` `opus|aac|none` (recording format of this message's network; only in merged
+chats and only when it differs from `Chat.voice`; an unknown value counts as absent),
 `actionId?` (own message sent from a watch; the only thing that ties it to a
 pending send, never text or time),
-`status` `sent|sending|failed|unconfirmed|read` (own only), `canReact`, `canReply`,
+`status` `sent|sending|failed|unconfirmed|read` (own only; on the watch also
+`waiting`, see below), `canReact`, `canReply`,
 `media?` `{ref?,w,h,durationMs,playable}`, `transcript?`
 `{state: none|pending|done|failed, text?, gist?, canRequest}`,
 `poll?` `{question, closed, multi, options[]:{id,text,votes,own}}`.
 
 Text is cut at 4000 characters with `truncated:true`.
+
+`status` `waiting` exists only on the watch, for its own pending messages, and never
+on the wire: the message has certainly not left the watch and goes out by itself, in
+order and with its `actionId`, when the phone is back, also with the app closed.
+After 24 hours it becomes `failed`. `unconfirmed` (it may have arrived) is never
+repeated without the user. A `not_ready` answer to a send is repeated twice, 5 s apart.
+The text of a disappearing chat is only in memory: when the system ends the watch app,
+such a waiting message is lost. `canRetry:false`, on the watch only too, marks a
+recording that the phone answered with `unsupported`.
 
 ## Phone platform channel `pl.personal.chat/wear`
 
@@ -151,6 +196,9 @@ Dart → native:
   change that a glance at the tile or the complication shows soon; false for the
   rest. An item replaces the one before it that has not left yet, so a hidden inbox
   is urgent every time, also when only its `unread` differs.
+- `revokeMedia`: every media transfer that was asked for before this call is refused
+  and its open channel closed. Dart calls it at once, waiting for nothing, when the app
+  lock is set, the account changes, someone signs out or the feature is switched off.
 - `event {json, nodeIds}`: only to those nodes.
 - `sendFile {nodeId, requestId, path}`: completes when the file was read
   completely (Dart then deletes its copy), throws on failure.

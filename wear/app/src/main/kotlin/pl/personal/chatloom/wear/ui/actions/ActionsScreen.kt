@@ -58,19 +58,25 @@ fun ActionsScreen(chatId: String, onDone: () -> Unit, onLeaveChat: () -> Unit, o
     }
     var archiving by remember { mutableStateOf(false) }
     val now = chat ?: Chat(chatId)
+    // Shown at once, but only by a tap that really asks the phone, and taken back if it says no.
+    val asBefore = { app.update(chatId) { it.copy(unread = now.unread, markedUnread = now.markedUnread) } }
     val items = listOf(
         if (now.isUnread) {
             Item("Mark as read", Icons.Outlined.MarkChatRead) {
-                app.act("read:$chatId", "Couldn't mark as read") { markRead(chatId, null) }
-                app.update(chatId) { it.copy(unread = 0, markedUnread = false) }
+                app.act("read:$chatId", "Couldn't mark as read", onFailed = asBefore) {
+                    app.update(chatId) { it.copy(unread = 0, markedUnread = false) }
+                    markRead(chatId, null)
+                }
                 onDone()
             }
         } else {
             Item("Mark as unread", Icons.Outlined.MarkChatUnread) {
-                app.act("read:$chatId", "Couldn't mark as unread") { markUnread(chatId) }
-                app.update(chatId) { it.copy(markedUnread = true) }
-                // Staying in the chat would read it again at once.
-                onLeaveChat()
+                app.act("read:$chatId", "Couldn't mark as unread", onFailed = asBefore) {
+                    app.update(chatId) { it.copy(markedUnread = true) }
+                    // Staying in the chat would read it again at once.
+                    onLeaveChat()
+                    markUnread(chatId)
+                }
             }
         },
         if (now.muted) {
