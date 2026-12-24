@@ -59,6 +59,9 @@ void shortcutTests() {
         nextUnread: () => calls.add('unread'),
         toggleArchived: () => calls.add('archive'),
         toggleUnread: () => calls.add('mark unread'),
+        toggleMuted: () => calls.add('mute'),
+        togglePinned: () => calls.add('pin'),
+        searchMessages: () => calls.add('search messages'),
       ),
     );
   });
@@ -124,6 +127,9 @@ void shortcutTests() {
     await press(tester, LogicalKeyboardKey.comma, meta: true);
     await press(tester, LogicalKeyboardKey.keyA, meta: true, shift: true);
     await press(tester, LogicalKeyboardKey.keyU, meta: true, shift: true);
+    await press(tester, LogicalKeyboardKey.keyM, meta: true, shift: true);
+    await press(tester, LogicalKeyboardKey.keyP, meta: true, shift: true);
+    await press(tester, LogicalKeyboardKey.keyF, meta: true, shift: true);
     expect(calls, [
       'open 0',
       'open 8',
@@ -139,6 +145,9 @@ void shortcutTests() {
       'settings',
       'archive',
       'mark unread',
+      'mute',
+      'pin',
+      'search messages',
     ]);
   });
 
@@ -163,6 +172,37 @@ void shortcutTests() {
     MacDesktopCommands.unbindChat('chat');
     await press(tester, LogicalKeyboardKey.keyF, meta: true);
     expect(calls.last, 'search');
+  });
+
+  testWidgets('⌘R replies in the open chat, also from its composer', (
+    tester,
+  ) async {
+    MacDesktopCommands.bindChat(
+      'chat',
+      MacChatCommands(
+        searchInChat: () {},
+        scrollToTop: () {},
+        scrollToBottom: () {},
+        replyToLatest: () => calls.add('reply'),
+      ),
+    );
+    await mount(tester);
+    focus.requestFocus();
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'half a message');
+    await press(tester, LogicalKeyboardKey.keyR, meta: true);
+    expect(calls, ['reply']);
+    PersonalPrivacy.surfaceUnlocked = false;
+    await press(tester, LogicalKeyboardKey.keyR, meta: true);
+    await press(tester, LogicalKeyboardKey.keyM, meta: true, shift: true);
+    await press(tester, LogicalKeyboardKey.keyP, meta: true, shift: true);
+    await press(tester, LogicalKeyboardKey.keyF, meta: true, shift: true);
+    PersonalPrivacy.surfaceUnlocked = true;
+    expect(calls, ['reply']);
+    // Without an open chat nothing happens.
+    MacDesktopCommands.unbindChat('chat');
+    await press(tester, LogicalKeyboardKey.keyR, meta: true);
+    expect(calls, ['reply']);
   });
 
   testWidgets('arrow shortcuts leave a field with text to text editing', (
@@ -218,6 +258,10 @@ void shortcutTests() {
       '⌘/',
       '⌘⇧A',
       '⌘⇧U',
+      '⌘⇧M',
+      '⌘⇧P',
+      '⌘⇧F',
+      '⌘R',
       '⌘↩',
       '⌘W',
       'Esc',

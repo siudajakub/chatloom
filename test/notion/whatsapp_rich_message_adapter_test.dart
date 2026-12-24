@@ -245,12 +245,29 @@ void main() {
       [older],
       [newer],
     ]);
+    room.setState(
+      StrippedStateEvent(
+        type: EventTypes.RoomMember,
+        stateKey: '@voter:example.invalid',
+        senderId: '@voter:example.invalid',
+        content: {'membership': 'join', 'displayname': 'Fictional Voter'},
+      ),
+    );
     final e = event(_poll());
     await tester.pumpWidget(host(e));
     await tester.pumpAndSettle();
     NotionReadOnlyPoll card() => tester.widget(find.byType(NotionReadOnlyPoll));
     expect(client.relationRequests, 2);
     expect(card().options.map((o) => o.votes), [0, 1]);
+    // Who voted is one tap away, from the votes already here.
+    await tester.tap(find.byKey(const ValueKey('poll-voters')));
+    await tester.pumpAndSettle();
+    expect(find.text('Votes'), findsOneWidget);
+    expect(find.text('Lunch?'), findsNWidgets(2));
+    expect(find.text('Fictional Voter'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Votes'))).pop();
+    await tester.pumpAndSettle();
+    expect(client.relationRequests, 2);
     // A fetched relation is not necessarily in timeline.events. The adapter
     // still observes its redaction without reviving the older Soup vote.
     client.onTimelineEvent.add(
@@ -266,6 +283,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(card().options.map((o) => o.votes), [null, null]);
+    expect(find.byKey(const ValueKey('poll-voters')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(host(e));
     await tester.pumpAndSettle();

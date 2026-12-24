@@ -5,13 +5,17 @@
 import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/pages/chat/conversation_bubble.dart';
+import 'package:chatloom/pages/chat/events/contact_card_message.dart';
 import 'package:chatloom/pages/chat/events/poll.dart';
 import 'package:chatloom/pages/chat/events/round_video_bridge_message.dart';
 import 'package:chatloom/pages/chat/events/round_video_message.dart';
 import 'package:chatloom/pages/chat/events/undecryptable_message.dart';
 import 'package:chatloom/pages/chat/events/video_player.dart';
+import 'package:chatloom/pages/chat/events/whatsapp_cards_message.dart';
 import 'package:chatloom/pages/chat/media_album.dart';
 import 'package:chatloom/pages/image_viewer/image_viewer.dart';
+import 'package:chatloom/personal/capabilities.dart';
+import 'package:chatloom/personal/contact_card.dart';
 import 'package:chatloom/personal/deleted_messages.dart';
 import 'package:chatloom/personal/encryption/undecryptable_messages.dart';
 import 'package:chatloom/personal/instagram_share.dart';
@@ -20,6 +24,7 @@ import 'package:chatloom/personal/round_video/round_playback_queue.dart';
 import 'package:chatloom/personal/stickers/sticker_message_actions.dart';
 import 'package:chatloom/personal/transcript_panel.dart';
 import 'package:chatloom/personal/whatsapp/whatsapp_action_policy.dart';
+import 'package:chatloom/personal/whatsapp/whatsapp_cards.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:flutter_linkify/flutter_linkify.dart';
 import 'package:material_ui/material_ui.dart';
@@ -67,6 +72,13 @@ class MessageContent extends StatelessWidget {
   /// first, with this event's caption below.
   final List<Event>? album;
 
+  /// The message as the room knows it, when [event] is a copy showing its
+  /// latest edit under that edit's id.
+  final Event? original;
+
+  /// False when the network takes no votes for this poll: it stays readable.
+  final bool pollVotable;
+
   const MessageContent(
     this.event, {
     this.onInfoTab,
@@ -81,6 +93,8 @@ class MessageContent extends StatelessWidget {
     this.roundStatus,
     this.outgoing,
     this.album,
+    this.original,
+    this.pollVotable = true,
   });
 
   /// True when [event] renders as a round (circle) rather than a bubble:
@@ -184,6 +198,8 @@ class MessageContent extends StatelessWidget {
           roundStatus: roundStatus,
           outgoing: outgoing,
           album: this.album,
+          original: original,
+          pollVotable: pollVotable,
         ),
       );
     }
@@ -396,6 +412,16 @@ class MessageContent extends StatelessWidget {
               textColor: textColor,
               linkColor: linkColor,
             );
+            // A shared contact reads as a card; anything that is not a
+            // small vCard, or cannot be read as one, stays a file.
+            if (ContactCard.isFile(event.content) &&
+                event.fileDescription == null) {
+              return ContactFileMessage(
+                event: event,
+                textColor: textColor,
+                fallback: download,
+              );
+            }
             // Audio/video sent as a file: transcript slot (transcription
             // feature), empty unless the paired worker supports it.
             if (!TranscriptPanel.mayTranscribe(event)) return download;
@@ -458,6 +484,43 @@ class MessageContent extends StatelessWidget {
                 onInfoTab: onInfoTab,
                 fontSize: fontSize,
               );
+            }
+            // Messages a bridge wrote as text for something richer.
+            // Only the room's own network counts: anyone in a Matrix room
+            // can write a bridge's keys.
+            final contact = RoomCapabilities.isNetwork(event.room, 'telegram')
+                ? ContactCard.fromTelegram(event.content)
+                : null;
+            if (contact != null) {
+              return ContactCardView(
+                cards: [contact],
+                room: event.room,
+                textColor: textColor,
+              );
+            }
+            if (WhatsAppActionPolicy.isWhatsApp(event.room)) {
+              final invite = WhatsAppGroupInvite.of(event);
+              if (invite != null) {
+                return WhatsAppInviteMessage(
+                  event: event,
+                  original: original,
+                  invite: invite,
+                  own: own,
+                  textColor: textColor,
+                  linkColor: linkColor,
+                );
+              }
+              final card = WhatsAppEventCard.of(event);
+              if (card != null) {
+                return WhatsAppEventMessage(
+                  event: event,
+                  original: original,
+                  card: card,
+                  textColor: textColor,
+                  linkColor: linkColor,
+                  backgroundColor: backgroundColor,
+                );
+              }
             }
             var html = AppSettings.renderHtml.value && event.isRichMessage
                 ? event.formattedText
@@ -552,6 +615,7 @@ class MessageContent extends StatelessWidget {
           timeline: timeline,
           textColor: textColor,
           linkColor: linkColor,
+          votable: pollVotable,
         );
       case EventTypes.CallInvite:
         return FutureBuilder<User?>(

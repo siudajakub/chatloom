@@ -928,3 +928,17 @@ and a localized status. It has no voting callback or editable controls. A
 missing vote count stays unknown, while a known zero is displayed as zero.
 Both presenters use the existing Notion typography, spacing and rounded
 shapes, with dark/light goldens in `whatsapp_message_test.dart`.
+Below any poll with visible votes, "See who voted" (`PollVotersButton`) opens
+a sheet with every option in full and its voters by name; an option's text is
+never cut in the bubble either.
+
+## Contact, event and invite cards
+
+Built from existing primitives inside the bubble, never a nested surface:
+name or title in `NotionType.bodyStrong`, facts in `body`, sources and labels
+in `caption` at 72 % of the bubble's text colour, actions as
+`NotionButton.ghost(foreground: textColor)` (the invite's Join is the one
+outlined button). Text comes from other people: it is cleaned and bounded by
+`plainLine`/`plainParagraphs`, wraps instead of being cut, and links open only
+on a tap. A contact file whose name is not a contact file's shows that name.
+Code: `contact_card_message.dart`, `whatsapp_cards_message.dart`.

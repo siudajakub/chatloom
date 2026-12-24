@@ -219,6 +219,28 @@ class BridgeRoomCapabilities {
     return value is int && value > 0 ? value : null;
   }
 
+  /// What the disappearing-message timer may be set to: the modes
+  /// (`after_read`, `after_send`) and the durations in milliseconds, null
+  /// when the bridge takes any. Null when the bridge does not clearly say
+  /// that the timer can be set.
+  ({List<String> types, List<int>? timers})? get disappearingOptions {
+    if (!evidence(BridgeFeature.disappearing).result.allowed) return null;
+    final config = _state?['disappearing_timer'];
+    if (config is! Map) return null;
+    final types = config['types'], timers = config['timers'];
+    return (
+      types: [
+        if (types is List)
+          for (final type in types)
+            if (type == 'after_read' || type == 'after_send') type as String,
+      ],
+      timers: timers is List
+          ? (timers.whereType<int>().where((ms) => ms > 0).toSet().toList()
+              ..sort())
+          : null,
+    );
+  }
+
   /// The reactions the network takes here (`allowed_reactions`), in its
   /// order and spelling, or null when it declares none (any emoji) or the
   /// list is malformed. Telegram declares one on every chat: the chat's own

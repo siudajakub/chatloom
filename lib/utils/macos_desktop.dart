@@ -134,6 +134,9 @@ class MacInboxCommands {
     this.nextUnread,
     this.toggleArchived,
     this.toggleUnread,
+    this.toggleMuted,
+    this.togglePinned,
+    this.searchMessages,
   });
 
   /// Global search, also where new chats start (⌘K, ⌘N).
@@ -154,6 +157,15 @@ class MacInboxCommands {
 
   /// ⌘⇧U: marks the open chat unread, or read when it is unread.
   final VoidCallback? toggleUnread;
+
+  /// ⌘⇧M: mutes the open chat until unmuted, or unmutes it.
+  final VoidCallback? toggleMuted;
+
+  /// ⌘⇧P: pins or unpins the open chat.
+  final VoidCallback? togglePinned;
+
+  /// ⌘⇧F: searches the messages of all chats.
+  final VoidCallback? searchMessages;
 }
 
 /// What an open conversation offers to keyboard shortcuts.
@@ -164,6 +176,7 @@ class MacChatCommands {
     required this.scrollToBottom,
     this.typeIntoComposer,
     this.escape,
+    this.replyToLatest,
   });
 
   /// ⌘F: search this conversation.
@@ -183,6 +196,9 @@ class MacChatCommands {
   /// the panel or thread, then close the chat). The composer's Esc is
   /// `ComposerBackAction`.
   final bool Function()? escape;
+
+  /// ⌘R: replies to the newest message somebody else sent.
+  final VoidCallback? replyToLatest;
 }
 
 /// One inbox and one open conversation own the shortcuts, including while
@@ -264,6 +280,22 @@ abstract final class MacDesktopCommands {
 
   static void toggleUnread() {
     if (_unlocked) _inbox?.toggleUnread?.call();
+  }
+
+  static void toggleMuted() {
+    if (_unlocked) _inbox?.toggleMuted?.call();
+  }
+
+  static void togglePinned() {
+    if (_unlocked) _inbox?.togglePinned?.call();
+  }
+
+  static void searchMessages() {
+    if (_unlocked) _inbox?.searchMessages?.call();
+  }
+
+  static void replyToLatest() {
+    if (_unlocked) _chat?.replyToLatest?.call();
   }
 
   /// Whether [context] lies inside the bound [owner]'s widget (a `State`).
@@ -358,6 +390,7 @@ typedef MacShortcutHelp = ({String keys, String action});
 const macShortcutHelp = <MacShortcutHelp>[
   (keys: '⌘K   ⌘N', action: 'Search, start a new chat'),
   (keys: '⌘F', action: 'Search in the open chat'),
+  (keys: '⌘⇧F', action: 'Search messages in all chats'),
   (keys: '⌘1 … ⌘9', action: 'Open a pinned chat, then chats in list order'),
   (keys: '⌃Tab   ⌘]   ⌥↓', action: 'Next chat'),
   (keys: '⌃⇧Tab   ⌘[   ⌥↑', action: 'Previous chat'),
@@ -365,6 +398,9 @@ const macShortcutHelp = <MacShortcutHelp>[
   (keys: '⌘↑   ⌘↓', action: 'Oldest loaded message, newest message'),
   (keys: '⌘⇧A', action: 'Archive or unarchive the open chat'),
   (keys: '⌘⇧U', action: 'Mark the open chat unread or read'),
+  (keys: '⌘⇧M', action: 'Mute or unmute the open chat'),
+  (keys: '⌘⇧P', action: 'Pin or unpin the open chat'),
+  (keys: '⌘R', action: 'Reply to the latest message you received'),
   (keys: '↑', action: 'Edit your last message (empty composer)'),
   (keys: '⌘↩', action: 'Send, also when Enter adds a new line'),
   (
@@ -391,6 +427,10 @@ enum _MacCommand {
   bottom,
   archive,
   unread,
+  mute,
+  pin,
+  reply,
+  searchMessages,
   open1,
   open2,
   open3,
@@ -532,6 +572,15 @@ class MacDesktopIntegration extends StatefulWidget {
         _MacIntent(_MacCommand.archive),
     SingleActivator(LogicalKeyboardKey.keyU, meta: true, shift: true):
         _MacIntent(_MacCommand.unread),
+    SingleActivator(LogicalKeyboardKey.keyM, meta: true, shift: true):
+        _MacIntent(_MacCommand.mute),
+    SingleActivator(LogicalKeyboardKey.keyP, meta: true, shift: true):
+        _MacIntent(_MacCommand.pin),
+    SingleActivator(LogicalKeyboardKey.keyF, meta: true, shift: true):
+        _MacIntent(_MacCommand.searchMessages),
+    // Not on repeat: one press is one reply.
+    SingleActivator(LogicalKeyboardKey.keyR, meta: true, includeRepeats: false):
+        _MacIntent(_MacCommand.reply),
     SingleActivator(LogicalKeyboardKey.digit1, meta: true): _MacIntent(
       _MacCommand.open1,
     ),
@@ -608,6 +657,14 @@ class MacDesktopIntegration extends StatefulWidget {
         MacDesktopCommands.toggleArchived();
       case _MacCommand.unread:
         MacDesktopCommands.toggleUnread();
+      case _MacCommand.mute:
+        MacDesktopCommands.toggleMuted();
+      case _MacCommand.pin:
+        MacDesktopCommands.togglePinned();
+      case _MacCommand.reply:
+        MacDesktopCommands.replyToLatest();
+      case _MacCommand.searchMessages:
+        MacDesktopCommands.searchMessages();
       case _MacCommand.open1 ||
           _MacCommand.open2 ||
           _MacCommand.open3 ||

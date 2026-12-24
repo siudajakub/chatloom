@@ -266,12 +266,13 @@ CatchUpLines? parseCatchUp(String content, SummarySource source) {
   final start = content.indexOf('{');
   final end = content.lastIndexOf('}');
   if (start < 0 || end < start) return null;
-  final Object? data;
+  final Object? decoded;
   try {
-    data = jsonDecode(content.substring(start, end + 1));
+    decoded = jsonDecode(content.substring(start, end + 1));
   } on FormatException {
     return null;
   }
+  final data = decoded;
   if (data is! Map ||
       !CatchUpSection.values.any((s) => data.containsKey(s.name))) {
     return null;

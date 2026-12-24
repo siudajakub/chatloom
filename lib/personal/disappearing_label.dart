@@ -6,8 +6,7 @@ import 'package:personal_core/personal_core.dart';
 /// "1 week", "8 hours", "1 day after reading", or "On" when the network
 /// says the timer is on without a readable duration. Null when it is off or
 /// the room state is not loaded (only the chat header and its details,
-/// whose room is loaded, show it). Read-only: setting the timer changes the
-/// chat for everyone and is not offered.
+/// whose room is loaded, show it). `disappearing_timer.dart` changes it.
 String? disappearingTimerLabel(Room room) {
   final content = room.getState(beeperDisappearingTimerKey)?.content;
   return disappearingTimerLabelOf(content);

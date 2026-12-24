@@ -3,6 +3,7 @@
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/bridge_capabilities.dart';
 
+import 'conversation_classification.dart' show canonicalNetwork;
 import 'round_video/messenger_round_gate.dart';
 import 'round_video/round_availability.dart';
 import 'round_video/telegram_room_binding.dart';
@@ -121,6 +122,8 @@ abstract final class RoomCapabilities {
     int? pollOptions,
     int? longestPollOption,
   }) {
+    final undeliverable = _undeclaredRefusal(room, feature);
+    if (undeliverable != null) return undeliverable;
     final meta = feature == BridgeFeature.roundVideo
         ? MessengerRoundGate.of(room, stateKey: stateKey)
         : null;
@@ -233,10 +236,11 @@ abstract final class RoomCapabilities {
   /// Whether the composer offers [feature] (an attach-menu entry) in
   /// [room]: everything the room's bridge does not refuse. A complete
   /// declaration refuses what it omits (BR-02); rooms without one (native
-  /// Matrix) keep every entry.
+  /// Matrix) keep every entry, except what [_undeclaredRefusal] names.
   static bool composerOffers(Room room, BridgeFeature feature) =>
+      _undeclaredRefusal(room, feature) == null &&
       declared(room).evidence(feature).result.status !=
-      CapabilityStatus.unavailable;
+          CapabilityStatus.unavailable;
 
   /// The longest text message [room]'s network takes, or null (no limit
   /// declared).
@@ -255,6 +259,42 @@ abstract final class RoomCapabilities {
   static bool memberActionAllowed(Room room, String action) =>
       declared(room).memberActionEvidence(action).result.status !=
       CapabilityStatus.unavailable;
+
+  /// What a bridge without any declaration is known to drop. The legacy
+  /// Discord bridge publishes none and takes text and files only
+  /// (mautrix-discord `portal.go`: "unknown msgtype" for a location, no
+  /// handler for poll events), so these would never arrive. A declaration,
+  /// should it publish one, decides instead; other networks stay unknown.
+  static BridgeCapabilityEvidence? _undeclaredRefusal(
+    Room room,
+    BridgeFeature feature,
+  ) {
+    final reason = switch (feature) {
+      BridgeFeature.location => "Discord doesn't take shared locations.",
+      BridgeFeature.poll => "Polls can't be sent to Discord from here.",
+      _ => null,
+    };
+    if (reason == null ||
+        (room.states[bridgeFeaturesEventType]?.isNotEmpty ?? false) ||
+        !isNetwork(room, 'discord')) {
+      return null;
+    }
+    return BridgeCapabilityEvidence(
+      CapabilityResult(CapabilityStatus.unavailable, reason),
+      source: 'discord.legacy',
+    );
+  }
+
+  /// Whether a bridge of [network] (a [canonicalNetwork] key) runs [room],
+  /// by the room's own state, never by what a message says.
+  static bool isNetwork(Room room, String network) => _bridgeStateTypes.any(
+    (type) =>
+        room.states[type]?.values.any((state) {
+          final protocol = state.content['protocol'];
+          return protocol is Map && canonicalNetwork(protocol['id']) == network;
+        }) ??
+        false,
+  );
 
   static BridgeCapabilityEvidence _denied(String reason) =>
       BridgeCapabilityEvidence(

@@ -492,6 +492,8 @@ class Message extends StatelessWidget {
             outgoing: own,
             roundStatus: roundStatus,
             album: album?.members,
+            original: event,
+            pollVotable: !pollBlocked,
           );
     final isReply = event.inReplyToEventId(includingFallback: false) != null;
     // The quoted original takes the muted colour of its own side, blended
@@ -514,14 +516,7 @@ class Message extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (strictCapabilities)
-          AbsorbPointer(
-            // A poll the bridge cannot deliver stays readable, not votable.
-            absorbing: pollBlocked,
-            child: messageContent,
-          )
-        else
-          messageContent,
+        messageContent,
         if (pollBlocked)
           Text(
             RoomCapabilities.forFeature(

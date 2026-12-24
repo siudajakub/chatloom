@@ -28,7 +28,8 @@ import java.util.concurrent.Executors
  * (images | video | downloads) and either `bytes` or `path` (a private
  * lease under the app cache, read once; Dart deletes it afterwards).
  * `openFile` takes `path` (a copy under `cache/chatloom_open/`) and
- * `mimeType` and answers whether an app took it.
+ * `mimeType` and answers whether an app took it. `insertCalendarEvent`
+ * opens the calendar's "new event" screen (CalendarEvents).
  */
 class MediaStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var context: Context? = null
@@ -51,6 +52,7 @@ class MediaStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if (call.method == "openFile") return openFile(call, result)
+        if (call.method == "insertCalendarEvent") return insertCalendarEvent(call, result)
         if (call.method != "saveToCollection") return result.notImplemented()
         val appContext = context ?: return result.error("unavailable", null, null)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return result.success(false)
@@ -88,6 +90,29 @@ class MediaStorePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
         try {
             result.success(ExternalFileOpener.open(appContext, path, mimeType))
+        } catch (e: Exception) {
+            result.error("open_failed", e.javaClass.simpleName, null)
+        }
+    }
+
+    private fun insertCalendarEvent(call: MethodCall, result: MethodChannel.Result) {
+        val appContext = context ?: return result.error("unavailable", null, null)
+        val title = call.argument<String>("title")
+        val start = call.argument<Number>("start")?.toLong()
+        if (title.isNullOrBlank() || start == null) {
+            return result.error("invalid_arguments", null, null)
+        }
+        try {
+            result.success(
+                CalendarEvents.insert(
+                    appContext,
+                    title = title,
+                    start = start,
+                    end = call.argument<Number>("end")?.toLong(),
+                    location = call.argument<String>("location"),
+                    description = call.argument<String>("description"),
+                ),
+            )
         } catch (e: Exception) {
             result.error("open_failed", e.javaClass.simpleName, null)
         }

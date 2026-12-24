@@ -73,6 +73,7 @@ class ReminderEditor extends StatefulWidget {
   final String chatName;
   final ReminderEntry? editing;
   final bool offerArchive;
+
   final DateTime Function() clock;
 
   /// The time the message names: the first preset, chosen at the start.
