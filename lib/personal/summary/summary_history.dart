@@ -25,6 +25,7 @@ class SummaryHistoryEntry {
     this.message,
     this.omission,
     this.unreadAttachment = false,
+    this.alreadyRead = false,
   });
 
   final String id;
@@ -32,6 +33,19 @@ class SummaryHistoryEntry {
   final SummaryMessage? message;
   final String? omission;
   final bool unreadAttachment;
+
+  /// At or before the read position of a catch-up.
+  final bool alreadyRead;
+
+  SummaryHistoryEntry copyWith({String? id, bool? alreadyRead}) =>
+      SummaryHistoryEntry(
+        id: id ?? this.id,
+        timestamp: timestamp,
+        message: message,
+        omission: omission,
+        unreadAttachment: unreadAttachment,
+        alreadyRead: alreadyRead ?? this.alreadyRead,
+      );
 
   @override
   String toString() => 'SummaryHistoryEntry(redacted)';
@@ -47,6 +61,28 @@ abstract interface class SummaryHistorySource {
   Future<void> loadOlder({required int pageSize});
   void dispose();
 }
+
+/// Which event each message of a catch-up's source is. Stays on this device.
+class CatchUpLinks {
+  const CatchUpLinks(this._events, {this.loadFailed = false});
+
+  /// Some history could not be loaded; asking again may bring more.
+  final bool loadFailed;
+
+  /// Null for a message of the user and for one that was already read.
+  final List<SourceEventRef?> _events;
+
+  /// The event of message [number] (counted from 1), or null when that is not
+  /// a message of others that the catch-up covers.
+  SourceEventRef? operator [](int number) =>
+      number >= 1 && number <= _events.length ? _events[number - 1] : null;
+
+  @override
+  String toString() => 'CatchUpLinks(redacted)';
+}
+
+/// The new messages of one chat, newest first, then a few read ones.
+typedef _MissedRange = ({List<SummaryHistoryEntry> entries, _Cut? cut});
 
 /// Why a collected range ends before the boundary that the user chose.
 enum _Cut {
@@ -83,6 +119,12 @@ class SummaryHistoryCollector {
   /// Two pages usually cover the 500 messages of a question. Reactions and
   /// edits take places on a page too.
   static const pageSize = 250;
+
+  /// The most new messages of one chat that a catch-up reads.
+  static const maxMissed = 2000;
+
+  /// Messages before the read position that explain the first new ones.
+  static const maxContext = 10;
 
   static Duration _deviceOffset(DateTime time) => time.toLocal().timeZoneOffset;
 
@@ -159,7 +201,7 @@ class SummaryHistoryCollector {
           exhausted: exhausted,
           mayCut: mayCut,
           cut: cut,
-        );
+        ).source;
         // The newest part, or [code] when that would hide an exact range.
         SummarySource newestPart(_Cut cut, String code) {
           cancel.throwIfCancelled();
@@ -184,27 +226,15 @@ class SummaryHistoryCollector {
           cancel.throwIfCancelled();
           return finish(exhausted: exhausted);
         }
-        final before = source.position;
-        if (pages >= maxPages ||
-            seen.length >= maxEvents ||
-            !positions.add(before)) {
-          return newestPart(_Cut.unloaded, 'summary_history_incomplete');
-        }
-        try {
-          await _bounded(source.loadOlder(pageSize: pageSize), cancel);
-        } on SummaryException {
-          // Cancelled, locked or a different account: never a partial result.
-          rethrow;
-        } on TimeoutException {
-          return newestPart(_Cut.unloaded, 'history_timeout');
-        } catch (_) {
-          return newestPart(_Cut.unloaded, 'summary_history_incomplete');
-        }
-        cancel.throwIfCancelled();
+        final failure = await _loadOlder(
+          source,
+          pages: pages,
+          events: seen.length,
+          positions: positions,
+          cancel: cancel,
+        );
+        if (failure != null) return newestPart(_Cut.unloaded, failure);
         pages++;
-        if (source.hasMore && before == source.position) {
-          return newestPart(_Cut.unloaded, 'summary_history_incomplete');
-        }
       }
     } on SummaryException {
       rethrow;
@@ -218,6 +248,203 @@ class SummaryHistoryCollector {
     }
   }
 
+  /// Every message after the read position of each of [sources] (entries that
+  /// are not [SummaryHistoryEntry.alreadyRead]), with a few before it as
+  /// context. Each chat is read back to its own position. When one of them is
+  /// too long or cannot be loaded that far, all start where that one does,
+  /// and the coverage note says so. It also counts the chats that could not
+  /// be loaded at all, together with [omittedChats] of the caller.
+  Future<({SummarySource source, CatchUpLinks links})> collectSince({
+    required Map<ConversationRef, SummaryHistorySource> sources,
+    int omittedChats = 0,
+    Iterable<String> requesterNames = const [],
+    SummaryCancellation? cancellation,
+    void Function(int loadedMessages)? onProgress,
+    DateTime? now,
+  }) async {
+    final cancel = cancellation ?? SummaryCancellation();
+    final requestedAt = (now ?? DateTime.now()).toUtc();
+    try {
+      cancel.throwIfCancelled();
+      final loaded = <ConversationRef, int>{};
+      SummaryException? failure;
+      Future<_MissedRange?> read(
+        ConversationRef conversation,
+        SummaryHistorySource source,
+      ) async {
+        try {
+          return await _since(source, cancel, (count) {
+            loaded[conversation] = count;
+            onProgress?.call(loaded.values.sum);
+          });
+        } on SummaryException catch (error) {
+          // Anything else (cancelled, locked, disappearing) ends all of it.
+          if (!const {
+            'summary_history_incomplete',
+            'history_timeout',
+          }.contains(error.code)) {
+            rethrow;
+          }
+          failure = error;
+        } on TimeoutException {
+          failure = const SummaryException('history_timeout');
+        } catch (_) {
+          failure = const SummaryException('summary_history_incomplete');
+        }
+        return null;
+      }
+
+      final results = await Future.wait([
+        for (final MapEntry(key: conversation, value: source)
+            in sources.entries)
+          read(conversation, source),
+      ]);
+      cancel.throwIfCancelled();
+      final ranges = results.nonNulls;
+      _Cut? cut;
+      DateTime? from;
+      for (final range in ranges) {
+        if (range.cut == null) continue;
+        cut = range.cut;
+        final start = range.entries.last.timestamp;
+        if (from == null || start.isAfter(from)) from = start;
+      }
+      final events = <String, SourceEventRef>{};
+      final selected = <SummaryHistoryEntry>[];
+      for (final (index, conversation) in sources.keys.indexed) {
+        for (final entry in results[index]?.entries ?? const []) {
+          if (from != null && entry.timestamp.isBefore(from)) continue;
+          final event = SourceEventRef(
+            conversation: conversation,
+            eventId: entry.id,
+          );
+          events[event.key] = event;
+          selected.add(entry.copyWith(id: event.key));
+        }
+      }
+      mergeSort(
+        selected,
+        compare: (a, b) => b.timestamp.compareTo(a.timestamp),
+      );
+      if (!selected.any((entry) => entry.message?.missed ?? false)) {
+        throw failure ?? const SummaryException('catch_up_empty');
+      }
+      final result = _finish(
+        selected,
+        request: const SummaryRequest(purpose: SummaryPurpose.catchUp),
+        requestedAt: requestedAt,
+        exhausted: false,
+        mayCut: true,
+        cut: cut,
+        requesterNames: requesterNames,
+        omittedChats: omittedChats + results.length - ranges.length,
+      );
+      return (
+        source: result.source,
+        links: CatchUpLinks([
+          for (final (index, id) in result.ids.indexed)
+            result.source.messages[index].missed ? events[id] : null,
+        ], loadFailed: failure != null || cut == _Cut.unloaded),
+      );
+    } on SummaryException {
+      rethrow;
+    } on TimeoutException {
+      throw const SummaryException('history_timeout');
+    } catch (_) {
+      throw const SummaryException('summary_history_incomplete');
+    } finally {
+      for (final source in sources.values) {
+        source.dispose();
+      }
+    }
+  }
+
+  /// The new entries of one chat and its context, newest first. There is no
+  /// upper time limit: a message can be dated after this device's clock.
+  Future<_MissedRange> _since(
+    SummaryHistorySource source,
+    SummaryCancellation cancel,
+    void Function(int count) onProgress,
+  ) async {
+    await _bounded(source.initialize(pageSize: pageSize), cancel);
+    var pages = 0;
+    final positions = <Object>{};
+    while (true) {
+      cancel.throwIfCancelled();
+      final seen = <String>{};
+      final unread = <SummaryHistoryEntry>[];
+      final context = <SummaryHistoryEntry>[];
+      var reached = false;
+      var textLength = 0;
+      _Cut? cut;
+      for (final entry in source.entries) {
+        if (!seen.add(entry.id)) continue;
+        if (entry.alreadyRead) {
+          reached = true;
+          if (context.length == maxContext) break;
+          if (entry.message != null) context.add(entry);
+          continue;
+        }
+        textLength += entry.message?.text.length ?? 0;
+        if (unread.isNotEmpty &&
+            (unread.length == maxMissed || textLength > maxSourceBytes)) {
+          cut = _Cut.size;
+          break;
+        }
+        unread.add(entry);
+      }
+      onProgress(unread.length);
+      if (reached || cut != null) {
+        return (entries: [...unread, if (cut == null) ...context], cut: cut);
+      }
+      final failure = source.hasMore
+          ? await _loadOlder(
+              source,
+              pages: pages,
+              events: seen.length,
+              positions: positions,
+              cancel: cancel,
+            )
+          // The read position is not part of the available history.
+          : 'summary_history_incomplete';
+      if (failure != null) {
+        if (!unread.any((entry) => entry.message != null)) {
+          throw SummaryException(failure);
+        }
+        return (entries: unread, cut: _Cut.unloaded);
+      }
+      pages++;
+    }
+  }
+
+  /// Loads one older page, or returns the error code that says why not.
+  Future<String?> _loadOlder(
+    SummaryHistorySource source, {
+    required int pages,
+    required int events,
+    required Set<Object> positions,
+    required SummaryCancellation cancel,
+  }) async {
+    final before = source.position;
+    if (pages >= maxPages || events >= maxEvents || !positions.add(before)) {
+      return 'summary_history_incomplete';
+    }
+    try {
+      await _bounded(source.loadOlder(pageSize: pageSize), cancel);
+    } on SummaryException {
+      // Cancelled, locked or a different account: never a partial result.
+      rethrow;
+    } on TimeoutException {
+      return 'history_timeout';
+    } catch (_) {
+      return 'summary_history_incomplete';
+    }
+    cancel.throwIfCancelled();
+    return source.hasMore && before == source.position
+        ? 'summary_history_incomplete'
+        : null;
+  }
+
   Future<void> _bounded(Future<void> operation, SummaryCancellation cancel) =>
       Future.any<void>([
         operation.timeout(pageTimeout),
@@ -227,14 +454,17 @@ class SummaryHistoryCollector {
       ]);
 
   /// Bounds the actual UTF-8 upload (including names and quotes). Only whole
-  /// messages are left out, the oldest first, and only when [mayCut].
-  SummarySource _finish(
+  /// messages are left out, the oldest first, and only when [mayCut]. The ids
+  /// name the entry of each message of the result.
+  ({SummarySource source, List<String> ids}) _finish(
     List<SummaryHistoryEntry> selected, {
     required SummaryRequest request,
     required DateTime requestedAt,
     required bool exhausted,
     required bool mayCut,
     _Cut? cut,
+    Iterable<String> requesterNames = const [],
+    int omittedChats = 0,
   }) {
     var kept = selected;
     var reason = cut;
@@ -245,8 +475,10 @@ class SummaryHistoryCollector {
         requestedAt: requestedAt,
         exhausted: exhausted,
         cut: reason,
+        requesterNames: requesterNames,
+        omittedChats: omittedChats,
       );
-      final excess = _jsonBytes(result.toJson()) - maxSourceBytes;
+      final excess = _jsonBytes(result.source.toJson()) - maxSourceBytes;
       if (excess <= 0) return result;
       if (!mayCut) throw const SummaryException('source_too_large');
       reason = _Cut.size;
@@ -268,15 +500,25 @@ class SummaryHistoryCollector {
   static int _jsonBytes(Map<String, dynamic> value) =>
       utf8.encode(jsonEncode(value)).length;
 
-  SummarySource _describe(
+  ({SummarySource source, List<String> ids}) _describe(
     List<SummaryHistoryEntry> selected, {
     required SummaryRequest request,
     required DateTime requestedAt,
     required bool exhausted,
     required _Cut? cut,
+    required Iterable<String> requesterNames,
+    required int omittedChats,
   }) {
-    final messages = [
+    final readable = [
       for (final entry in selected.reversed)
+        if (entry.message != null) entry,
+    ];
+    mergeSort(
+      readable,
+      compare: (a, b) => a.message!.timestamp.compareTo(b.message!.timestamp),
+    );
+    final messages = [
+      for (final entry in readable)
         if (entry.message case final message?)
           SummaryMessage(
             timestamp: message.timestamp,
@@ -285,15 +527,20 @@ class SummaryHistoryCollector {
             text: message.text,
             fromRequester: message.fromRequester,
             replyTo: message.replyTo,
+            context: entry.alreadyRead,
           ),
     ];
-    mergeSort(messages, compare: (a, b) => a.timestamp.compareTo(b.timestamp));
     if (messages.isEmpty) throw const SummaryException('no_messages');
     final omitted = selected.length - messages.length;
-    final unreadAttachments = selected.where((e) => e.unreadAttachment).length;
+    final unreadAttachments = selected
+        .where((e) => e.unreadAttachment && !e.alreadyRead)
+        .length;
     final notes = <String>[];
     if (cut != null) {
-      final first = messages.first;
+      final first = messages.firstWhere(
+        (message) => !message.context,
+        orElse: () => messages.first,
+      );
       final start = first.timestamp
           .toUtc()
           .add(first.utcOffset!)
@@ -322,8 +569,15 @@ class SummaryHistoryCollector {
         'explicit caption only; their contents were not read.',
       );
     }
+    if (omittedChats > 0) {
+      notes.add(
+        '$omittedChats linked ${omittedChats == 1 ? 'chat' : 'chats'} '
+        'not included.',
+      );
+    }
     if (exhausted &&
         request.scope == SummaryScopeKind.messages &&
+        request.purpose == SummaryPurpose.summary &&
         selected.length < request.amount &&
         cut == null) {
       notes.add(
@@ -339,15 +593,21 @@ class SummaryHistoryCollector {
         'provided by the network cannot be included.',
       );
     }
-    return SummarySource(
+    final source = SummarySource(
       messages: messages,
-      complete: cut == null && omitted == 0 && unreadAttachments == 0,
+      complete:
+          cut == null &&
+          omitted == 0 &&
+          unreadAttachments == 0 &&
+          omittedChats == 0,
       omittedMessages: omitted,
       coverageNote: notes.isEmpty ? null : notes.join(' '),
       marksRequester: true,
+      requesterNames: requesterNames,
       requestedAt: requestedAt,
       requestedUtcOffset: utcOffsetAt(requestedAt),
     );
+    return (source: source, ids: [for (final entry in readable) entry.id]);
   }
 }
 
@@ -405,13 +665,7 @@ class MergedSummaryHistorySource implements SummaryHistorySource {
     ];
     return buffer.coveredEvents.reversed.map((event) {
       final entry = event.value;
-      return SummaryHistoryEntry(
-        id: event.key,
-        timestamp: entry.timestamp,
-        message: entry.message,
-        omission: entry.omission,
-        unreadAttachment: entry.unreadAttachment,
-      );
+      return entry.copyWith(id: event.key);
     });
   }
 
@@ -458,12 +712,19 @@ class _SummaryPositions {
 /// Uses existing Matrix decryption and the existing encrypted private store.
 /// No keys, media, transcript jobs, receipts or outgoing messages are created.
 class MatrixSummaryHistorySource implements SummaryHistorySource {
-  MatrixSummaryHistorySource({required this.room, PersonalClient? personal})
-    : _personal = personal ?? PersonalClient.of(room.client),
-      _account = room.client.userID,
-      _lockGeneration = PersonalPrivacy.surfaceLockGeneration;
+  MatrixSummaryHistorySource({
+    required this.room,
+    PersonalClient? personal,
+    this.readUpTo = const {},
+  }) : _personal = personal ?? PersonalClient.of(room.client),
+       _account = room.client.userID,
+       _lockGeneration = PersonalPrivacy.surfaceLockGeneration;
 
   final Room room;
+
+  /// Read positions of a catch-up. The newest one in the timeline counts, on
+  /// an event of any type (a marker can sit on a reaction).
+  final Set<String> readUpTo;
   final PersonalClient _personal;
   final String? _account;
   final int _lockGeneration;
@@ -516,7 +777,9 @@ class MatrixSummaryHistorySource implements SummaryHistorySource {
     final timeline = _timeline;
     if (timeline == null) return;
     final loaded = {for (final event in timeline.events) event.eventId: event};
+    var alreadyRead = false;
     for (final original in timeline.events) {
+      alreadyRead = alreadyRead || readUpTo.contains(original.eventId);
       final entry = _read(
         original,
         timeline,
@@ -526,7 +789,9 @@ class MatrixSummaryHistorySource implements SummaryHistorySource {
           read: (quoted) => _read(quoted, timeline)?.message,
         ),
       );
-      if (entry != null) yield entry;
+      if (entry != null) {
+        yield alreadyRead ? entry.copyWith(alreadyRead: true) : entry;
+      }
     }
   }
 

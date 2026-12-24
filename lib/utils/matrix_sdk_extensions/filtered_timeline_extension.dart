@@ -38,6 +38,13 @@ extension IsStateExtension on Event {
       relationshipType == RelationshipTypes.thread &&
       content['com.beeper.broadcast_outside_thread'] == true;
 
+  /// The root of the thread that alone shows this reply; null for an event
+  /// with a row of its own in the channel.
+  String? get threadOnlyRootId =>
+      relationshipType == RelationshipTypes.thread && !isThreadBroadcast
+      ? relationshipEventId
+      : null;
+
   bool get isVisibleInGui =>
       // always filter out edit and reaction relationships
       !const {

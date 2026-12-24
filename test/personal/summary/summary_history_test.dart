@@ -17,6 +17,7 @@ SummaryHistoryEntry _entry(
   String? text,
   bool attachment = false,
   bool fromRequester = false,
+  bool read = false,
 }) {
   final timestamp = _now.subtract(Duration(hours: age));
   return SummaryHistoryEntry(
@@ -24,6 +25,7 @@ SummaryHistoryEntry _entry(
     timestamp: timestamp,
     omission: omission,
     unreadAttachment: attachment,
+    alreadyRead: read,
     message: omission == null
         ? SummaryMessage(
             timestamp: timestamp,
@@ -117,6 +119,193 @@ void main() {
       'Fixture message 0',
     ]);
     expect(result.complete, true);
+  });
+
+  group('since the read position', () {
+    const firstRef = ConversationRef(
+      accountId: '@fixture:example.invalid',
+      roomId: '!first:example.invalid',
+    );
+    const secondRef = ConversationRef(
+      accountId: '@fixture:example.invalid',
+      roomId: '!second:example.invalid',
+    );
+    Future<({SummarySource source, CatchUpLinks links})> since(
+      Map<ConversationRef, _Source> sources,
+    ) => collector.collectSince(
+      sources: sources,
+      requesterNames: const ['Fixture Owner'],
+      now: _now,
+    );
+
+    test('pages back to it and links only what was missed', () async {
+      final source = _Source([
+        [_entry(0), _entry(1, fromRequester: true)],
+        [_entry(2), _entry(3, read: true), _entry(4, read: true)],
+      ]);
+      final (source: result, :links) = await since({firstRef: source});
+      expect(result.messages.map((m) => (m.text, m.context, m.missed)), [
+        ('Fixture message 4', true, false),
+        ('Fixture message 3', true, false),
+        ('Fixture message 2', false, true),
+        ('Fixture message 1', false, false),
+        ('Fixture message 0', false, true),
+      ]);
+      expect(
+        [for (var n = 0; n <= 6; n++) links[n]?.eventId],
+        [null, null, null, 'fixture-2', null, 'fixture-0', null],
+      );
+      expect(result.complete, true);
+      expect(result.coverageNote, isNull);
+      expect(result.requesterNames, ['Fixture Owner']);
+      expect(jsonEncode(result.toJson()), isNot(contains('fixture-')));
+      expect(source.disposed, true);
+    });
+
+    test('takes only a little context', () async {
+      final (source: result, links: _) = await since({
+        firstRef: _Source([
+          [_entry(0), for (var i = 1; i < 40; i++) _entry(i, read: true)],
+        ]),
+      });
+      expect(
+        result.messages.where((m) => m.context),
+        hasLength(SummaryHistoryCollector.maxContext),
+      );
+    });
+
+    test('linked chats each start at their own position', () async {
+      final (source: result, :links) = await since({
+        firstRef: _Source([
+          [_entry(0, id: 'same-id'), _entry(1, read: true)],
+        ]),
+        secondRef: _Source([
+          [_entry(2, id: 'same-id')],
+          [_entry(5), _entry(6, read: true)],
+        ]),
+      });
+      expect(result.messages.map((m) => (m.text, m.context)), [
+        ('Fixture message 6', true),
+        ('Fixture message 5', false),
+        ('Fixture message 2', false),
+        ('Fixture message 1', true),
+        ('Fixture message 0', false),
+      ]);
+      expect(links[3]?.conversation, secondRef);
+      expect(links[5]?.conversation, firstRef);
+    });
+
+    test('a position that cannot be loaded gives a partial result', () async {
+      for (final source in [
+        // The end of the available history, and a failed page.
+        _Source([
+          [_entry(0), _entry(1)],
+        ]),
+        _Source(
+          [
+            [_entry(0), _entry(1)],
+          ],
+          stall: true,
+          failure: StateError('offline'),
+        ),
+      ]) {
+        final (source: result, links: _) = await since({
+          firstRef: source,
+          secondRef: _Source([
+            [_entry(0), _entry(3), _entry(4, read: true)],
+          ]),
+        });
+        // Older messages of the other chat would hide the gap.
+        expect(result.messages.map((m) => m.text), [
+          'Fixture message 1',
+          'Fixture message 0',
+          'Fixture message 0',
+        ]);
+        expect(result.complete, false);
+        expect(result.coverageNote, isNotNull);
+      }
+    });
+
+    test('a linked chat that cannot be read is counted', () async {
+      final (source: result, :links) = await collector.collectSince(
+        sources: {
+          firstRef: _Source([
+            [_entry(0), _entry(1, read: true)],
+          ]),
+          secondRef: _Source(
+            [
+              [_entry(2, omission: 'encrypted')],
+            ],
+            stall: true,
+            failure: StateError('offline'),
+          ),
+        },
+        omittedChats: 1,
+        now: _now,
+      );
+      expect(result.messages.last.text, 'Fixture message 0');
+      expect(links[result.messages.length]?.conversation, firstRef);
+      expect(result.complete, false);
+      expect(result.coverageNote, contains('2 linked chats not included'));
+    });
+
+    test('a message dated after the device clock is included', () async {
+      final (source: result, links: _) = await since({
+        firstRef: _Source([
+          [_entry(-2), _entry(0), _entry(1, read: true)],
+        ]),
+      });
+      expect(result.messages.last.text, 'Fixture message -2');
+      expect(result.complete, true);
+    });
+
+    test('a very long absence reads the newest messages and says so', () async {
+      final (source: result, :links) = await since({
+        firstRef: _Source([
+          [
+            for (var i = 0; i < SummaryHistoryCollector.maxMissed + 5; i++)
+              SummaryHistoryEntry(
+                id: 'fixture-$i',
+                timestamp: _now.subtract(Duration(minutes: i)),
+                message: SummaryMessage(
+                  timestamp: _now.subtract(Duration(minutes: i)),
+                  sender: 'A',
+                  text: 'x',
+                ),
+              ),
+          ],
+        ]),
+      });
+      expect(
+        result.messages.length,
+        lessThanOrEqualTo(SummaryHistoryCollector.maxMissed),
+      );
+      expect(result.complete, false);
+      // Links still match after the oldest messages were left out.
+      expect(links[result.messages.length]?.eventId, 'fixture-0');
+      expect(links[1]?.eventId, 'fixture-${result.messages.length - 1}');
+    });
+
+    test('own and unreadable messages are nothing to catch up on', () async {
+      await expectLater(
+        since({
+          firstRef: _Source([
+            [
+              _entry(0, fromRequester: true),
+              _entry(1, omission: 'encrypted'),
+              _entry(2, read: true),
+            ],
+          ]),
+        }),
+        throwsA(
+          isA<SummaryException>().having(
+            (e) => e.code,
+            'code',
+            'catch_up_empty',
+          ),
+        ),
+      );
+    });
   });
 
   test(

@@ -11,6 +11,10 @@ enum SummaryScopeKind { messages, hours, days, all }
 
 enum SummaryDetail { brief, standard, detailed }
 
+/// What the text is for. A worker without support for [catchUp] ignores the
+/// field and writes an ordinary summary of the same messages.
+enum SummaryPurpose { summary, catchUp }
+
 class SummaryException implements Exception {
   final String code;
   const SummaryException(this.code);
@@ -44,6 +48,7 @@ class SummaryRequest {
   final int amount;
   final SummaryDetail detail;
   final String language;
+  final SummaryPurpose purpose;
 
   /// The app adds the question to the encrypted source, outside the manifest.
   final SummaryQuestion? question;
@@ -52,11 +57,14 @@ class SummaryRequest {
     this.amount = 100,
     this.detail = SummaryDetail.standard,
     this.language = 'pl',
+    this.purpose = SummaryPurpose.summary,
     this.question,
   });
 
   bool get isValid =>
       (language == 'pl' || language == 'en') &&
+      (purpose == SummaryPurpose.summary ||
+          (question == null && scope == SummaryScopeKind.messages)) &&
       (question == null ||
           (question!.isValid &&
               (scope == SummaryScopeKind.messages ||
@@ -76,6 +84,7 @@ class SummaryRequest {
     'amount': amount,
     'detail': detail.name,
     'language': language,
+    if (purpose != SummaryPurpose.summary) 'purpose': purpose.name,
   };
   factory SummaryRequest.fromJson(Map<String, dynamic> json) {
     try {
@@ -84,6 +93,9 @@ class SummaryRequest {
         amount: json['amount'] as int,
         detail: SummaryDetail.values.byName(json['detail'] as String),
         language: json['language'] as String,
+        purpose: SummaryPurpose.values.byName(
+          json['purpose'] as String? ?? SummaryPurpose.summary.name,
+        ),
       );
       if (!value.isValid) throw const SummaryException('invalid_request');
       return value;
@@ -234,6 +246,10 @@ class SummaryMessage {
   /// Meaningful only with [SummarySource.marksRequester].
   final bool fromRequester;
   final SummaryReply? replyTo;
+
+  /// Already read when the catch-up was asked for. Sent only so that the
+  /// first new messages make sense.
+  final bool context;
   const SummaryMessage({
     required this.timestamp,
     required this.sender,
@@ -241,13 +257,19 @@ class SummaryMessage {
     this.utcOffset,
     this.fromRequester = false,
     this.replyTo,
+    this.context = false,
   });
+
+  /// What a catch-up reports: new, and written by someone else.
+  bool get missed => !context && !fromRequester;
+
   Map<String, dynamic> toJson() => {
     'timestamp': _timeToJson(timestamp, _wholeMinutes(utcOffset)),
     'sender': sender,
     'text': text,
     if (fromRequester) 'fromRequester': true,
     if (replyTo != null) 'replyTo': replyTo!.toJson(),
+    if (context) 'context': true,
   };
   factory SummaryMessage.fromJson(Map<String, dynamic> json) {
     final timestamp = json['timestamp'] as String;
@@ -262,6 +284,7 @@ class SummaryMessage {
           : SummaryReply.fromJson(
               Map<String, dynamic>.from(json['replyTo'] as Map),
             ),
+      context: json['context'] as bool? ?? false,
     );
   }
   @override
@@ -282,6 +305,11 @@ class SummarySource {
   /// [SummaryMessage.fromRequester] are known to be written by others.
   final bool marksRequester;
 
+  /// How the requester is called in these chats, for a catch-up in which they
+  /// wrote nothing themselves. At most [maxRequesterNames].
+  final List<String> requesterNames;
+  static const maxRequesterNames = 3;
+
   /// When the user asked, with the local offset: the "now" of a question
   /// about yesterday or last week.
   final DateTime? requestedAt;
@@ -293,9 +321,13 @@ class SummarySource {
     this.coverageNote,
     this.question,
     this.marksRequester = false,
+    Iterable<String> requesterNames = const [],
     this.requestedAt,
     this.requestedUtcOffset,
-  }) : messages = List.unmodifiable(messages);
+  }) : messages = List.unmodifiable(messages),
+       requesterNames = List.unmodifiable(
+         requesterNames.take(maxRequesterNames),
+       );
 
   /// The same messages with a different statement of what they cover.
   SummarySource withCoverage({required bool complete, String? coverageNote}) =>
@@ -306,6 +338,7 @@ class SummarySource {
         coverageNote: coverageNote,
         question: question,
         marksRequester: marksRequester,
+        requesterNames: requesterNames,
         requestedAt: requestedAt,
         requestedUtcOffset: requestedUtcOffset,
       );
@@ -316,6 +349,7 @@ class SummarySource {
     'omittedMessages': omittedMessages,
     if (coverageNote != null) 'coverageNote': coverageNote,
     if (marksRequester) 'marksRequester': true,
+    if (requesterNames.isNotEmpty) 'requesterNames': requesterNames,
     if (requestedAt != null)
       'requestedAt': _timeToJson(
         requestedAt!,
@@ -350,6 +384,12 @@ class SummarySource {
           throw const SummaryException('invalid_source');
         }
       }
+      final names = (json['requesterNames'] as List? ?? const [])
+          .cast<String>()
+          .toList();
+      if (names.any((name) => name.trim().isEmpty || name.length > 255)) {
+        throw const SummaryException('invalid_source');
+      }
       final requestedAt = json['requestedAt'] as String?;
       return SummarySource(
         messages: messages,
@@ -357,6 +397,7 @@ class SummarySource {
         omittedMessages: omitted,
         coverageNote: json['coverageNote'] as String?,
         marksRequester: json['marksRequester'] as bool? ?? false,
+        requesterNames: names,
         requestedAt: requestedAt == null ? null : DateTime.parse(requestedAt),
         requestedUtcOffset: requestedAt == null
             ? null
@@ -377,6 +418,78 @@ class SummarySource {
   String toString() => 'SummarySource(${messages.length} messages, redacted)';
 }
 
+/// The parts of a catch-up, in reading order: what others want from the
+/// requester comes first.
+enum CatchUpSection {
+  forYou('For you', 10),
+  decided('Decided', 5),
+  dates('Dates', 5),
+  also('Also', 3);
+
+  const CatchUpSection(this.title, this.maxItems);
+  final String title;
+  final int maxItems;
+}
+
+/// One line of a catch-up. [refs] are positions in [SummarySource.messages],
+/// counted from 1. Only the device that collected the messages knows which
+/// events they are.
+class CatchUpItem {
+  static const maxLength = 300;
+  static const maxRefs = 3;
+
+  final CatchUpSection section;
+  final String text;
+  final List<int> refs;
+  CatchUpItem({
+    required this.section,
+    required String text,
+    Iterable<int> refs = const [],
+  }) : text = _clip(text.trim().replaceAll(RegExp(r'\s+'), ' '), maxLength),
+       refs = List.unmodifiable(refs.toSet().take(maxRefs));
+
+  Map<String, dynamic> toJson() => {
+    'section': section.name,
+    'text': text,
+    'refs': refs,
+  };
+
+  /// Null for anything this version cannot show.
+  static CatchUpItem? tryParse(Object? json) {
+    if (json is! Map) return null;
+    final (name, text, refs) = (json['section'], json['text'], json['refs']);
+    if (text is! String || text.trim().isEmpty || refs is! List) return null;
+    for (final section in CatchUpSection.values) {
+      if (section.name == name) {
+        return CatchUpItem(
+          section: section,
+          text: text,
+          refs: refs.whereType<int>(),
+        );
+      }
+    }
+    return null;
+  }
+
+  @override
+  String toString() => 'CatchUpItem(${section.name}, redacted)';
+}
+
+const catchUpNothingImportant = 'Nothing that needs you.';
+
+/// [items] as text, for copying and for readers of [SummaryResult.text].
+String catchUpText(List<CatchUpItem> items) => items.isEmpty
+    ? catchUpNothingImportant
+    : [
+        for (final section in CatchUpSection.values)
+          if (items.any((item) => item.section == section))
+            [
+              '## ${section.title}',
+              for (final item in items)
+                if (item.section == section) '- ${item.text}',
+            ].join('\n'),
+      ].join('\n\n');
+
 /// Result only; selected source text and transport identifiers are never echoed.
 class SummaryResult {
   final String text;
@@ -387,6 +500,10 @@ class SummaryResult {
   final bool complete;
   final double? estimatedCostUsd;
   final String? coverageNote;
+
+  /// The lines of a catch-up; empty when nothing important happened. Null for
+  /// every other result, including one of a worker that cannot catch up.
+  final List<CatchUpItem>? items;
   const SummaryResult({
     required this.text,
     required this.model,
@@ -396,7 +513,21 @@ class SummaryResult {
     required this.complete,
     this.estimatedCostUsd,
     this.coverageNote,
+    this.items,
   });
+
+  SummaryResult withItems(List<CatchUpItem>? items) => SummaryResult(
+    text: text,
+    model: model,
+    messageCount: messageCount,
+    startedAt: startedAt,
+    endedAt: endedAt,
+    complete: complete,
+    estimatedCostUsd: estimatedCostUsd,
+    coverageNote: coverageNote,
+    items: items,
+  );
+
   Map<String, dynamic> toJson() => {
     'text': text,
     'model': model,
@@ -406,6 +537,7 @@ class SummaryResult {
     'complete': complete,
     if (estimatedCostUsd != null) 'estimatedCostUsd': estimatedCostUsd,
     if (coverageNote != null) 'coverageNote': coverageNote,
+    if (items != null) 'items': [for (final item in items!) item.toJson()],
   };
   factory SummaryResult.fromJson(Map<String, dynamic> json) => SummaryResult(
     text: json['text'] as String,
@@ -416,7 +548,17 @@ class SummaryResult {
     complete: json['complete'] as bool,
     estimatedCostUsd: (json['estimatedCostUsd'] as num?)?.toDouble(),
     coverageNote: json['coverageNote'] as String?,
+    items: _items(json['items']),
   );
+
+  /// Null, so that the reader falls back to [text], when any line is not
+  /// understood: a list with a silent gap would look complete.
+  static List<CatchUpItem>? _items(Object? json) {
+    if (json is! List) return null;
+    final items = json.map(CatchUpItem.tryParse).toList();
+    return items.contains(null) ? null : List.unmodifiable(items.nonNulls);
+  }
+
   @override
   String toString() => 'SummaryResult($messageCount messages, redacted)';
 }

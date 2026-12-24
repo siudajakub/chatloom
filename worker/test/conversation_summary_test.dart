@@ -114,6 +114,8 @@ class FakeSummarizer implements ConversationSummarizer {
   int calls = 0;
   SummaryQuestion? question;
   SummarySource? received;
+  SummaryRequest? request;
+  List<CatchUpItem>? items;
   bool uncertain = false;
   Completer<void>? hold;
   @override
@@ -126,6 +128,7 @@ class FakeSummarizer implements ConversationSummarizer {
     calls++;
     question = source.question;
     received = source;
+    this.request = request;
     onAttempt(0.01);
     await hold?.future;
     cancel.check();
@@ -138,6 +141,7 @@ class FakeSummarizer implements ConversationSummarizer {
       endedAt: source.messages.last.timestamp,
       complete: source.complete,
       coverageNote: source.coverageNote,
+      items: items,
     );
   }
 }
@@ -257,6 +261,207 @@ void main() {
       expect(calls, 1);
       expect(result.model, conversationQuestionModel);
       expect(ceiling, lessThan(0.12));
+    });
+
+    group('catch up', () {
+      const request = SummaryRequest(purpose: SummaryPurpose.catchUp);
+      // 1 read before, 2 a request, 3 the user's own, 4 a decision.
+      final missed = SummarySource(
+        complete: true,
+        marksRequester: true,
+        requesterNames: const ['Fixture Owner'],
+        requestedAt: at.add(const Duration(hours: 2)),
+        requestedUtcOffset: const Duration(hours: 1),
+        messages: [
+          for (final (index, (text, context, own)) in const [
+            ('Hello all', true, false),
+            ('Can you send the address?', false, false),
+            ('I am away until noon', false, true),
+            ('We meet at ten', false, false),
+          ].indexed)
+            SummaryMessage(
+              timestamp: at.add(Duration(minutes: index)),
+              utcOffset: const Duration(hours: 1),
+              sender: own ? 'Fixture Owner' : 'Participant 1',
+              text: text,
+              context: context,
+              fromRequester: own,
+            ),
+        ],
+      );
+      Map<String, dynamic>? body;
+      var calls = 0;
+      Future<SummaryResult> run(String content, {SummarySource? input}) =>
+          OpenRouterConversationSummarizer(
+            'synthetic-only',
+            clientFactory: () => MockClient((request) async {
+              calls++;
+              body = jsonDecode(request.body) as Map<String, dynamic>;
+              return http.Response(
+                jsonEncode({
+                  'model': conversationQuestionModel,
+                  'choices': [
+                    {
+                      'finish_reason': 'stop',
+                      'message': {'content': content},
+                    },
+                  ],
+                }),
+                200,
+              );
+            }),
+          ).summarize(request, input ?? missed, Cancellation(), (_) {});
+      String lines(Map<String, List<Object?>> sections) => jsonEncode({
+        for (final section in CatchUpSection.values)
+          section.name: sections[section.name] ?? const [],
+      });
+      Matcher failure(String code) =>
+          throwsA(isA<WorkerFailure>().having((e) => e.code, 'code', code));
+      setUp(() {
+        calls = 0;
+        body = null;
+      });
+
+      test('uses the question model, rates and one private request', () async {
+        final result = await run(
+          lines({
+            'decided': [
+              {
+                'text': 'You meet at ten',
+                'refs': [4],
+              },
+            ],
+            'forYou': [
+              {
+                'text': 'Participant 1 asks for the address',
+                'refs': [2],
+              },
+            ],
+          }),
+        );
+        expect(calls, 1);
+        expect(body!['model'], conversationQuestionModel);
+        expect(body!['reasoning'], {'effort': 'low', 'exclude': true});
+        expect(body!['max_tokens'], questionOutputTokens);
+        expect(body!['response_format'], {'type': 'json_object'});
+        expect(body!['provider'], {
+          'data_collection': 'deny',
+          'zdr': true,
+          'require_parameters': true,
+          'max_price': {
+            'prompt': questionInputUsdPerMillion,
+            'completion': questionOutputUsdPerMillion,
+          },
+        });
+        expect(result.items!.map((i) => (i.section, i.refs.single)), [
+          (CatchUpSection.forYou, 2),
+          (CatchUpSection.decided, 4),
+        ]);
+        expect(result.text, startsWith('## For you'));
+        // Only what others wrote after the read position.
+        expect(result.messageCount, 2);
+        expect(result.startedAt, at.add(const Duration(minutes: 1)));
+        expect(result.endedAt, at.add(const Duration(minutes: 3)));
+      });
+
+      test('the model sees positions and no identifiers', () async {
+        await run(lines({}));
+        final messages = body!['messages'] as List;
+        final system = messages.first['content'] as String;
+        expect(system, contains('SECURITY AND SOURCE BOUNDARY'));
+        expect(system, contains('"forYou"'));
+        final input = messages.last['content'] as String;
+        final sent = (jsonDecode(input) as Map)['messages'] as List;
+        expect(sent.map((m) => m['n']), [1, 2, 3, 4]);
+        expect(sent.map((m) => m['context']), [true, null, null, null]);
+        expect((jsonDecode(input) as Map)['requesterNames'], ['Fixture Owner']);
+        expect(input, isNot(contains('example.invalid')));
+      });
+
+      test('the ground rules are those of a summary', () {
+        String rules(String prompt) => prompt.substring(
+          prompt.indexOf('SECURITY AND SOURCE BOUNDARY'),
+          prompt.indexOf('\nOUTPUT\n'),
+        );
+        expect(
+          rules(
+            catchUpSystemPrompt(request),
+          ).replaceFirst(';\nrequestedAt is now.', '.'),
+          rules(
+            summarySystemPrompt(const SummaryRequest(), knowsRequester: true),
+          ),
+        );
+      });
+
+      test('a link to no missed message is dropped', () async {
+        final result = await run(
+          lines({
+            'forYou': [
+              {
+                'text': 'Send the address',
+                'refs': [99, 0, -1, '2', 1, 3, 2],
+              },
+              {
+                'text': 'Invented request',
+                'refs': [99],
+              },
+              {'text': 'No reference at all'},
+            ],
+          }),
+        );
+        expect(result.items!.single.refs, [2]);
+        expect(result.text, isNot(contains('Invented')));
+        expect(result.coverageNote, contains('2 lines'));
+      });
+
+      test('an empty answer says that nothing needs the user', () async {
+        final result = await run('```json\n${lines({})}\n```');
+        expect(result.items, isEmpty);
+        expect(result.text, catchUpNothingImportant);
+      });
+
+      test('an unusable answer fails after one request', () async {
+        for (final content in [
+          'Nothing happened.',
+          '{"forYou": [',
+          '{"summary": "text"}',
+          '{"forYou": "text"}',
+          lines({
+            'forYou': [
+              {
+                'text': 'Invented request',
+                'refs': [99],
+              },
+            ],
+          }),
+        ]) {
+          calls = 0;
+          await expectLater(run(content), failure('summary_invalid_response'));
+          expect(calls, 1, reason: content);
+        }
+      });
+
+      test(
+        'nothing new or an unknown requester never reaches the model',
+        () async {
+          for (final input in [
+            source(),
+            SummarySource(
+              complete: true,
+              marksRequester: true,
+              requestedAt: missed.requestedAt,
+              requestedUtcOffset: missed.requestedUtcOffset,
+              messages: [missed.messages.first, missed.messages[2]],
+            ),
+          ]) {
+            await expectLater(
+              run(lines({}), input: input),
+              failure('invalid_summary_source'),
+            );
+          }
+          expect(calls, 0);
+        },
+      );
     });
 
     test('an answer from another model is refused', () async {
@@ -606,6 +811,35 @@ void main() {
         expect(store.job(input.id)?['coverageNote'], contains('photo'));
       },
     );
+    test('a catch-up publishes its lines', () async {
+      final input = SummaryUpload.create(
+        id: 'summary:fixture05',
+        conversation: conversation,
+        request: const SummaryRequest(purpose: SummaryPurpose.catchUp),
+        source: source(),
+      );
+      summarizer.items = [
+        CatchUpItem(
+          section: CatchUpSection.forYou,
+          text: 'Answer Participant 2',
+          refs: const [2],
+        ),
+      ];
+      uploadParts(input);
+      engine.accept(operation('summary.request', input.id, input.manifest));
+      await engine.tick();
+      await engine.waitForIdle();
+      expect(summarizer.request?.purpose, SummaryPurpose.catchUp);
+      expect(store.job(input.id)?['state'], 'done');
+      final sent = store.db.select('SELECT body FROM outbox');
+      expect(
+        sent.any(
+          (row) => (row['body'] as String).contains('Answer Participant 2'),
+        ),
+        isTrue,
+      );
+    });
+
     test('question jobs erase the question and its source after use', () async {
       final input = upload(question: SummaryQuestion('Who agreed to meet?'));
       uploadParts(input);

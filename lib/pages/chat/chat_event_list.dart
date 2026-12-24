@@ -26,6 +26,7 @@ import 'package:chatloom/personal/media/media_prefetcher.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/reminder_suggestion.dart';
 import 'package:chatloom/personal/story_reply.dart';
+import 'package:chatloom/personal/summary/catch_up.dart';
 import 'package:chatloom/personal/ui/reminder_suggestion_chip.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/utils/account_config.dart';
@@ -54,7 +55,16 @@ class ChatEventList extends StatefulWidget {
   /// the first unread message first); when it turns false the list fades in.
   final ValueListenable<bool>? hold;
 
-  const ChatEventList({super.key, required this.controller, this.hold});
+  /// Read positions when the chat opened, for "Catch up" at the unread
+  /// divider. The divider itself can sit elsewhere (at a thread's root).
+  final ReadPositions readPositions;
+
+  const ChatEventList({
+    super.key,
+    required this.controller,
+    this.hold,
+    this.readPositions = const {},
+  });
 
   @override
   State<ChatEventList> createState() => _ChatEventListState();
@@ -736,7 +746,19 @@ class _ChatEventListState extends State<ChatEventList>
                       if (event.eventId == threadFirstUnread)
                         const ChatThreadDivider.unread(),
                       if (i == firstUnread)
-                        ConversationUnreadDivider(count: unread),
+                        ConversationUnreadDivider(
+                          count: unread,
+                          onCatchUp: catchUpAction(
+                            this.context,
+                            widget.readPositions,
+                            (room) => switch (events.firstWhereOrNull(
+                              (row) => row.room.id == room.id,
+                            )) {
+                              final row? => controller.timelineFor(row),
+                              null => null,
+                            },
+                          ),
+                        ),
                       Message(
                         event,
                         album: album,
@@ -985,7 +1007,14 @@ class ConversationDayChip extends StatelessWidget {
 /// a day-style pill between hairlines.
 class ConversationUnreadDivider extends StatelessWidget {
   final int count;
-  const ConversationUnreadDivider({super.key, required this.count});
+
+  /// Shows a "Catch up" button under the count.
+  final VoidCallback? onCatchUp;
+  const ConversationUnreadDivider({
+    super.key,
+    required this.count,
+    this.onCatchUp,
+  });
 
   static String labelFor(int count) =>
       count == 1 ? '1 unread message' : '$count unread messages';
@@ -996,7 +1025,7 @@ class ConversationUnreadDivider extends StatelessWidget {
     final line = Expanded(
       child: Divider(height: 1, thickness: 1, color: notion.colors.border),
     );
-    return Padding(
+    final divider = Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: NotionSpace.md,
         vertical: NotionSpace.xs,
@@ -1042,6 +1071,20 @@ class ConversationUnreadDivider extends StatelessWidget {
           ],
         ),
       ),
+    );
+    final onCatchUp = this.onCatchUp;
+    if (onCatchUp == null) return divider;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        divider,
+        NotionButton.ghost(
+          key: const ValueKey('catch-up'),
+          label: 'Catch up',
+          icon: Icons.auto_awesome_outlined,
+          onPressed: onCatchUp,
+        ),
+      ],
     );
   }
 }

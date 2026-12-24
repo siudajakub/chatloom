@@ -34,6 +34,8 @@ enum InboxSwipeChoice {
 /// "Delete chat…" appears only where the chat's bridge can delete it on the
 /// network (FX-01) and always asks first.
 enum ChatMenuAction {
+  /// What happened since the user last read the chat, which stays unread.
+  catchUp,
   read,
   unread,
   pin,

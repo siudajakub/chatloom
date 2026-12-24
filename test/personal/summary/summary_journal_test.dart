@@ -148,6 +148,53 @@ void main() {
     expect(personal.calls, isEmpty);
   });
 
+  test('a worker without catch-up never receives its messages', () async {
+    const request = SummaryRequest(purpose: SummaryPurpose.catchUp);
+    await expectLater(
+      run(request: request),
+      throwsA(
+        isA<SummaryException>().having(
+          (e) => e.code,
+          'code',
+          'summary_catch_up_not_supported',
+        ),
+      ),
+    );
+    expect(personal.calls, isEmpty);
+
+    personal.workerReadiness = WorkerReadiness(
+      receivedAt: DateTime.now(),
+      healthy: true,
+      verified: true,
+      summary: 'ready',
+      summaryVersion: 1,
+      summaryCatchUp: 1,
+    );
+    personal.onRequest = (id) {
+      personal.entries[id] = {
+        'state': 'done',
+        ...SummaryResult(
+          text: 'Fictional text',
+          model: 'fixture/model',
+          messageCount: 1,
+          startedAt: at,
+          endedAt: at,
+          complete: true,
+          items: [
+            CatchUpItem(
+              section: CatchUpSection.forYou,
+              text: 'Fictional request',
+              refs: const [1],
+            ),
+          ],
+        ).toJson(),
+      };
+    };
+    final result = await run(request: request);
+    expect(result.items!.single.refs, [1]);
+    expect(personal.calls, ['part', 'summary.request']);
+  });
+
   test(
     'a committed result can arrive during a temporary readiness loss',
     () async {
@@ -271,6 +318,7 @@ void main() {
       'summary': 'ready',
       'summaryVersion': 1,
       'summaryQuestions': 1,
+      'summaryCatchUp': 1,
     }, at);
     final unknown = WorkerReadiness.fromPayload({
       'summary': 'invented',
@@ -279,6 +327,17 @@ void main() {
     expect(ready.summary, 'ready');
     expect(ready.summaryVersion, 1);
     expect(ready.summaryQuestions, 1);
+    expect(ready.summaryCatchUp, 1);
+    expect(
+      ready,
+      isNot(
+        WorkerReadiness.fromPayload({
+          'summary': 'ready',
+          'summaryVersion': 1,
+          'summaryQuestions': 1,
+        }, at),
+      ),
+    );
     expect(unknown.summary, isNull);
     expect(unknown.summaryVersion, isNull);
     expect(ready, isNot(unknown));

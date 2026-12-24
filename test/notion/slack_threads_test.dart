@@ -7,6 +7,7 @@ import 'package:chatloom/pages/chat/chat_thread_card.dart';
 import 'package:chatloom/pages/chat/chat_thread_data.dart';
 import 'package:chatloom/pages/chat/chat_thread_divider.dart';
 import 'package:chatloom/pages/chat/conversation_message_actions.dart';
+import 'package:chatloom/pages/chat/conversation_navigation.dart';
 import 'package:chatloom/personal/capabilities.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -349,6 +350,21 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(chat.activeThreadId, _rootId);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a jump to a reply only its thread shows opens the thread', (
+    tester,
+  ) async {
+    final fixture = _fixture();
+    final chat = await _mount(tester, fixture);
+    final reply = fixture.room.sourceEvents.firstWhere(
+      (event) => event.eventId == r'$latest',
+    );
+    expect(ConversationJumpTargets.open(chat.context, reply), isTrue);
+    await tester.pumpAndSettle();
+    expect(chat.activeThreadId, _rootId);
+    expect(find.text('I will share it this afternoon'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

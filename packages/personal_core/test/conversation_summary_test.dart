@@ -238,6 +238,118 @@ void main() {
     });
   });
 
+  group('catch up', () {
+    const request = SummaryRequest(purpose: SummaryPurpose.catchUp);
+    SummaryResult result(List<CatchUpItem>? items) => SummaryResult(
+      text: 'Fictional text',
+      model: 'fixture/model',
+      messageCount: 2,
+      startedAt: at,
+      endedAt: at,
+      complete: true,
+      items: items,
+    );
+
+    test('the purpose survives the wire and is absent from a summary', () {
+      expect(request.isValid, isTrue);
+      expect(
+        SummaryRequest.fromJson(request.toJson()).purpose,
+        SummaryPurpose.catchUp,
+      );
+      expect(const SummaryRequest().toJson(), isNot(contains('purpose')));
+      expect(
+        SummaryRequest(
+          purpose: SummaryPurpose.catchUp,
+          question: SummaryQuestion('Who decided?'),
+        ).isValid,
+        isFalse,
+      );
+    });
+
+    test('read and own messages are not missed', () {
+      SummaryMessage message({bool context = false, bool own = false}) =>
+          SummaryMessage.fromJson(
+            SummaryMessage(
+              timestamp: at,
+              sender: 'Participant 1',
+              text: 'Hello',
+              context: context,
+              fromRequester: own,
+            ).toJson(),
+          );
+      expect(message().missed, isTrue);
+      expect(message(context: true).missed, isFalse);
+      expect(message(own: true).missed, isFalse);
+      expect(
+        source('Hello').messages.single.toJson(),
+        isNot(contains('context')),
+      );
+    });
+
+    test('requester names survive the wire and a changed note', () {
+      final named = SummarySource(
+        messages: source('Hello').messages,
+        complete: true,
+        marksRequester: true,
+        requesterNames: const ['Fixture Owner'],
+      );
+      expect(
+        SummarySource.fromJson(
+          named.withCoverage(complete: false, coverageNote: 'Note').toJson(),
+        ).requesterNames,
+        ['Fixture Owner'],
+      );
+      expect(source('Hello').toJson(), isNot(contains('requesterNames')));
+    });
+
+    test('lines survive the wire', () {
+      final read = SummaryResult.fromJson(
+        result([
+          CatchUpItem(
+            section: CatchUpSection.forYou,
+            text: 'Participant 1 asks for the address',
+            refs: const [3, 3, 1],
+          ),
+        ]).toJson(),
+      );
+      expect(read.items!.single.section, CatchUpSection.forYou);
+      expect(read.items!.single.refs, [3, 1]);
+      expect(SummaryResult.fromJson(result([]).toJson()).items, isEmpty);
+      expect(SummaryResult.fromJson(result(null).toJson()).items, isNull);
+    });
+
+    test('malformed lines fall back to the text', () {
+      for (final items in [
+        'text',
+        [1],
+        [
+          {'section': 'invented', 'text': 'A', 'refs': <int>[]},
+        ],
+        [
+          {'section': 'forYou', 'text': ' ', 'refs': <int>[]},
+        ],
+      ]) {
+        final read = SummaryResult.fromJson({
+          ...result(null).toJson(),
+          'items': items,
+        });
+        expect(read.items, isNull, reason: '$items');
+        expect(read.text, 'Fictional text');
+      }
+    });
+
+    test('text lists what others want from the user first', () {
+      expect(catchUpText(const []), catchUpNothingImportant);
+      expect(
+        catchUpText([
+          CatchUpItem(section: CatchUpSection.also, text: 'New photos'),
+          CatchUpItem(section: CatchUpSection.forYou, text: 'Send the file'),
+        ]),
+        '## For you\n- Send the file\n\n## Also\n- New photos',
+      );
+    });
+  });
+
   test('earlier answers travel with their questions and are bounded', () {
     final question = SummaryQuestion(
       'And where?',

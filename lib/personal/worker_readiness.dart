@@ -51,6 +51,7 @@ class WorkerReadiness {
   final String? summary;
   final int? summaryVersion;
   final int? summaryQuestions;
+  final int? summaryCatchUp;
 
   /// 1 = the worker writes a brief for longer transcripts and answers
   /// `transcript.brief` for older ones; null for older workers.
@@ -80,6 +81,7 @@ class WorkerReadiness {
     this.summaryVersion,
     this.summaryQuestions,
     this.transcriptBriefs,
+    this.summaryCatchUp,
     this.untrustedDevices = const [],
   });
 
@@ -132,6 +134,7 @@ class WorkerReadiness {
       summaryVersion: count(payload['summaryVersion']),
       summaryQuestions: count(payload['summaryQuestions']),
       transcriptBriefs: count(payload['transcriptBriefs']),
+      summaryCatchUp: count(payload['summaryCatchUp']),
       untrustedDevices: switch (payload['untrustedDevices']) {
         final List<Object?> ids => List.unmodifiable(
           ids.whereType<String>().where((id) => id.length <= 255).take(64),
@@ -168,6 +171,7 @@ class WorkerReadiness {
       other.summaryVersion == summaryVersion &&
       other.summaryQuestions == summaryQuestions &&
       other.transcriptBriefs == transcriptBriefs &&
+      other.summaryCatchUp == summaryCatchUp &&
       _sameList(other.untrustedDevices, untrustedDevices);
 
   static bool _sameList(List<String> a, List<String> b) {
@@ -194,8 +198,7 @@ class WorkerReadiness {
     metadataResync,
     Object.hash(dictation, dictationVersion, summary, deviceApproval),
     summaryVersion,
-    summaryQuestions,
-    transcriptBriefs,
+    Object.hash(summaryQuestions, summaryCatchUp, transcriptBriefs),
     Object.hashAll(untrustedDevices),
   );
 
