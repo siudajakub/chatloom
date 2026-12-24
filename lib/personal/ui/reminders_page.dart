@@ -49,6 +49,7 @@ Future<ReminderEditorResult?> showReminderEditor(
   ReminderEntry? editing,
   bool offerArchive = false,
   DateTime Function()? clock,
+  DateTime? suggestedAt,
 }) => showNotionSheet<ReminderEditorResult>(
   context: context,
   title: editing == null ? 'Remind me' : 'Edit reminder',
@@ -57,6 +58,13 @@ Future<ReminderEditorResult?> showReminderEditor(
     editing: editing,
     offerArchive: offerArchive,
     clock: clock ?? DateTime.now,
+    suggested: suggestedAt == null
+        ? null
+        : (
+            label:
+                '${reminderShortWhen(suggestedAt, (clock ?? DateTime.now)(), MaterialLocalizations.of(context), use24h: MediaQuery.alwaysUse24HourFormatOf(context))} · from message',
+            at: suggestedAt,
+          ),
   ),
 );
 
@@ -65,12 +73,16 @@ class ReminderEditor extends StatefulWidget {
   final ReminderEntry? editing;
   final bool offerArchive;
   final DateTime Function() clock;
+
+  /// The time the message names: the first preset, chosen at the start.
+  final ({String label, DateTime at})? suggested;
   const ReminderEditor({
     super.key,
     required this.chatName,
     this.editing,
     this.offerArchive = false,
     this.clock = DateTime.now,
+    this.suggested,
   });
 
   @override
@@ -79,7 +91,12 @@ class ReminderEditor extends StatefulWidget {
 
 class _ReminderEditorState extends State<ReminderEditor> {
   late final DateTime _opened = widget.clock();
-  late final _presets = reminderPresets(_opened);
+  late final _presets = [
+    if (widget.suggested case final suggested?
+        when reminderTimeValid(suggested.at, _opened))
+      suggested,
+    ...reminderPresets(_opened),
+  ];
   late DateTime _at;
   String? _preset;
   late bool _untilReply = widget.editing?.untilReply ?? false;
@@ -535,6 +552,7 @@ Future<void> requestConversationReminder(
   PersonalClient p,
   Room room, {
   required bool Function() isCurrent,
+  DateTime? suggestedAt,
 }) async {
   final anchorEventId = _validAnchor(room.lastEvent?.eventId);
   final account = p.client.userID;
@@ -554,6 +572,7 @@ Future<void> requestConversationReminder(
     context,
     chatName: InboxProjection(p).displayName(room),
     offerArchive: true,
+    suggestedAt: suggestedAt,
   );
   if (result == null || result.delete || !current()) return;
   if (!context.mounted) return;

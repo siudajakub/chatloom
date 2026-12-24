@@ -212,6 +212,14 @@ enum AppSettings<T> {
   /// network's first quick reaction, a heart wherever it has one.
   doubleTapReaction<String>('chat.fluffy.double_tap_reaction', ''),
 
+  /// "Remind me · Fri 14:00" under a message that names a time, found on this
+  /// device. Settings › Chats › "Suggest reminders".
+  suggestReminders<bool>('pl.personal.chat.suggest_reminders', true),
+
+  /// When it was last turned on (ms): a chat's "Don't suggest in this chat"
+  /// from before that no longer counts.
+  suggestRemindersSince<int>('pl.personal.chat.suggest_reminders_since', 0),
+
   /// Inbox row swipes: left moves unread chats down or archives read chats,
   /// right marks read or unread. Settings › Chats › "Swipe chats in the list".
   inboxSwipeActions<bool>('pl.personal.inbox.swipe_actions', true),

@@ -4,6 +4,7 @@ export 'src/privacy_policy.dart';
 export 'src/merged_conversations.dart';
 export 'src/organization.dart';
 export 'src/network_preferences.dart';
+export 'src/message_dates.dart';
 export 'src/search.dart';
 export 'src/inbox_filtering.dart';
 export 'src/megolm_trust.dart';

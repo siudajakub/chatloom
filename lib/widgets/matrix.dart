@@ -17,6 +17,7 @@ import 'package:chatloom/personal/person_location.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
 import 'package:chatloom/personal/push_rule_mirror.dart';
+import 'package:chatloom/personal/reminder_undo.dart';
 import 'package:chatloom/personal/round_video/round_capture_controller.dart';
 import 'package:chatloom/personal/round_video/round_playback_coordinator.dart';
 import 'package:chatloom/personal/round_video/telegram_round_service.dart';
@@ -501,6 +502,8 @@ class MatrixState extends State<Matrix> {
         });
       }
       unawaited(personal.load());
+      // A reminder taken back before the worker had confirmed it.
+      ReminderUndo.of(personal).resume();
       // "Keep deleted messages": the hook is installed when the client is
       // created (`ClientManager.createClient`); the GUI adds the alert for
       // another person's deletion.

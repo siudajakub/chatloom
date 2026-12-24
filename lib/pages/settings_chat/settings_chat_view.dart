@@ -202,6 +202,19 @@ class SettingsChatView extends StatelessWidget {
             subtitle: 'Show bold, italics, lists and links',
             setting: AppSettings.renderHtml,
           ),
+          SettingsSwitchListTile.adaptive(
+            title: 'Suggest reminders',
+            subtitle:
+                'Under a message that names a time. Found on this device. '
+                'Turning it on again includes every chat.',
+            setting: AppSettings.suggestReminders,
+            onChanged: (on) {
+              if (!on) return;
+              AppSettings.suggestRemindersSince.setItem(
+                DateTime.now().millisecondsSinceEpoch,
+              );
+            },
+          ),
           NotionPickerRow<int>(
             key: const Key('settings_message_preview_lines'),
             label: 'Long message preview',
