@@ -30,6 +30,12 @@ jobs:
       # umask 0022/0000/0077 and failed-permission setup under umask 0777.
       - run: python3 scripts/verify-personal.py
       - run: python3 scripts/verify-push-readiness.py --dart dart
+      # Runners use UTC, which has no clock changes to get wrong.
+      - name: Dates in messages, in a zone with clock changes
+        working-directory: packages/personal_core
+        env:
+          TZ: Europe/Warsaw
+        run: dart test test/message_dates_test.dart
       - name: Actual SDK startup and credential policy regressions
         working-directory: worker
         run: |
