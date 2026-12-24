@@ -101,6 +101,10 @@ enum AppSettings<T> {
   /// Defaults are read, never migrated over an explicit stored preference.
   personalDataSaver<bool>('pl.personal.media.data_saver', true),
 
+  /// "Standard" quality in the send preview means Economy
+  /// (`MediaProfile.economy`): photos up to 1280 px, video up to 480p.
+  personalSmallerMedia<bool>('pl.personal.media.smaller_sends', false),
+
   /// Voice note capture: platform voice-communication path (AEC + NS + AGC).
   personalVoiceIsolation<bool>('pl.personal.voice.isolation', false),
 

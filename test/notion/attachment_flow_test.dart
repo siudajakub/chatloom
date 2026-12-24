@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:chatloom/config/setting_keys.dart';
 import 'package:chatloom/l10n/l10n.dart';
 import 'package:chatloom/pages/chat/conversation_attachment_destination.dart';
 import 'package:chatloom/pages/chat/conversation_source_picker.dart';
@@ -12,6 +13,7 @@ import 'package:chatloom/personal/media/caption_followup.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
 import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/share/network_media_profile.dart';
+import 'package:chatloom/ui/notion/notion.dart';
 import 'package:chatloom/ui/notion/notion_theme.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +22,7 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 import 'package:personal_core/personal_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../personal/outgoing_media_support.dart';
 import 'conversation_test_support.dart';
@@ -200,6 +203,19 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open attachments'));
+    await tester.pumpAndSettle();
+  }
+
+  /// Picks [quality] in the sheet behind the header's quality button.
+  Future<void> choose(WidgetTester tester, String quality) async {
+    await tester.tap(find.byTooltip('Quality'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NotionChoiceRow),
+        matching: find.text(quality),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -650,18 +666,18 @@ void main() {
     },
   );
 
-  testWidgets('the preview is full screen with a caption, HD chip and send', (
+  testWidgets('the preview is full screen with a caption, quality and send', (
     tester,
   ) async {
     final room = _MediaRoom(_MediaClient());
     await open(tester, room, files: [_CountingImage()]);
     expect(find.text('Photo'), findsOneWidget);
     expect(find.text('Fictional caption'), findsOneWidget);
-    // No compression question (J, 2026-10-24): only the HD chip, off.
+    // No compression question (J, 2026-10-24): only the labelled control.
     expect(find.text('Compressed'), findsNothing);
     expect(find.textContaining('Original'), findsNothing);
-    expect(find.byTooltip('Send in HD'), findsOneWidget);
-    expect(find.byIcon(Icons.hd_outlined), findsOneWidget);
+    expect(find.byTooltip('Quality'), findsOneWidget);
+    expect(find.text('Standard'), findsOneWidget);
     expect(find.byTooltip('Send'), findsOneWidget);
     expect(find.byTooltip('Cancel'), findsOneWidget);
     final size = tester.getSize(find.byType(SendFileDialog));
@@ -672,18 +688,113 @@ void main() {
     expect(room.sent, isEmpty);
   });
 
-  testWidgets('toggling HD never reads the files again (MD-06)', (
+  testWidgets('changing the quality never reads the files again (MD-06)', (
     tester,
   ) async {
     final room = _MediaRoom(_MediaClient());
     final a = _CountingImage('a.png'), b = _CountingImage('b.png');
     await open(tester, room, files: [a, b]);
     final before = a.reads + b.reads;
-    await tester.tap(find.byTooltip('Send in HD'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.hd_rounded));
-    await tester.pumpAndSettle();
+    await choose(tester, 'HD');
+    await choose(tester, 'Standard');
+    await choose(tester, 'Original file');
     expect(a.reads + b.reads, before);
+  });
+
+  testWidgets('one sheet: three qualities, their sizes and the network', (
+    tester,
+  ) async {
+    final room = _MediaRoom(_MediaClient());
+    await open(tester, room, files: [_CountingImage()]);
+    await tester.tap(find.byTooltip('Quality'));
+    await tester.pumpAndSettle();
+    final rows = tester.widgetList<NotionChoiceRow>(
+      find.byType(NotionChoiceRow),
+    );
+    expect(rows.map((row) => row.title), ['Standard', 'HD', 'Original file']);
+    expect(rows.map((row) => row.selected), [true, false, false]);
+    final size = base64Decode(_pixelPng).length;
+    expect(rows.last.subtitle, contains('about $size Bytes'));
+    expect(
+      find.text(
+        'WhatsApp: HD photos up to 4096 px, HD video up to 1080p and 100 MB.',
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a network without files offers no original', (tester) async {
+    final room = _MediaRoom(_MediaClient())
+      ..state(bridgeFeaturesEventType, {
+        'file': {
+          'm.image': {
+            'mime_types': {'image/*': 2},
+          },
+          'm.file': {
+            'mime_types': {'*/*': -2},
+          },
+        },
+      }, key: 'fixture');
+    await open(tester, room, files: [_CountingImage()]);
+    await tester.tap(find.byTooltip('Quality'));
+    await tester.pumpAndSettle();
+    expect(find.text('HD'), findsOneWidget);
+    expect(find.text('Original file'), findsNothing);
+    expect(find.textContaining('doesn’t take original files'), findsOneWidget);
+  });
+
+  testWidgets('an original over the limit is refused with a smaller choice', (
+    tester,
+  ) async {
+    final echoes = OutgoingEcho.debugWriter = FakeEchoes();
+    addTearDown(() => OutgoingEcho.debugWriter = null);
+    final room = _MediaRoom(_MediaClient())
+      ..state(bridgeFeaturesEventType, {
+        'file': {
+          'm.image': {
+            'mime_types': {'image/*': 2},
+          },
+          'm.file': {
+            'mime_types': {'*/*': 2},
+            'max_size': 50,
+          },
+        },
+      }, key: 'fixture');
+    await open(tester, room, files: [_CountingImage()], asFiles: true);
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('WhatsApp takes up to 50 Bytes'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Choose HD or Standard'), findsOneWidget);
+    expect(find.text('Fictional caption'), findsOneWidget);
+    expect(echoes.events, isEmpty);
+    // The offered way out works.
+    await choose(tester, 'Standard');
+    await tester.tap(find.byTooltip('Send'));
+    await tester.pumpAndSettle();
+    expect(room.sent.single.msgtype, MessageTypes.Image);
+  });
+
+  testWidgets('an original whose location stays says so before sending', (
+    tester,
+  ) async {
+    OutgoingEcho.debugWriter = FakeEchoes();
+    addTearDown(() => OutgoingEcho.debugWriter = null);
+    final room = _MediaRoom(_MediaClient());
+    final heic = XFile.fromData(
+      Uint8List.fromList([
+        0, 0, 0, 24, ...'ftypheic'.codeUnits, ...List.filled(12, 0), //
+      ]),
+      name: 'photo.heic',
+      path: 'photo.heic',
+      mimeType: 'image/heic',
+    );
+    await open(tester, room, files: [heic], asFiles: true);
+    expect(find.textContaining('can’t remove the location'), findsOneWidget);
+    expect(find.textContaining('without location'), findsNothing);
   });
 
   testWidgets('photos are compressed for the network without asking (MD-01)', (
@@ -698,45 +809,43 @@ void main() {
     final sent = room.sent.single;
     expect(sent.msgtype, MessageTypes.Image);
     // The fixture is a WhatsApp chat: its standard side (wave 17 table).
-    expect(sent.shrink, _whatsapp.standard.photoMaxSide);
+    expect(
+      PhotoTarget.unpack(sent.shrink!).$1,
+      _whatsapp.standard.photoMaxSide,
+    );
+    expect(PhotoTarget.rules(sent.shrink!).pngAsJpeg, isTrue);
     expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('economy is per send, exclusive with HD, and avoids rereads', (
+  testWidgets('"Send smaller" in Settings makes Standard Economy', (
     tester,
   ) async {
     OutgoingEcho.debugWriter = FakeEchoes();
     addTearDown(() => OutgoingEcho.debugWriter = null);
+    SharedPreferences.setMockInitialValues({});
+    await AppSettings.init(loadWebConfigFile: false);
+    await AppSettings.personalSmallerMedia.setItem(true);
+    addTearDown(
+      () => AppSettings.store.remove(AppSettings.personalSmallerMedia.key),
+    );
     final room = _MediaRoom(_MediaClient());
-    final image = _CountingImage();
-    await open(tester, room, files: [image]);
-    final before = image.reads;
-    await tester.tap(find.byTooltip('Send with less data'));
+    await open(tester, room, files: [_CountingImage()]);
+    await tester.tap(find.byTooltip('Quality'));
     await tester.pumpAndSettle();
-    expect(
-      find.byTooltip('Economy on: photos up to 1280 px, video up to 480p'),
-      findsOneWidget,
+    expect(find.textContaining('Smaller, as set in Settings'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NotionChoiceRow),
+        matching: find.text('Standard'),
+      ),
     );
-    expect(image.reads, before);
-    await tester.tap(find.byTooltip('Send in HD'));
     await tester.pumpAndSettle();
-    expect(
-      find.byTooltip('Economy on: photos up to 1280 px, video up to 480p'),
-      findsNothing,
-    );
-    await tester.tap(find.byTooltip('Send with less data'));
-    await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.hd_outlined), findsOneWidget);
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
-    expect(room.sent.single.shrink, MediaQuality.photoEconomyMaxSide);
-    await tester.tap(find.text('Open attachments'));
-    await tester.pumpAndSettle();
     expect(
-      find.byTooltip('Economy on: photos up to 1280 px, video up to 480p'),
-      findsNothing,
+      PhotoTarget.unpack(room.sent.single.shrink!).$1,
+      MediaQuality.photoEconomyMaxSide,
     );
-    expect(find.byTooltip('Send with less data'), findsOneWidget);
   });
 
   testWidgets('HD sends photos at the network HD size, for this send only', (
@@ -746,44 +855,34 @@ void main() {
     addTearDown(() => OutgoingEcho.debugWriter = null);
     final room = _MediaRoom(_MediaClient());
     await open(tester, room, files: [_CountingImage()]);
-    await tester.tap(find.byTooltip('Send in HD'));
-    await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.hd_rounded), findsOneWidget);
-    final toggle = tester.widget<Semantics>(
-      find
-          .ancestor(
-            of: find.byIcon(Icons.hd_rounded),
-            matching: find.byWidgetPredicate(
-              (w) => w is Semantics && w.properties.toggled != null,
-            ),
-          )
-          .first,
-    );
-    expect(toggle.properties.toggled, isTrue);
+    await choose(tester, 'HD');
+    expect(find.text('HD'), findsOneWidget);
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(room.sent.single.msgtype, MessageTypes.Image);
-    expect(room.sent.single.shrink, _whatsapp.hd.photoMaxSide);
     expect(
-      MediaProfile.ofPhotoMaxSide(room.sent.single.shrink!),
-      MediaProfile.hd,
+      PhotoTarget.unpack(room.sent.single.shrink!).$1,
+      _whatsapp.hd.photoMaxSide,
     );
-    // The next preview starts without HD (never remembered).
+    // The next preview starts with Standard (never remembered).
     await tester.tap(find.text('Open attachments'));
     await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.hd_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.hd_rounded), findsNothing);
+    expect(find.text('Standard'), findsOneWidget);
+    expect(find.text('HD'), findsNothing);
   });
 
-  testWidgets('"File" sends the photo unchanged, as a file, no HD (MD-02)', (
+  testWidgets('"File" opens with the original, sent as a file (MD-02)', (
     tester,
   ) async {
     OutgoingEcho.debugWriter = FakeEchoes();
     addTearDown(() => OutgoingEcho.debugWriter = null);
     final room = _MediaRoom(_MediaClient());
     await open(tester, room, files: [_CountingImage()], asFiles: true);
-    expect(find.byTooltip('Send in HD'), findsNothing);
-    expect(find.textContaining('Sent as a file, unchanged'), findsOneWidget);
+    expect(find.text('Original file'), findsOneWidget);
+    expect(
+      find.textContaining('Sent as a file, not compressed, without location'),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     final sent = room.sent.single;
@@ -816,7 +915,7 @@ void main() {
       ],
     );
     expect(find.text('1 of 2'), findsOneWidget);
-    expect(find.byTooltip('Send in HD'), findsOneWidget);
+    expect(find.byTooltip('Quality'), findsOneWidget);
     expect(find.text('Compressed'), findsNothing);
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
@@ -825,16 +924,19 @@ void main() {
       MessageTypes.Video,
       MessageTypes.Image,
     ]);
-    expect(room.sent.last.shrink, _whatsapp.standard.photoMaxSide);
+    expect(
+      PhotoTarget.unpack(room.sent.last.shrink!).$1,
+      _whatsapp.standard.photoMaxSide,
+    );
   });
 
-  testWidgets('a plain file shows no HD chip and no quality question', (
+  testWidgets('a plain file shows no quality control and no question', (
     tester,
   ) async {
     final room = _MediaRoom(_MediaClient());
     await open(tester, room, files: [_file()]);
     expect(find.text('File'), findsOneWidget);
-    expect(find.byTooltip('Send in HD'), findsNothing);
+    expect(find.byTooltip('Quality'), findsNothing);
     expect(find.text('Compressed'), findsNothing);
   });
 

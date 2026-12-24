@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:chatloom/personal/media/editor/media_edit_plan.dart';
 import 'package:chatloom/personal/media/editor/media_editor_skin.dart';
+import 'package:chatloom/personal/media/exact_video_encoder.dart';
 import 'package:chatloom/personal/media/media_access.dart';
 import 'package:chatloom/personal/storage/storage_failure.dart';
 import 'package:chatloom/ui/notion/notion.dart';
@@ -12,7 +13,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pro_image_editor/pro_image_editor.dart';
 import 'package:pro_video_editor/pro_video_editor.dart' hide ColorFilter;
 import 'package:video_player/video_player.dart';
@@ -31,31 +31,13 @@ class EditedVideo {
   String get path => lease.file.path;
 }
 
-/// Plaintext renders of edited videos (one lease each), swept at startup.
-const editedVideoFolder = 'personal_media_edits';
-
 /// The plugin's own log level. Its Android side has no BuildConfig to tell
 /// a release build, so it logs at debug level, source paths included
 /// ("Processing clip 0: /data/…"); warnings and errors are enough.
 const _nativeLog = NativeLogLevel.warning;
 
-Future<MediaAccess>? _editsAccess;
-
-Future<ManagedMediaFile> _createEditLease() async {
-  final create = VideoEditorPage.debugCreateLease;
-  if (create != null) return create();
-  final access = _editsAccess ??= getTemporaryDirectory().then(
-    (temporary) => MediaAccess.open(
-      directory: Directory('${temporary.path}/$editedVideoFolder'),
-    ),
-  );
-  try {
-    return await (await access).createWriter(extension: '.mp4');
-  } catch (_) {
-    _editsAccess = null;
-    rethrow;
-  }
-}
+Future<ManagedMediaFile> _createEditLease() =>
+    (VideoEditorPage.debugCreateLease ?? createVideoRenderLease)();
 
 /// Whether videos can be edited here: the native trim/crop/export of
 /// `pro_video_editor` runs on Android, iOS and macOS only, the same

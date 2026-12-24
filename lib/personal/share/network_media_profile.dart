@@ -6,8 +6,13 @@
 /// Numbers: wave 17 hdresearch (`wave17-hdresearch-REPORT.md`, bridge code
 /// of mautrix-go v0.32 and the forks; official apps' published sizes).
 ///
-/// No bridge reads an "HD" flag: HD is only a larger prepared file. The
-/// exact original goes out as a file (`m.file`) from the attach menu.
+/// No bridge reads an "HD" flag: HD is only a larger prepared file.
+/// "Original file" goes out as a file (`m.file`), never encoded again.
+///
+/// Both halves of a row have the same size limit, so a long clip never comes
+/// out worse in HD than in Standard. Formats a bridge would convert itself
+/// (WhatsApp: PNG and WebP to JPEG q80, HEVC to 2 Mbit/s; Telegram: WebP to
+/// JPEG q75) are converted once, better, on the device.
 ///
 /// bridgev2 refuses an event whose `info.size` exceeds the chat's declared
 /// `max_size` (`com.beeper.room_features`, portal.go:1207), so
@@ -17,8 +22,6 @@
 ///
 /// Not verified (needs a real send): what Instagram and non-E2EE Messenger
 /// keep server-side (2048 px assumed); WhatsApp's own JPEG quality.
-/// Image byte caps (Telegram photo 10 MiB, Meta 8 MB) are not enforced:
-/// a 4096 px JPEG at q88–90 stays well below them.
 library;
 
 import 'dart:math' as math;
@@ -50,6 +53,14 @@ class NetworkMediaPreset implements MediaPreset {
   final int? videoMaxBytes;
   @override
   final int? videoAudioOverride;
+  @override
+  final int? photoMaxBytes;
+  @override
+  final bool photoPngAsJpeg;
+  @override
+  final bool photoWebpAsJpeg;
+  @override
+  final bool videoHevc;
 
   const NetworkMediaPreset({
     required this.label,
@@ -61,6 +72,10 @@ class NetworkMediaPreset implements MediaPreset {
     required this.videoSkipBitrate,
     this.videoMaxBytes,
     this.videoAudioOverride,
+    this.photoMaxBytes,
+    this.photoPngAsJpeg = false,
+    this.photoWebpAsJpeg = false,
+    this.videoHevc = false,
   });
 
   /// [base]'s numbers with the given overrides.
@@ -72,6 +87,9 @@ class NetworkMediaPreset implements MediaPreset {
     int? videoBitrate,
     int? videoSkipBitrate,
     int? videoMaxBytes,
+    int? photoMaxBytes,
+    bool? photoPngAsJpeg,
+    bool? photoWebpAsJpeg,
   }) : this(
          label: label ?? base.label,
          photoMaxSide: photoMaxSide ?? base.photoMaxSide,
@@ -82,6 +100,10 @@ class NetworkMediaPreset implements MediaPreset {
          videoSkipBitrate: videoSkipBitrate ?? base.videoSkipBitrate,
          videoMaxBytes: videoMaxBytes ?? base.videoMaxBytes,
          videoAudioOverride: base.videoAudioOverride,
+         photoMaxBytes: photoMaxBytes ?? base.photoMaxBytes,
+         photoPngAsJpeg: photoPngAsJpeg ?? base.photoPngAsJpeg,
+         photoWebpAsJpeg: photoWebpAsJpeg ?? base.photoWebpAsJpeg,
+         videoHevc: base.videoHevc,
        );
 
   @override
@@ -102,7 +124,11 @@ class NetworkMediaPreset implements MediaPreset {
       other.videoBitrate == videoBitrate &&
       other.videoSkipBitrate == videoSkipBitrate &&
       other.videoMaxBytes == videoMaxBytes &&
-      other.videoAudioOverride == videoAudioOverride;
+      other.videoAudioOverride == videoAudioOverride &&
+      other.photoMaxBytes == photoMaxBytes &&
+      other.photoPngAsJpeg == photoPngAsJpeg &&
+      other.photoWebpAsJpeg == photoWebpAsJpeg &&
+      other.videoHevc == videoHevc;
 
   @override
   int get hashCode => Object.hash(
@@ -115,6 +141,10 @@ class NetworkMediaPreset implements MediaPreset {
     videoSkipBitrate,
     videoMaxBytes,
     videoAudioOverride,
+    photoMaxBytes,
+    photoPngAsJpeg,
+    photoWebpAsJpeg,
+    videoHevc,
   );
 
   @override
@@ -163,6 +193,10 @@ NetworkMediaPreset _preset(
   required int bitrate,
   int? skipBitrate,
   int? maxBytes,
+  int? photoMaxBytes,
+  bool pngAsJpeg = false,
+  bool webpAsJpeg = false,
+  bool hevc = false,
 }) => NetworkMediaPreset(
   label: label,
   photoMaxSide: photo,
@@ -173,6 +207,10 @@ NetworkMediaPreset _preset(
   // A source this lean at the target size is kept (re-encoding only loses).
   videoSkipBitrate: skipBitrate ?? bitrate * 13 ~/ 10,
   videoMaxBytes: maxBytes,
+  photoMaxBytes: photoMaxBytes,
+  photoPngAsJpeg: pngAsJpeg,
+  photoWebpAsJpeg: webpAsJpeg,
+  videoHevc: hevc,
 );
 
 abstract final class NetworkMediaProfiles {
@@ -208,6 +246,9 @@ abstract final class NetworkMediaProfiles {
         video: _p720,
         bitrate: 2500 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
+        maxBytes: 100 * _mb,
+        pngAsJpeg: true,
+        webpAsJpeg: true,
       ),
       hd: _preset(
         'whatsapp-hd',
@@ -216,6 +257,8 @@ abstract final class NetworkMediaProfiles {
         video: _p1080,
         bitrate: 6000 * 1000,
         maxBytes: 100 * _mb,
+        pngAsJpeg: true,
+        webpAsJpeg: true,
       ),
     ),
     // Photos are re-encoded by Telegram (≤1280 and ≤2560 layers), videos
@@ -229,6 +272,8 @@ abstract final class NetworkMediaProfiles {
         video: _p720,
         bitrate: 2600 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
+        photoMaxBytes: 10 * _mib,
+        webpAsJpeg: true,
       ),
       hd: _preset(
         'telegram-hd',
@@ -236,6 +281,8 @@ abstract final class NetworkMediaProfiles {
         q: 92,
         video: _p1080,
         bitrate: 6800 * 1000,
+        photoMaxBytes: 10 * _mib,
+        webpAsJpeg: true,
       ),
     ),
     // Messenger over WhatsApp's E2EE transport: bytes kept, 100 MB.
@@ -248,6 +295,7 @@ abstract final class NetworkMediaProfiles {
         video: _p720,
         bitrate: 2500 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
+        maxBytes: 100 * _mb,
       ),
       hd: _preset(
         'messenger-e2ee-hd',
@@ -269,6 +317,7 @@ abstract final class NetworkMediaProfiles {
         bitrate: 2500 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
         maxBytes: 25 * _mb,
+        photoMaxBytes: 8 * _mb,
       ),
       hd: _preset(
         'messenger-hd',
@@ -277,6 +326,7 @@ abstract final class NetworkMediaProfiles {
         video: _p1080,
         bitrate: 5000 * 1000,
         maxBytes: 25 * _mb,
+        photoMaxBytes: 8 * _mb,
       ),
       fallbackVideoMaxBytes: 25 * _mb,
     ),
@@ -291,6 +341,7 @@ abstract final class NetworkMediaProfiles {
         bitrate: 2500 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
         maxBytes: 25 * _mb,
+        photoMaxBytes: 8 * _mb,
       ),
       hd: _preset(
         'instagram-hd',
@@ -299,6 +350,7 @@ abstract final class NetworkMediaProfiles {
         video: _p1080,
         bitrate: 5000 * 1000,
         maxBytes: 25 * _mb,
+        photoMaxBytes: 8 * _mb,
       ),
       fallbackVideoMaxBytes: 25 * _mb,
     ),
@@ -314,6 +366,7 @@ abstract final class NetworkMediaProfiles {
         video: 3840,
         bitrate: 8000 * 1000,
         skipBitrate: 1 << 40,
+        hevc: true,
       ),
     ),
     // Legacy Discord bridge: no room features; free accounts 20 MB per file
@@ -328,6 +381,7 @@ abstract final class NetworkMediaProfiles {
         bitrate: 2500 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
         maxBytes: 20 * _mb,
+        photoMaxBytes: 20 * _mb,
       ),
       hd: _preset(
         'discord-hd',
@@ -338,6 +392,7 @@ abstract final class NetworkMediaProfiles {
         bitrate: 6000 * 1000,
         skipBitrate: 1 << 40,
         maxBytes: 20 * _mb,
+        photoMaxBytes: 20 * _mb,
       ),
       fallbackVideoMaxBytes: 20 * _mb,
     ),
@@ -351,6 +406,7 @@ abstract final class NetworkMediaProfiles {
         video: _p720,
         bitrate: 2000 * 1000,
         skipBitrate: MediaQuality.videoSkipBitrate,
+        maxBytes: 100 * _mib,
       ),
       hd: _preset(
         'signal-hd',
@@ -396,9 +452,10 @@ abstract final class NetworkMediaProfiles {
   /// [fallback].
   static NetworkMediaProfile of(String? network) => table[network] ?? fallback;
 
-  /// The preset a send to [room] uses: Economy stays the global economy
-  /// profile, otherwise the network's standard or HD half; each clamped to
-  /// the limits [room]'s bridge declares.
+  /// The preset a send to [room] uses: Economy has the global economy
+  /// numbers with the network's formats and limits, otherwise the network's
+  /// standard or HD half; each clamped to the limits [room]'s bridge
+  /// declares.
   static MediaPreset presetFor(Room room, MediaProfile profile) {
     final row = ofRoom(room);
     return clampToDeclared(
@@ -413,10 +470,44 @@ abstract final class NetworkMediaProfiles {
     NetworkMediaProfile row,
     MediaProfile profile,
   ) => switch (profile) {
-    MediaProfile.economy => MediaProfile.economy,
+    MediaProfile.economy => _economy(row.standard),
     MediaProfile.standard => row.standard,
     MediaProfile.hd => row.hd,
   };
+
+  static MediaPreset _economy(MediaPreset standard) {
+    if (standard.videoMaxBytes == null &&
+        standard.photoMaxBytes == null &&
+        !standard.photoPngAsJpeg &&
+        !standard.photoWebpAsJpeg) {
+      return MediaProfile.economy;
+    }
+    return NetworkMediaPreset.of(
+      MediaProfile.economy,
+      videoMaxBytes: standard.videoMaxBytes,
+      photoMaxBytes: standard.photoMaxBytes,
+      photoPngAsJpeg: standard.photoPngAsJpeg,
+      photoWebpAsJpeg: standard.photoWebpAsJpeg,
+    );
+  }
+
+  /// A server limit under this can be smaller than one compressed photo.
+  static const _photoServerLimit = 50 * _mb;
+
+  /// [preset] on a server that takes at most [maxUploadSize] per file.
+  static MediaPreset within(MediaPreset preset, int maxUploadSize) {
+    final photo = preset.photoMaxBytes, video = preset.videoMaxBytes;
+    final clampPhoto =
+        maxUploadSize < _photoServerLimit &&
+        (photo == null || maxUploadSize < photo);
+    final clampVideo = video == null || maxUploadSize < video;
+    if (!clampPhoto && !clampVideo) return preset;
+    return NetworkMediaPreset.of(
+      preset,
+      photoMaxBytes: clampPhoto ? maxUploadSize : null,
+      videoMaxBytes: clampVideo ? maxUploadSize : null,
+    );
+  }
 
   /// [preset] within the declared [image] and [video] limits (`max_width`,
   /// `max_height`, `max_size`; [fallbackVideoMaxBytes] when no `max_size`
@@ -437,17 +528,25 @@ abstract final class NetworkMediaProfiles {
     final photoSide = side(image);
     final videoSide = side(video);
     final videoBytes = video?.limits['max_size'] ?? fallbackVideoMaxBytes;
+    final photoBytes = image?.limits['max_size'];
+    final clampPhotoBytes =
+        photoBytes != null &&
+        photoBytes < _photoServerLimit &&
+        (preset.photoMaxBytes == null || photoBytes < preset.photoMaxBytes!);
     final clampPhoto = photoSide != null && photoSide < preset.photoMaxSide;
     final clampVideo = videoSide != null && videoSide < preset.videoMaxSide;
     final clampBytes =
         videoBytes != null &&
         (preset.videoMaxBytes == null || videoBytes < preset.videoMaxBytes!);
-    if (!clampPhoto && !clampVideo && !clampBytes) return preset;
+    if (!clampPhoto && !clampVideo && !clampBytes && !clampPhotoBytes) {
+      return preset;
+    }
     return NetworkMediaPreset.of(
       preset,
       photoMaxSide: clampPhoto ? photoSide : null,
       videoMaxSide: clampVideo ? videoSide : null,
       videoMaxBytes: clampBytes ? videoBytes : null,
+      photoMaxBytes: clampPhotoBytes ? photoBytes : null,
     );
   }
 }

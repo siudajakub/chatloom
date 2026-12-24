@@ -5,11 +5,13 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:chatloom/pages/chat/events/outgoing_upload_progress.dart';
 import 'package:chatloom/personal/media/outgoing_media.dart';
 import 'package:chatloom/personal/media/upload_progress.dart';
 import 'package:chatloom/utils/resize_video.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
 import '../../notion/conversation_test_support.dart';
@@ -58,6 +60,15 @@ class _HangingClient extends http.BaseClient {
   }
 }
 
+/// The bubble's disc for [event].
+Widget _disc(Event event) => MaterialApp(
+  home: Scaffold(
+    body: Center(
+      child: OutgoingUploadOverlay(progress: uploadProgressOf(event)),
+    ),
+  ),
+);
+
 void main() {
   late FakeEchoes echoes;
   setUp(() {
@@ -65,6 +76,51 @@ void main() {
     UploadProgress.debugClear();
   });
   tearDown(() => OutgoingEcho.debugWriter = null);
+
+  testWidgets('a video shows how far its compression is, then only its ring', (
+    tester,
+  ) async {
+    final room = _Room(ConversationClient())..hold = true;
+    final prepared = Completer<void>();
+    late UploadTracker tracker;
+    final ticket = await OutgoingMedia.send(
+      room,
+      PendingVideoFile(
+        name: 'clip.mp4',
+        mimeType: 'video/mp4',
+        declaredSize: 3,
+      ),
+      txid: 'percent',
+      prepare: () async {
+        tracker = UploadProgress.current!;
+        await prepared.future;
+        return (MatrixVideoFile(bytes: Uint8List(3), name: 'clip.mp4'), null);
+      },
+      cancelPrepare: () async {},
+    );
+    unawaited(ticket.accepted.then((_) {}, onError: (Object _) {}));
+    await tester.pumpWidget(
+      _disc(Event.fromMatrixEvent(echoes.events['percent']!, room)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    final percent = find.byKey(const ValueKey('outgoing-compression-percent'));
+    expect(percent, findsNothing);
+    final disc = find.byKey(const ValueKey('outgoing-upload-overlay'));
+    final place = tester.getRect(disc);
+    tracker.prepare(.42);
+    await tester.pump();
+    expect(find.text('42%'), findsOneWidget);
+    expect(tester.getRect(disc), place, reason: 'the disc stays put');
+    expect(find.byTooltip('Cancel upload'), findsOneWidget);
+    tracker.prepare(null);
+    prepared.complete();
+    await tester.pump();
+    expect(percent, findsNothing);
+    room.gates.single.complete(r'$accepted');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
 
   test('an aborted send stops its running upload request', () async {
     final socket = _HangingClient();

@@ -5,8 +5,11 @@
 The existing voice/round settings page contains Data saver and Storage &
 cache. Deferred image originals show a static Load image action; tiny quote
 thumbnails retain their enclosing message action. Cached frames and separate
-thumbnails stay usable. Attachment previews offer Economy beside HD without
-changing Standard or resizing the preview. Cache actions preserve history,
+thumbnails stay usable. Attachment previews have one labelled quality button
+in the header (Standard, HD, Original file). It opens a sheet of
+`NotionChoiceRow`s with an estimated size each and one line about the
+network; it never opens by itself and is not remembered. Economy is the
+"Send smaller" switch on the settings page. Cache actions preserve history,
 keys and pending sends. Exact limits: `docs/media-resource-policy.md`.
 
 ## Inbox startup and freshness

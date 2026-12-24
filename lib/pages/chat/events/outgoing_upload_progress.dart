@@ -27,6 +27,7 @@ ValueListenable<double?> uploadProgressOf(Event event) =>
     OutgoingUploadProgress._(
       event,
       UploadProgress.of(event.transactionId ?? event.eventId),
+      UploadProgress.preparingOf(event.transactionId ?? event.eventId),
     );
 
 /// [uploadProgressOf]: the progress of one own upload and its event.
@@ -34,7 +35,10 @@ class OutgoingUploadProgress implements ValueListenable<double?> {
   final Event event;
   final ValueListenable<double?> _progress;
 
-  OutgoingUploadProgress._(this.event, this._progress);
+  /// 0..1 while the video is compressed on the device, before its upload.
+  final ValueListenable<double?> preparing;
+
+  OutgoingUploadProgress._(this.event, this._progress, this.preparing);
 
   @override
   double? get value => _progress.value;
@@ -114,7 +118,8 @@ class OutgoingUploadIndicator extends StatelessWidget {
 /// a scrim disc with the ring. It appears only after the loader grace, so
 /// a fast send never flashes it. While ChatLoom's own job sends the file it
 /// shows an "×" and a tap cancels the send ([cancelUpload]); otherwise
-/// (rounds) it takes no taps.
+/// (rounds) it takes no taps. While a video is compressed the percentage
+/// done stands under the disc; the ring fills only with the upload.
 class OutgoingUploadOverlay extends StatelessWidget {
   final ValueListenable<double?> progress;
 
@@ -160,18 +165,72 @@ class OutgoingUploadOverlay extends StatelessWidget {
       return IgnorePointer(child: NotionDelayedReveal(child: disc));
     }
     return NotionDelayedReveal(
-      child: Semantics(
-        button: true,
-        label: 'Cancel upload',
-        child: Tooltip(
-          message: 'Cancel upload',
-          child: NotionPressable(
-            scale: NotionMotion.pressIcon,
-            onTap: () => unawaited(cancelUpload(progress)),
-            child: disc,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          Semantics(
+            button: true,
+            label: 'Cancel upload',
+            child: Tooltip(
+              message: 'Cancel upload',
+              child: NotionPressable(
+                scale: NotionMotion.pressIcon,
+                onTap: () => unawaited(cancelUpload(progress)),
+                child: disc,
+              ),
+            ),
           ),
-        ),
+          // Outside the disc's own box, so the disc stays where it is when
+          // the percentage comes and goes.
+          Positioned(
+            top: NotionSize.touchTarget + NotionSpace.xxs,
+            left: -NotionSpace.md,
+            right: -NotionSpace.md,
+            child: IgnorePointer(
+              child: _CompressionPercent(progress: progress.preparing),
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+class _CompressionPercent extends StatelessWidget {
+  final ValueListenable<double?> progress;
+
+  const _CompressionPercent({required this.progress});
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<double?>(
+    valueListenable: progress,
+    builder: (context, value, _) {
+      if (value == null) return const SizedBox.shrink();
+      final percent = '${(value * 100).round()}%';
+      return Center(
+        child: DecoratedBox(
+          decoration: const ShapeDecoration(
+            shape: NotionShapes.pill,
+            color: NotionMediaColors.scrim,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: NotionSpace.xs,
+              vertical: NotionSpace.xxs,
+            ),
+            child: Text(
+              percent,
+              key: const ValueKey('outgoing-compression-percent'),
+              semanticsLabel: 'Compressing, $percent',
+              maxLines: 1,
+              style: NotionType.caption.copyWith(
+                color: NotionMediaColors.onScrim,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }

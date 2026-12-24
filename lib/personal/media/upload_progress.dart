@@ -15,6 +15,7 @@ import 'package:http/http.dart' as http;
 abstract final class UploadProgress {
   static final _zoneKey = Object();
   static final _values = <String, ValueNotifier<double?>>{};
+  static final _preparing = <String, ValueNotifier<double?>>{};
 
   /// Sends the user cancelled (MD-17): their uploads stop at once.
   static final _aborted = <String>{};
@@ -30,19 +31,30 @@ abstract final class UploadProgress {
 
   static double? valueOf(String transactionId) => _values[transactionId]?.value;
 
-  static ValueNotifier<double?> _notifier(String transactionId) {
+  /// 0..1 while a video is compressed on the device, null otherwise.
+  static ValueListenable<double?> preparingOf(String transactionId) =>
+      _notifier(transactionId, _preparing);
+
+  static ValueNotifier<double?> _notifier(
+    String transactionId, [
+    Map<String, ValueNotifier<double?>>? of,
+  ]) {
+    final values = of ?? _values;
     final notifier =
-        _values.remove(transactionId) ?? ValueNotifier<double?>(null);
-    _values[transactionId] = notifier;
-    while (_values.length > maxEntries) {
-      _values.remove(_values.keys.first);
+        values.remove(transactionId) ?? ValueNotifier<double?>(null);
+    values[transactionId] = notifier;
+    while (values.length > maxEntries) {
+      values.remove(values.keys.first);
     }
     return notifier;
   }
 
   /// Runs [body]; media uploads it makes report to [transactionId].
   static Future<T> track<T>(String transactionId, Future<T> Function() body) {
-    final tracker = UploadTracker._(_notifier(transactionId));
+    final tracker = UploadTracker._(
+      _notifier(transactionId),
+      _notifier(transactionId, _preparing),
+    );
     if (_aborted.contains(transactionId)) tracker._abort();
     _trackers[transactionId] = tracker;
     return runZoned(body, zoneValues: {_zoneKey: tracker}).whenComplete(() {
@@ -68,6 +80,7 @@ abstract final class UploadProgress {
   /// Clears the value once a send ended (sent, failed or cancelled).
   static void reset(String transactionId) {
     _values[transactionId]?.value = null;
+    _preparing[transactionId]?.value = null;
     _aborted.remove(transactionId);
   }
 
@@ -80,6 +93,7 @@ abstract final class UploadProgress {
   @visibleForTesting
   static void debugClear() {
     _values.clear();
+    _preparing.clear();
     _aborted.clear();
     _trackers.clear();
   }
@@ -87,10 +101,10 @@ abstract final class UploadProgress {
 
 /// Sums every upload of one send (file and thumbnail run concurrently).
 class UploadTracker {
-  final ValueNotifier<double?> _notifier;
+  final ValueNotifier<double?> _notifier, _preparing;
   final _parts = <Object, (int, int)>{};
   final _aborted = Completer<void>();
-  UploadTracker._(this._notifier);
+  UploadTracker._(this._notifier, this._preparing);
 
   /// Completes when the user cancelled this send.
   Future<void> get abortTrigger => _aborted.future;
@@ -98,6 +112,16 @@ class UploadTracker {
 
   void _abort() {
     if (!_aborted.isCompleted) _aborted.complete();
+  }
+
+  /// How far the compression is (0..1), null once it ended. Whole percents:
+  /// an encoder reports many times a second.
+  void prepare(double? done) {
+    if (done == null) {
+      _preparing.value = null;
+    } else if (done.isFinite && !aborted) {
+      _preparing.value = (done.clamp(0.0, 1.0) * 100).floor() / 100;
+    }
   }
 
   void update(Object part, int sent, int total) {

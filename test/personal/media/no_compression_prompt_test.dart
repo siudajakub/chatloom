@@ -2,8 +2,9 @@
 // J, 2026-10-24: sending media never asks whether to compress. Every entry
 // point (attach menu, gallery, camera, paste, drag and drop, sharing into
 // the app, merged person chat, keyboard-inserted images) compresses on the
-// device; the only choice is the small "HD" chip in the send preview, and
-// the original file is reachable only through the attach menu's "File".
+// device. The only choice is the labelled quality control of the send preview
+// (Standard, HD, Original file; 2026-12-24), which opens on a tap and never by
+// itself; only the attach menu's "File" opens the preview with the original.
 // These source checks keep a new entry point from bringing a prompt back;
 // the preview itself is covered by test/notion/attachment_flow_test.dart.
 import 'dart:io';
@@ -35,7 +36,8 @@ void main() {
     final forbidden = [
       RegExp(r'\binitialCompress\b'),
       RegExp(r"label:\s*'Compressed'"),
-      RegExp(r"'Original file'"),
+      // The one place that offers it, checked below.
+      RegExp(r"'Original file'(?!\);)"),
       RegExp(r"'Original · "),
       RegExp(r'\b(l10n|L10n\.of\(\w+\))\.compress\b'),
       RegExp(r'\b(l10n|L10n\.of\(\w+\))\.sendOriginal\b'),
@@ -51,7 +53,16 @@ void main() {
     expect(hits, isEmpty);
   });
 
-  test('in a chat only the attach menu "File" sends originals', () {
+  test('the quality sheet opens only from its own button', () {
+    final dialog = _read('lib/pages/chat/send_file_dialog.dart');
+    expect(RegExp(r'\b_chooseQuality\(').allMatches(dialog), hasLength(1));
+    expect(
+      RegExp(r'onQuality: _locked \? null : _chooseQuality').hasMatch(dialog),
+      isTrue,
+    );
+  });
+
+  test('in a chat only the attach menu "File" opens with originals', () {
     final chat = _read('lib/pages/chat/chat.dart');
     // The one caller that passes asFiles: the "File" picker (any type).
     expect(
@@ -77,7 +88,7 @@ void main() {
     expect(menu, contains('sendFileAction(type: FileType.media)'));
   });
 
-  test('in a merged chat only the attach menu "File" sends originals', () {
+  test('in a merged chat only the attach menu "File" opens with originals', () {
     final merged = _read('lib/personal/merged_chat_page.dart');
     final originals = RegExp(r'asFiles:\s*true').allMatches(merged).toList();
     expect(originals, hasLength(1));

@@ -4,12 +4,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:chatloom/pages/chat/recording_output_cleanup.dart';
+import 'package:chatloom/personal/media/exact_video_encoder.dart';
 import 'package:chatloom/personal/media/media_preparation_exception.dart';
 import 'package:chatloom/personal/media/media_quality.dart';
+import 'package:chatloom/personal/media/mp4_info.dart';
 import 'package:chatloom/personal/media/photo_encoder.dart';
+import 'package:chatloom/personal/media/upload_progress.dart';
 import 'package:chatloom/utils/platform_infos.dart';
+import 'package:chatloom/utils/size_string.dart';
 import 'package:cross_file/cross_file.dart';
 import 'package:flutter/foundation.dart';
 import 'package:light_compressor_v2/light_compressor_v2.dart';
@@ -47,13 +52,24 @@ class VideoPrepareJob {
   bool _cancelled = false;
   bool _running = false;
 
+  /// The running encode of [ExactVideoEncoder], when it is that one's turn.
+  String? _exactTask;
+
   bool get cancelled => _cancelled;
 
   Future<void> cancel() async {
     _cancelled = true;
+    if (_exactTask case final task?) await ExactVideoEncoder.cancel(task);
     if (_running) await LightCompressor().cancelCompression();
   }
 }
+
+/// An encoded copy of a video and how to remove it.
+typedef _Encoded = ({String path, Future<void> Function() remove});
+
+/// The least bitrate the usual compressor honours (`light_compressor_v2`:
+/// never under 2 Mbit/s, nor over the source's own).
+const _usualMinBitrate = 2000 * 1000;
 
 class VideoPrepareCancelled implements Exception {
   const VideoPrepareCancelled();
@@ -62,11 +78,17 @@ class VideoPrepareCancelled implements Exception {
 extension PrepareVideo on XFile {
   /// The video to send and its thumbnail, by [MediaQuality]'s profile:
   ///
-  /// - the source is probed first (size, rotation, bitrate, frame rate);
+  /// - the source is probed first (size, rotation, bitrate, frame rate,
+  ///   container and codecs);
   /// - with [compress] it is re-encoded by [profile]: 720p30 H.264 at
-  ///   ~2.5 Mbit/s by default, 1080p30 at ~5 Mbit/s for HD, unless it is
-  ///   already that lean ([VideoPlan]); a compressor failure leaves the
+  ///   ~2.5 Mbit/s by default, 1080p30 at ~5 Mbit/s for HD, less where the
+  ///   network's limit asks for it, unless it is already that lean and what
+  ///   the network takes ([VideoPlan]); a compressor failure leaves the
   ///   send retryable instead of uploading the original without consent;
+  /// - an encode that did not get smaller is sent only when the source could
+  ///   not go as it is; one over the limit is tried once more, smaller;
+  /// - the location and other private data are removed from what is sent,
+  ///   the source file is never changed;
   /// - width/height are the displayed size (a portrait clip stored rotated
   ///   is announced portrait), with the duration;
   /// - the thumbnail is the first frame at ≤ 800 px JPEG with a blurhash;
@@ -120,6 +142,8 @@ extension PrepareVideo on XFile {
             (source.height ?? 0) <= 0)) {
       throw const MediaPreparationException();
     }
+    final layout = await Mp4Info.of(this);
+    final compatible = _sendable(layout, profile);
     final plan = compress && source != null
         ? VideoPlan.decide(
             width: source.width,
@@ -128,21 +152,34 @@ extension PrepareVideo on XFile {
             bytes: sourceSize,
             bitrate: source.bitrate,
             frameRate: source.frameRate,
-            mimeType: source.mimeType ?? mimeType ?? lookupMimeType(path),
+            // The file itself says what it is; a name or a picker may not.
+            mimeType: layout == null
+                ? source.mimeType ?? mimeType ?? lookupMimeType(path)
+                : null,
+            compatible: compatible,
+            maxUploadSize: maxUploadSize,
             profile: profile,
           )
         : VideoPlan.keep;
-    String? output;
+    if (plan.tooLarge) throw _tooLarge(plan.maxBytes!);
+    _Encoded? output;
     var info = source;
     try {
       if (!plan.skip) {
-        output = await _compress(plan, job);
-        final outputSize = await XFile(output).length();
-        if (outputSize <= 0 || outputSize >= sourceSize) {
-          throw const MediaPreparationException();
-        }
+        output = await _encode(
+          plan,
+          job,
+          source: source!,
+          layout: layout,
+          // The source itself, if the encode turns out larger.
+          sourceSize: compatible && sourceSize <= (plan.maxBytes ?? sourceSize)
+              ? sourceSize
+              : null,
+        );
+      }
+      if (output != null) {
         try {
-          info = await LightCompressor().getMediaInfo(output);
+          info = await LightCompressor().getMediaInfo(output.path);
         } catch (_) {
           // The source's dimensions would incorrectly advertise 4K
           // after a 720p encode. Keep the planned stored frame size.
@@ -156,10 +193,10 @@ extension PrepareVideo on XFile {
         }
       }
       if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
-      final sendPath = output ?? path;
+      final sendPath = output?.path ?? path;
       final sendSize = output == null
           ? sourceSize
-          : await XFile(output).length();
+          : await XFile(output.path).length();
       if (sendSize > maxUploadSize) {
         throw FileTooBigMatrixException(sendSize, maxUploadSize);
       }
@@ -170,10 +207,14 @@ extension PrepareVideo on XFile {
       );
       final thumbnail = native ? await _thumbnail(sendPath) : null;
       if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
-      final bytes = output == null
-          ? await readAsBytes()
-          : await XFile(output).readAsBytes();
+      final bytes = await cleanVideoBytes(
+        await readOwned(output == null ? this : XFile(output.path)),
+        owned: true,
+      );
       if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
+      // Its location could not be told apart from the video: never sent
+      // silently.
+      if (bytes == null) throw const MediaPreparationException();
       return (
         MatrixVideoFile(
           bytes: bytes,
@@ -188,21 +229,131 @@ extension PrepareVideo on XFile {
         thumbnail,
       );
     } finally {
-      if (output != null) await _deleteCodecOutput(output);
+      await output?.remove();
     }
   }
 
-  /// The re-encoded copy's path. Failure never uploads the original.
-  Future<String> _compress(VideoPlan plan, VideoPrepareJob? job) async {
+  /// Whether the source may go out as it is: an MP4 with H.264 (HEVC only
+  /// where the network and its bridge pass it on) and AAC, whose private data
+  /// can be removed without an encode.
+  static bool _sendable(Mp4Info? layout, MediaPreset profile) =>
+      layout != null &&
+      layout.cleanable &&
+      !layout.quickTime &&
+      (layout.isH264 || (profile.videoHevc && layout.isHevc)) &&
+      layout.isAacOrSilent;
+
+  static MediaTooLargeException _tooLarge(int maxBytes) =>
+      MediaTooLargeException(
+        maxBytes,
+        'This video is too long for the '
+        '${maxBytes.sizeLabel} limit here, even compressed. '
+        'Trim it and send it again.',
+      );
+
+  /// The encode of [plan], or null when it did not get smaller and the source
+  /// of [sourceSize] bytes can go instead (null: it cannot).
+  Future<_Encoded?> _encode(
+    VideoPlan plan,
+    VideoPrepareJob? job, {
+    required MediaInfo source,
+    required Mp4Info? layout,
+    required int? sourceSize,
+  }) async {
+    var current = plan;
+    for (var attempt = 1; ; attempt++) {
+      final sourceRate = source.bitrate;
+      final usualFloor = sourceRate != null && sourceRate > 0
+          ? math.min(_usualMinBitrate, sourceRate)
+          : _usualMinBitrate;
+      _Encoded? output;
+      if (attempt > 1 || current.videoBitrate < usualFloor) {
+        output = await _encodeExact(current, job, source);
+        // The usual encoder may still land under the limit; it already had
+        // its turn on the second attempt.
+        if (output == null && attempt > 1) throw _tooLarge(plan.maxBytes!);
+      }
+      output ??= await _encodeUsual(current, job, layout);
+      var handedOver = false;
+      try {
+        final size = await XFile(output.path).length();
+        if (size <= 0) throw const MediaPreparationException();
+        if (sourceSize != null && size >= sourceSize) return null;
+        final limit = plan.maxBytes;
+        if (limit == null || size <= limit) {
+          handedOver = true;
+          return output;
+        }
+        final smaller = attempt == 1 ? current.smaller(size) : null;
+        if (smaller == null) throw _tooLarge(limit);
+        current = smaller;
+      } finally {
+        if (!handedOver) await output.remove();
+      }
+    }
+  }
+
+  /// [ExactVideoEncoder] at [plan]'s bitrate; null when this device cannot.
+  Future<_Encoded?> _encodeExact(
+    VideoPlan plan,
+    VideoPrepareJob? job,
+    MediaInfo source,
+  ) async {
+    if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
+    final task = 'send-${DateTime.now().microsecondsSinceEpoch}';
+    final tracker = UploadProgress.current;
+    job?._exactTask = task;
+    try {
+      final lease = await ExactVideoEncoder.encode(
+        source: path,
+        sourceWidth: source.width!,
+        plan: plan,
+        task: task,
+        onProgress: tracker?.prepare,
+      );
+      if (job?.cancelled ?? false) {
+        await lease.close();
+        throw const VideoPrepareCancelled();
+      }
+      return (path: lease.file.path, remove: lease.close);
+    } catch (e) {
+      if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
+      Logs().w('Exact video encode failed', e.runtimeType);
+      return null;
+    } finally {
+      job?._exactTask = null;
+      tracker?.prepare(null);
+    }
+  }
+
+  /// The usual compressor. Failure never uploads the original.
+  Future<_Encoded> _encodeUsual(
+    VideoPlan plan,
+    VideoPrepareJob? job,
+    Mp4Info? layout,
+  ) async {
+    if (job?.cancelled ?? false) throw const VideoPrepareCancelled();
     job?._running = true;
+    final tracker = UploadProgress.current;
+    // Only a send that shows a bubble listens to the encoder.
+    final progress = tracker == null
+        ? null
+        : LightCompressor().onProgressUpdated.listen(
+            (percent) => tracker.prepare(percent / 100),
+            onError: (Object _) {},
+          );
     try {
       final result = await LightCompressor().compressVideo(
         path: path,
         videoQuality: VideoQuality.medium,
         android: AndroidConfig(isSharedStorage: false),
         ios: IOSConfig(saveInGallery: false),
+        // Sound that is not AAC would be copied into the MP4 as it is.
         audio: switch (plan.profile.videoAudioOverride) {
           final bitrate? => AudioConfig(bitrate: bitrate),
+          null when layout != null && !layout.isAacOrSilent => AudioConfig(
+            bitrate: plan.profile.videoAudioBitrate,
+          ),
           null => null,
         },
         // A lean source would otherwise fail; the plan already decided.
@@ -223,7 +374,8 @@ extension PrepareVideo on XFile {
         throw const VideoPrepareCancelled();
       }
       if (result is OnSuccess && result.destinationPath != path) {
-        return result.destinationPath;
+        final output = result.destinationPath;
+        return (path: output, remove: () => _deleteCodecOutput(output));
       }
       throw const MediaPreparationException();
     } on VideoPrepareCancelled {
@@ -236,6 +388,8 @@ extension PrepareVideo on XFile {
       throw const MediaPreparationException();
     } finally {
       job?._running = false;
+      await progress?.cancel();
+      tracker?.prepare(null);
     }
   }
 

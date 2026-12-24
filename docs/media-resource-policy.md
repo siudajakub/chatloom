@@ -5,7 +5,10 @@ account keys or the bridge's encoding of existing uploads.
 
 ## Sending
 
-The attachment preview offers Economy, Standard (default) and HD per send:
+The attachment preview offers Standard (default), HD and Original file per
+send. "Send smaller" in Settings gives Standard the Economy sizes. General
+sizes; each network has its own row in
+`lib/personal/share/network_media_profile.dart`:
 
 | Profile | Photo | Video |
 |---|---|---|
@@ -16,8 +19,31 @@ The attachment preview offers Economy, Standard (default) and HD per send:
 Efficient files may pass through without another lossy encode. Transparent
 images retain transparency. Voice recording quality remains independent.
 Failed required image or large-video preparation no longer silently uploads
-the original. The failed bubble offers retry; sending original bytes is an
-explicit attachment-as-File action. The durable outbox retains the job.
+the original. The failed bubble offers retry. The durable outbox retains the
+job.
+
+Limits and formats:
+
+- The bridge's declared limits and the server's are checked before anything
+  appears in the chat, in every kind of chat. A refusal names both sizes and
+  what to do.
+- A long video gets the bitrate that fits the limit; size and frame rate
+  follow (1080p from 3.5 Mbit/s, 720p from 0.9, 480p from 0.4, else 360p at
+  24 fps). The result is measured; one over the limit is encoded once more,
+  smaller. HD is refused where it could not be sharper than Standard.
+- An encode larger than its source is sent only when the source cannot go
+  as it is (HEVC, MOV, over the limit); otherwise the source goes.
+- HEVC goes unchanged only to Slack in HD.
+- WhatsApp gets PNG and WebP photos as JPEG on white, Telegram WebP; their
+  bridges would convert them worse. A photo over the network's byte limit is
+  encoded again, then made smaller.
+
+Private data: the location, camera notes, motion clips and bytes appended to
+a file are removed from every photo, MP4 and MOV that is sent, by blanking or
+dropping them without another encode, also from an Original file. The source
+file is never changed. An original that cannot be cleaned this way (HEIC, RAW,
+WebM, a video with a text track) is named in the preview before sending. A
+document picked as a plain file (PDF, audio, archive) is sent as it is.
 
 Videos prepare one at a time. Photos decode at their target dimensions and
 encode off the UI isolate; the native frame is released before JPEG encoding.

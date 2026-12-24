@@ -170,6 +170,14 @@ class _SettingsMediaPageState extends State<SettingsMediaPage> {
               ),
             ],
           ],
+          const NotionSettingsSection('Photos & videos you send'),
+          _toggle(
+            AppSettings.personalSmallerMedia,
+            title: 'Send smaller',
+            subtitle:
+                'Standard quality means photos up to 1280 px and video in '
+                '480p. You can still choose HD',
+          ),
           const NotionSettingsSection('Media downloads'),
           _toggle(
             AppSettings.personalDataSaver,
@@ -202,7 +210,7 @@ class _SettingsMediaPageState extends State<SettingsMediaPage> {
           Padding(
             padding: const EdgeInsets.only(top: NotionSpace.md),
             child: Text(
-              'Changes apply to the next recording or download.',
+              'Changes apply to the next recording, send or download.',
               style: NotionType.caption.copyWith(color: secondary),
             ),
           ),
