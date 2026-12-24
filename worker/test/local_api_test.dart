@@ -579,6 +579,23 @@ void main() {
       },
     );
 
+    test('ignored chats and stored group defaults are named', () async {
+      final f = await Fixture.start();
+      f.put('org:!i', {'ignored': true});
+      f.put('network-policy:telegram', {
+        'groupPlacement': 'inbox',
+        'future': secret,
+      });
+      f.put('network-policy:slack', null, deleted: true);
+      final item = ((await f.ok('organization'))['items'] as List).single;
+      expect((item as Map)['placement'], 'ignored');
+      expect(await f.ok('networks'), {
+        'networks': [
+          {'network': 'telegram', 'groupPlacement': 'inbox'},
+        ],
+      });
+    });
+
     test('a page never exceeds the response limit', () async {
       final f = await Fixture.start();
       for (var i = 0; i < 60; i++) {

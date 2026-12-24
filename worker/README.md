@@ -76,6 +76,7 @@ Nothing else may open the worker's databases. `POST /v1/<op>` with a JSON object
 are left out and unknown request fields refused.
 
 * Reads: `status`, `organization {after?, limit?}`, `people {after?, limit?}`,
+  `networks` (stored defaults for groups),
   `conversation {roomId}`, `transcripts {roomId, limit?, before?}`,
   `transcript {roomId, eventId}`, `summaries {roomId?, limit?}`, `reminders`,
   `scheduled`. An absent `placement` means the network's default. `archived` is

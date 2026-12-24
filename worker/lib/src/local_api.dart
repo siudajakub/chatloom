@@ -32,6 +32,7 @@ class LocalApi {
     'status',
     'organization',
     'people',
+    'networks',
     'conversation',
     'transcripts',
     'transcript',
@@ -294,6 +295,9 @@ class LocalApi {
         return _organization(input);
       case 'people':
         return _peoplePage(input);
+      case 'networks':
+        input.end();
+        return _networks();
       case 'conversation':
         return _conversation(input);
       case 'transcripts':
@@ -407,7 +411,9 @@ class LocalApi {
     }
     if (metadata != null) {
       result.addAll({
-        'placement': ?metadata.placement?.name,
+        'placement': ?(metadata.ignored
+            ? ChatPlacement.ignored.name
+            : metadata.placement?.name),
         'archived': metadata.archived,
         if (metadata.archived && value is Map)
           'archivedAt': ?_millis(value['archivedAt']),
@@ -478,6 +484,28 @@ class LocalApi {
       last = entity;
     }
     return {'items': page, 'after': complete ? null : last};
+  }
+
+  /// Where groups of a network go by default, only for networks with a stored
+  /// choice; the apps' built-in defaults apply to the others.
+  _Json _networks() {
+    const prefix = 'network-policy:';
+    return {
+      'networks': [
+        for (final row in engine.store.metadataRowsWithPrefix(
+          prefix,
+          limit: 100,
+        ))
+          if (!row.deleted && row.value is Map)
+            {
+              'network': row.id.substring(prefix.length),
+              'groupPlacement': NetworkPreferences.fromJson(
+                Map<String, dynamic>.from(row.value as Map),
+                row.id.substring(prefix.length),
+              ).groupPlacement.name,
+            },
+      ],
+    };
   }
 
   /// Merged persons as the apps resolve them (personal_core), except that the
