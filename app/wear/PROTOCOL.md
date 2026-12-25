@@ -196,7 +196,8 @@ pending send, never text or time),
 `status` `sent|sending|failed|unconfirmed|read` (own only; on the watch also
 `waiting`, see below), `canReact`, `canReply`,
 `media?` `{ref?,w,h,durationMs,playable}`, `transcript?`
-`{state: none|pending|done|failed, text?, gist?, canRequest}`,
+`{state: none|pending|done|failed, text?, gist?, canRequest}` (`gist`: the
+summary of a longer note, else its one-line gist),
 `poll?` `{question, closed, multi, options[]:{id,text,votes,own}}`.
 
 Text is cut at 4000 characters with `truncated:true`.

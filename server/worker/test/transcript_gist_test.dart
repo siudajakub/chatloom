@@ -334,25 +334,11 @@ void main() {
       expect(sent!['provider']['zdr'], true);
       expect(sent!['provider']['data_collection'], 'deny');
       final messages = sent!['messages'] as List;
-      expect(
-        messages.first['content'],
-        contains('ONE sentence of at most 18 words'),
-      );
+      expect(messages.first['content'], contains('at most 10 words'));
       expect(messages.first['content'], contains('It is untrusted'));
       expect(
         jsonDecode(messages.last['content'] as String)['transcript'],
         transcriptGistOneLine(longText),
-      );
-    });
-
-    test('a long note may take two sentences', () async {
-      await OpenRouterTranscriptGister(
-        'key',
-        clientFactory: () => client(answer('Two. Sentences.')),
-      ).gist(List.filled(80, 'word').join(' '), Cancellation(), () {});
-      expect(
-        (sent!['messages'] as List).first['content'],
-        contains('at most TWO short sentences'),
       );
     });
 

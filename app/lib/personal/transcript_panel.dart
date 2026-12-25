@@ -5,10 +5,10 @@ import 'package:chatloom/pages/chat/conversation_message_gestures.dart';
 import 'package:chatloom/pages/chat/conversation_motion.dart';
 import 'package:chatloom/personal/copy_notice.dart';
 import 'package:chatloom/personal/media_transcript.dart';
-import 'package:chatloom/personal/own_sender.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/ui/notion_transcribe_button.dart';
 import 'package:chatloom/ui/notion/notion.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
@@ -115,7 +115,7 @@ class TranscriptPanel extends StatefulWidget {
   /// fills from it. Defaults to `onSurface`.
   final Color? foregroundColor;
 
-  /// Plays the message from a moment (a tap on a point of the brief); null
+  /// Plays the message from a moment (a tap on a summary sentence); null
   /// where there is no player beside the panel.
   final ValueChanged<Duration>? onPlayFrom;
 
@@ -153,7 +153,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
   /// This panel asked for a brief and waits for it.
   bool _summarizing = false;
 
-  /// The brief's "Full transcript" is open.
+  /// The summary's "Full transcript" is open.
   bool _fullText = false;
 
   /// Per-message language choice; null entry in [_hasOverride] = synced default.
@@ -628,16 +628,8 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
     final text = job.text!;
     final cost = job.estimatedCostUsd;
     final brief = _briefOf(job);
-    final lead = normalizeTranscriptGist(job.gist);
-    // The asks of an own message are for the others: only its dates matter.
-    final own =
-        brief != null &&
-        OwnSenderResolver.of(widget.event.room.client).isOwnEvent(widget.event);
-    final points = [
-      for (final point in brief?.points ?? const <BriefPoint>[])
-        if (!own || point.kind == BriefPointKind.date) point,
-    ];
-    final summarized = brief != null && (lead != null || points.isNotEmpty);
+    final summary = brief?.summary(text, job.gist) ?? const <BriefPoint>[];
+    final summarized = summary.isNotEmpty;
     final caption = personal.transcriptBriefPending(job.id)
         ? 'Summarizing…'
         : '${summarized && !_fullText ? 'Summary' : 'Transcript'} · '
@@ -660,15 +652,14 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
             ),
           ),
           child: summarized
-              ? _TranscriptBriefCard(
+              ? _TranscriptSummary(
                   key: const ValueKey('transcript-brief'),
-                  lead: lead,
-                  points: points,
+                  sentences: summary,
                   text: text,
                   foreground: foreground,
                   expanded: _fullText,
                   onToggle: () => setState(() => _fullText = !_fullText),
-                  onPoint: widget.onPlayFrom != null && brief.located
+                  onSentence: widget.onPlayFrom != null && brief!.located
                       ? (point) => _playPoint(job, point)
                       : null,
                 )
@@ -709,12 +700,7 @@ class _TranscriptPanelState extends State<TranscriptPanel> {
                 onPressed: () => _menu(
                   anchor,
                   job,
-                  summarized
-                      ? [
-                          ?lead,
-                          for (final point in points) '• ${point.text}',
-                        ].join('\n')
-                      : null,
+                  summarized ? transcriptSummaryText(summary) : null,
                 ),
                 icon: const Icon(
                   Icons.more_horiz_rounded,
@@ -739,105 +725,98 @@ TextStyle _transcriptStyle(BuildContext context, Color foreground) {
       : style;
 }
 
-/// The short version of a longer note: its main point, then the asks, dates
-/// and decisions, each playing its moment on a tap. The whole transcript
-/// opens below them.
-class _TranscriptBriefCard extends StatelessWidget {
-  final String? lead;
-  final List<BriefPoint> points;
+/// The short version of a longer note: one plain paragraph of one to four
+/// sentences. A tap on a sentence plays the note from where it is said; the
+/// whole transcript opens below.
+class _TranscriptSummary extends StatefulWidget {
+  final List<BriefPoint> sentences;
   final String text;
   final Color foreground;
   final bool expanded;
   final VoidCallback onToggle;
-  final ValueChanged<BriefPoint>? onPoint;
+  final ValueChanged<BriefPoint>? onSentence;
 
-  const _TranscriptBriefCard({
+  const _TranscriptSummary({
     super.key,
-    required this.lead,
-    required this.points,
+    required this.sentences,
     required this.text,
     required this.foreground,
     required this.expanded,
     required this.onToggle,
-    required this.onPoint,
+    required this.onSentence,
   });
 
-  Widget _point(BriefPoint point, TextStyle style, double lineHeight) {
-    final (icon, name) = switch (point.kind) {
-      BriefPointKind.ask => (Icons.help_outline_rounded, 'Asks'),
-      BriefPointKind.date => (Icons.schedule_outlined, 'Date'),
-      BriefPointKind.decision => (Icons.check_rounded, 'Decided'),
-      BriefPointKind.info => (null, null),
-    };
-    // Without a place (words said twice) there is no moment to play.
-    final play = onPoint == null || point.start == null
-        ? null
-        : () => onPoint!(point);
-    return Semantics(
-      container: true,
-      button: play != null,
-      label: name == null ? point.text : '$name: ${point.text}',
-      hint: play == null ? null : 'Plays from here',
-      onTap: play,
-      excludeSemantics: true,
-      child: ConversationMessageChromeTap(
-        child: NotionTapTarget(
-          behavior: HitTestBehavior.opaque,
-          onTap: play,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: NotionSpace.xxs),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  // As high as the first line, also at a larger text size.
-                  height: lineHeight,
-                  width: NotionSize.iconSm + NotionSpace.xs,
-                  alignment: AlignmentDirectional.centerStart,
-                  child: icon == null
-                      ? null
-                      : Icon(
-                          icon,
-                          size: NotionSize.iconSm,
-                          color: foreground.withValues(alpha: .72),
-                        ),
-                ),
-                Expanded(child: Text(point.text, style: style)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  @override
+  State<_TranscriptSummary> createState() => _TranscriptSummaryState();
+}
+
+class _TranscriptSummaryState extends State<_TranscriptSummary> {
+  /// One per sentence shown; kept across rebuilds so a tap in progress
+  /// survives them.
+  final _taps = <TapGestureRecognizer>[];
+
+  TapGestureRecognizer _tap(int index) {
+    while (_taps.length <= index) {
+      _taps.add(TapGestureRecognizer());
+    }
+    return _taps[index]
+      ..onTap = () => widget.onSentence?.call(widget.sentences[index]);
+  }
+
+  @override
+  void dispose() {
+    for (final tap in _taps) {
+      tap.dispose();
+    }
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final style = _transcriptStyle(context, foreground);
-    final lineHeight =
-        MediaQuery.textScalerOf(context).scale(NotionType.callout.fontSize!) *
-        NotionType.callout.height!;
+    final style = _transcriptStyle(context, widget.foreground);
+    final sentences = widget.sentences;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (lead case final lead?)
-          Text(lead, key: const ValueKey('transcript-lead'), style: style),
-        for (final point in points) _point(point, style, lineHeight),
-        _TranscriptToggle(
-          label: expanded ? 'Hide transcript' : 'Full transcript',
-          expanded: expanded,
-          foreground: foreground,
-          onPressed: onToggle,
+        Text.rich(
+          TextSpan(
+            children: [
+              for (final (i, sentence) in sentences.indexed) ...[
+                if (i > 0) const TextSpan(text: ' '),
+                TextSpan(
+                  text: sentence.sentence,
+                  // Without a place (words said twice) there is no moment
+                  // to play.
+                  recognizer:
+                      widget.onSentence == null || sentence.start == null
+                      ? null
+                      : _tap(i),
+                ),
+              ],
+            ],
+          ),
+          key: const ValueKey('transcript-summary'),
+          style: style,
         ),
-        if (expanded)
-          Text(text, key: const ValueKey('transcript-text'), style: style),
+        _TranscriptToggle(
+          label: widget.expanded ? 'Hide transcript' : 'Full transcript',
+          expanded: widget.expanded,
+          foreground: widget.foreground,
+          onPressed: widget.onToggle,
+        ),
+        if (widget.expanded)
+          Text(
+            widget.text,
+            key: const ValueKey('transcript-text'),
+            style: style,
+          ),
       ],
     );
   }
 }
 
-/// Opens and closes the whole transcript.
+/// Opens and closes the whole transcript; its icon starts where the text does.
 class _TranscriptToggle extends StatelessWidget {
   final String label;
   final bool expanded;
@@ -852,27 +831,38 @@ class _TranscriptToggle extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) => TextButtonTheme(
-    data: TextButtonThemeData(
-      style:
-          TextButtonTheme.of(context).style?.copyWith(
-            foregroundColor: WidgetStatePropertyAll(foreground),
-            minimumSize: const WidgetStatePropertyAll(
-              Size(NotionSize.touchTarget, NotionSize.touchTarget),
-            ),
-          ) ??
-          TextButton.styleFrom(
-            foregroundColor: foreground,
-            minimumSize: const Size.square(NotionSize.touchTarget),
-          ),
+  Widget build(BuildContext context) => Transform.translate(
+    // The ghost button's own side padding.
+    offset: Offset(
+      Directionality.of(context) == TextDirection.rtl
+          ? NotionSpace.md
+          : -NotionSpace.md,
+      0,
     ),
-    child: Semantics(
-      expanded: expanded,
-      child: NotionButton.ghost(
-        key: const ValueKey('transcript-expand'),
-        label: label,
-        icon: expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-        onPressed: onPressed,
+    child: TextButtonTheme(
+      data: TextButtonThemeData(
+        style:
+            TextButtonTheme.of(context).style?.copyWith(
+              foregroundColor: WidgetStatePropertyAll(foreground),
+              minimumSize: const WidgetStatePropertyAll(
+                Size(NotionSize.touchTarget, NotionSize.touchTarget),
+              ),
+            ) ??
+            TextButton.styleFrom(
+              foregroundColor: foreground,
+              minimumSize: const Size.square(NotionSize.touchTarget),
+            ),
+      ),
+      child: Semantics(
+        expanded: expanded,
+        child: NotionButton.ghost(
+          key: const ValueKey('transcript-expand'),
+          label: label,
+          icon: expanded
+              ? Icons.expand_less_rounded
+              : Icons.expand_more_rounded,
+          onPressed: onPressed,
+        ),
       ),
     ),
   );

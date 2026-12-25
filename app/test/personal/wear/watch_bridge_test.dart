@@ -22,6 +22,7 @@ import 'package:chatloom/personal/wear/watch_transport.dart';
 import 'package:chatloom/utils/client_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:matrix/matrix.dart';
+import 'package:personal_core/personal_core.dart';
 
 import '../outgoing_media_support.dart';
 import 'watch_test_support.dart';
@@ -816,6 +817,53 @@ void main() {
       expect(file.existed, isTrue);
       expect(File(file.path).existsSync(), isFalse);
       expect(room.readMarkers, isEmpty);
+    });
+
+    test('a longer voice note carries its whole summary', () async {
+      final voice = room.message(
+        r'$voice',
+        '',
+        minute: 52,
+        content: {
+          'msgtype': MessageTypes.Audio,
+          'body': 'voice.ogg',
+          'url': 'mxc://example.invalid/voice',
+          'info': {'mimetype': 'audio/ogg', 'duration': 2000, 'size': 14},
+          'org.matrix.msc3245.voice': <String, Object?>{},
+        },
+      );
+      final personal = phone.personal;
+      final id = personal.transcriptId(voice);
+      const words = 'Please send the gate code to the driver today';
+      Future<Object?> shown(TranscriptBrief? brief) async {
+        personal.transcripts[id] = TranscriptionJob(
+          id: id,
+          source: SourceEventRef(
+            conversation: personal.ref(room),
+            eventId: voice.eventId,
+          ),
+          state: JobState.done,
+          text: words,
+          gist: 'Gate code',
+          brief: brief?.encode(),
+        );
+        final page = await phone.ok('messages', params: {'chatId': chatId});
+        final sent = (page['messages']! as List).cast<Map>().singleWhere(
+          (m) => m['id'] == voice.eventId,
+        );
+        return (sent['transcript'] as Map)['gist'];
+      }
+
+      expect(await shown(null), 'Gate code');
+      expect(
+        await shown(
+          TranscriptBrief.of(words, const [
+            BriefPoint(kind: BriefPointKind.info, text: 'Asks for the code'),
+            BriefPoint(kind: BriefPointKind.info, text: 'It is for today.'),
+          ], prose: true),
+        ),
+        'Asks for the code. It is for today.',
+      );
     });
 
     test('a transcript is only asked for where the phone offers one', () async {

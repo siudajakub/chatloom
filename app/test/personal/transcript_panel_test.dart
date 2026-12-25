@@ -932,24 +932,24 @@ void main() {
         'wait there today. They will come on Tuesday around ten, the driver '
         'was quite sure about it. We are staying with the grey tiles, that is '
         'settled. Please send the gate code to the driver.';
-    const lead = 'Garage delivery moved.';
-    BriefPoint point(BriefPointKind kind, String label, String quote) {
+    const lead = 'Garage delivery';
+    BriefPoint point(String label, String quote) {
       final start = text.indexOf(quote);
       return BriefPoint(
-        kind: kind,
+        kind: BriefPointKind.info,
         text: label,
         start: start,
         end: start + quote.length,
-        when: kind == BriefPointKind.date ? 'Tuesday around ten' : null,
       );
     }
 
+    const first = 'Nobody needs to wait today.';
+    const second = 'Asks you to send the gate code.';
+    const summary = '$first $second';
     final record = TranscriptBrief.of(text, [
-      point(BriefPointKind.ask, 'Send the gate code', 'send the gate code'),
-      point(BriefPointKind.date, 'Delivery on Tuesday', 'come on Tuesday'),
-      point(BriefPointKind.decision, 'Grey tiles', 'the grey tiles'),
-      point(BriefPointKind.info, 'No need to wait', 'nobody needs to wait'),
-    ])!.encode();
+      point(first, 'nobody needs to wait'),
+      point(second, 'send the gate code'),
+    ], prose: true)!.encode();
     final toggle = find.byKey(const ValueKey('transcript-expand'));
 
     void done(Event event, {Object? brief, String body = text}) =>
@@ -963,19 +963,22 @@ void main() {
           durationSeconds: 40,
         );
 
-    testWidgets('shows the points; one tap opens the whole text', (
+    testWidgets('shows one paragraph; one tap opens the whole text', (
       tester,
     ) async {
       final semantics = tester.ensureSemantics();
       done(voice, brief: record);
       await pump(tester, width: 320);
-      expect(find.text(lead), findsOneWidget);
-      expect(find.text('Send the gate code'), findsOneWidget);
-      expect(find.text('No need to wait'), findsOneWidget);
-      expect(find.byIcon(Icons.help_outline_rounded), findsOneWidget);
-      expect(find.byIcon(Icons.schedule_outlined), findsOneWidget);
-      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
-      expect(find.bySemanticsLabel('Asks: Send the gate code'), findsOneWidget);
+      expect(find.text(summary), findsOneWidget);
+      expect(find.textContaining(lead), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('transcript-brief')),
+          matching: find.byType(Icon),
+        ),
+        findsOneWidget,
+        reason: 'only the arrow of Full transcript',
+      );
       expect(find.text('Summary · EN'), findsOneWidget);
       expect(find.text(text), findsNothing);
       expect(find.text('Full transcript'), findsOneWidget);
@@ -983,7 +986,7 @@ void main() {
       await tester.tap(toggle);
       await settle(tester);
       expect(find.text(text), findsOneWidget);
-      expect(find.text(lead), findsOneWidget);
+      expect(find.text(summary), findsOneWidget);
       expect(find.text('Transcript · EN'), findsOneWidget);
       await tester.tap(toggle);
       await settle(tester);
@@ -1010,13 +1013,13 @@ void main() {
       }
     });
 
-    testWidgets('a point plays its moment, a little early', (tester) async {
+    testWidgets('a sentence plays its moment, a little early', (tester) async {
       final played = <Duration>[];
       done(voice, brief: record);
       await pump(tester, width: 320, onPlayFrom: played.add);
-      await tester.tap(find.text('No need to wait'));
+      await tester.tapOnText(find.textRange.ofSubstring(first));
       await settle(tester);
-      await tester.tap(find.text('Send the gate code'));
+      await tester.tapOnText(find.textRange.ofSubstring(second));
       await settle(tester);
       expect(played, hasLength(2));
       expect(played.first, lessThan(played.last));
@@ -1024,23 +1027,23 @@ void main() {
       expect(played.last, lessThan(const Duration(seconds: 40)));
     });
 
-    testWidgets('a point without a place is shown but does not play', (
+    testWidgets('a sentence without a place is shown but does not play', (
       tester,
     ) async {
       final played = <Duration>[];
       done(
         voice,
         brief: TranscriptBrief.of(text, const [
-          BriefPoint(kind: BriefPointKind.ask, text: 'Said twice'),
-        ])!.encode(),
+          BriefPoint(kind: BriefPointKind.ask, text: 'Said twice.'),
+        ], prose: true)!.encode(),
       );
       await pump(tester, width: 320, onPlayFrom: played.add);
-      await tester.tap(find.text('Said twice'), warnIfMissed: false);
+      await tester.tap(find.text('Said twice.'), warnIfMissed: false);
       await settle(tester);
       expect(played, isEmpty);
     });
 
-    testWidgets('points of a preview are shown but do not play', (
+    testWidgets('sentences of a preview are shown but do not play', (
       tester,
     ) async {
       final played = <Duration>[];
@@ -1050,29 +1053,26 @@ void main() {
         body: 'Hi, it is about$transcriptPreviewSuffix',
       );
       await pump(tester, width: 320, onPlayFrom: played.add);
-      await tester.tap(find.text('Send the gate code'), warnIfMissed: false);
+      await tester.tap(find.text(summary), warnIfMissed: false);
       await settle(tester);
       expect(played, isEmpty);
-      expect(find.text('Send the gate code'), findsOneWidget);
+      expect(find.text(summary), findsOneWidget);
     });
 
-    testWidgets('an own note keeps its main point and dates', (tester) async {
-      final own = room.message(
-        r'$own',
-        'voice.ogg',
-        outgoing: true,
-        content: {
-          'msgtype': MessageTypes.Audio,
-          'body': 'voice.ogg',
-          'url': 'mxc://example.invalid/own',
-        },
+    testWidgets('an older record shows its gist, not its points', (
+      tester,
+    ) async {
+      done(
+        voice,
+        brief: TranscriptBrief.of(text, const [
+          BriefPoint(kind: BriefPointKind.ask, text: 'Send the gate code'),
+          BriefPoint(kind: BriefPointKind.info, text: 'No need to wait'),
+        ])!.encode(),
       );
-      done(own, brief: record);
-      await pump(tester, events: [own], width: 320);
-      expect(find.text(lead), findsOneWidget);
-      expect(find.text('Delivery on Tuesday'), findsOneWidget);
-      expect(find.text('Send the gate code'), findsNothing);
-      expect(find.text('Grey tiles'), findsNothing);
+      await pump(tester, width: 320);
+      expect(find.text('$lead.'), findsOneWidget);
+      expect(find.textContaining('gate code'), findsNothing);
+      expect(find.byIcon(Icons.help_outline_rounded), findsNothing);
     });
 
     testWidgets('fits a narrow bubble at twice the text size', (tester) async {
@@ -1100,7 +1100,7 @@ void main() {
       personal.pendingBriefs.clear();
       done(voice, brief: record);
       await settle(tester);
-      expect(find.text('Send the gate code'), findsOneWidget);
+      expect(find.text(summary), findsOneWidget);
       expect(find.text('Summary · EN'), findsOneWidget);
       expect(find.textContaining('Couldn’t summarize'), findsNothing);
       await tester.tap(menu);

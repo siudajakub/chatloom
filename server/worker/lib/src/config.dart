@@ -43,7 +43,7 @@ class WorkerConfig {
   /// one paid transcription only, preserving existing operator configs.
   final TranscriptionModel? transcriptionTimingModel;
 
-  /// A one- or two-sentence gist of every finished transcript for reply
+  /// A gist (one short sentence) of every finished transcript for reply
   /// quotes (`transcriptGists`, default on; needs the OpenRouter key). One
   /// small paid request per transcript longer than a short phrase, counted
   /// in an automatic job's daily budget.

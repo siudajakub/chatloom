@@ -2,7 +2,8 @@
 
 /// The gist of a transcript: the cue a reply quote shows under "Voice
 /// message" so the reader knows which voice note a reply answers without
-/// playing it (2026-11-13). Rules shared by the worker, which writes it,
+/// playing it (2026-11-13): one short sentence, never the summary of the note
+/// (that is its brief, `transcript_brief.dart`). Rules shared by the worker, which writes it,
 /// and the app, which shows it or falls back to the transcript itself.
 library;
 
@@ -11,9 +12,6 @@ library;
 /// no model request.
 const transcriptGistVerbatimMaxWords = 14;
 const transcriptGistVerbatimMaxChars = 100;
-
-/// Up to this many words the gist is one sentence; longer notes get two.
-const transcriptGistOneSentenceMaxWords = 60;
 
 /// Hard cap on a stored gist; anything longer is rejected, not cut.
 const transcriptGistMaxChars = 240;
@@ -39,10 +37,6 @@ String? transcriptGistVerbatim(String text) {
   }
   return line;
 }
-
-/// How many sentences the model may use for [text]: 1 or 2.
-int transcriptGistSentences(String text) =>
-    transcriptGistWordCount(text) <= transcriptGistOneSentenceMaxWords ? 1 : 2;
 
 /// A stored or generated gist as shown: one line, without wrapping quotes;
 /// null when [value] is not a usable gist (missing, empty, too long).

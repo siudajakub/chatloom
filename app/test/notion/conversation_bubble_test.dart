@@ -521,7 +521,7 @@ void main() {
     const gist =
         'Cabin near Zakopane for Saturday, 900 zł; bring the board games, '
         'Marek picks up the keys before six. One more line that is far too '
-        'long to fit the three lines a voice quote may use for its gist.';
+        'long to fit the two lines a voice quote may use for its gist.';
     await tester.pumpWidget(
       host(
         const SizedBox(

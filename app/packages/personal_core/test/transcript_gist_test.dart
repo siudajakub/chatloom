@@ -29,11 +29,6 @@ void main() {
     );
   });
 
-  test('one sentence for a short note, two for a longer one', () {
-    expect(transcriptGistSentences(List.filled(60, 'a').join(' ')), 1);
-    expect(transcriptGistSentences(List.filled(61, 'a').join(' ')), 2);
-  });
-
   test('a stored gist is one line without wrapping quotes, or nothing', () {
     expect(normalizeTranscriptGist('"Domek,\n900 zł."'), 'Domek, 900 zł.');
     expect(normalizeTranscriptGist('„Domek”'), 'Domek');

@@ -170,17 +170,17 @@ A quote of a transcribed voice note or round video (`ReplyContent`) passes
 `detail:`: "Voice message" / "Video message" becomes a one-line footnote
 label in w600 and the worker's gist (`TranscriptionJob.gist`; the
 transcript itself while there is none) follows in up to
-`quoteDetailMaxLines` 3 callout lines, so the reader knows which note a
+`quoteDetailMaxLines` 2 callout lines, so the reader knows which note a
 reply answers without playing it. Nothing is requested for a quote; without
 a transcript the quote stays the plain label.
 
 A transcript of more than 40 words with a worker brief
-(`TranscriptionJob.brief`) opens as a short card in `TranscriptPanel`: the gist
-as its first line, then up to five points with an `iconSm` glyph (question =
-asks, clock = date, check = decided, none = other facts), all callout, no
-colours or boxes of their own. Tapping a point plays the note from there (only
-beside a player). "Full transcript" opens the text below in one tap. Own notes
-show only the gist and dates. Without a brief the transcript looks as before.
+(`TranscriptionJob.brief`) opens as its summary in `TranscriptPanel`: one plain
+callout paragraph of one to four sentences by the length of the note
+(`transcriptSummarySentences`), no icons, bullets or gist line. Tapping a
+sentence plays the note from there (only beside a player). "Full transcript"
+opens the text below in one tap. Older records (gist and loose points) are cut
+to the same number of sentences. Without a brief the transcript looks as before.
 
 Reactions follow Messenger: one pill per emoji (`NotionReactionChip`, no
 square frame) in `NotionReactionOverlap`, which lifts the row over the

@@ -23,7 +23,7 @@ class MediaTranscript {
 
   final String text;
 
-  /// The worker's one- or two-sentence cue of [text] for reply quotes.
+  /// The worker's short one-line cue of [text] for reply quotes.
   final String? gist;
 
   /// What a reply quote shows of this transcript: the gist, else the text.

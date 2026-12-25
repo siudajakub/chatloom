@@ -174,7 +174,7 @@ Widget _bubbles({
 
     if (voice) {
       // Replies to voice notes: the label, then the worker's gist (a long
-      // one is cut at three lines); a short note quotes itself.
+      // one is cut at two lines); a short note quotes itself.
       return Scaffold(
         backgroundColor: background,
         body: SafeArea(

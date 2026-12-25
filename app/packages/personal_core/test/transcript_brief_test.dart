@@ -77,6 +77,49 @@ void main() {
     expect(transcriptWantsBrief(List.filled(41, 'tak').join(' ')), isTrue);
   });
 
+  test('the summary grows with the note, to four sentences at most', () {
+    int sentences(int words) =>
+        transcriptSummarySentences(List.filled(words, 'tak').join(' '));
+    expect([41, 100, 101, 280, 281, 560, 561, 5000].map(sentences), [
+      1, 1, 2, 2, 3, 3, 4, 4, //
+    ]);
+  });
+
+  test('a prose summary is its sentences, without the gist', () {
+    final brief = TranscriptBrief.of(_text, [
+      _point('Wyślij kierowcy kod', text: 'Prosi o kod do bramy'),
+    ], prose: true)!;
+    final read = TranscriptBrief.tryParse(
+      jsonDecode(jsonEncode(brief.asReused().encode())),
+      text: _text,
+    )!;
+    expect(read.prose, isTrue);
+    expect(read.reused, isTrue);
+    expect(
+      transcriptSummaryText(read.summary(_text, 'Kod do bramy')),
+      'Prosi o kod do bramy.',
+    );
+  });
+
+  test('an older record is cut to the same length, its gist first', () {
+    final brief = TranscriptBrief.of(_text, [
+      _point('Wyślij kierowcy kod', text: 'Wyślij kod!'),
+      _point('do bramy', text: 'Brama'),
+    ])!;
+    expect(brief.prose, isFalse);
+    expect(brief.encode().containsKey('prose'), isFalse);
+    expect(transcriptSummaryText(brief.summary(_text, 'Dostawa')), 'Dostawa.');
+    final long = List.filled(150, 'tak').join(' ');
+    expect(
+      transcriptSummaryText(brief.summary(long, 'Dostawa')),
+      'Dostawa. Wyślij kod!',
+    );
+    expect(
+      transcriptSummaryText(brief.summary(long, null)),
+      'Wyślij kod! Brama.',
+    );
+  });
+
   test('a brief survives its record', () {
     final brief = TranscriptBrief.of(_text, [
       _point('Wyślij kierowcy kod'),
@@ -203,7 +246,7 @@ void main() {
           when: 'ż' * transcriptBriefWhenMaxChars,
         ),
     ])!;
-    expect(full.points, hasLength(4));
+    expect(full.points, hasLength(3));
     expect(full.points.first.text, startsWith('0'));
     expect(
       utf8.encode(jsonEncode(full.asReused().encode())).length,

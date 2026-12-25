@@ -26,19 +26,15 @@ const note =
     'sure about it. We are staying with the grey tiles, that is settled. One '
     'more thing: please send the gate code to the driver, he has no way in.';
 
-/// Points of a good answer about [note].
+/// Sentences of an answer about [note]; it is short, so only one is kept.
 const goodPoints = [
   {
-    'kind': 'ask',
-    'text': 'Send the gate code to the driver',
+    'text': 'Asks you to send the gate code to the driver.',
     'quote': 'Send the gate-code to the driver',
-    'when': 'today',
   },
   {
-    'kind': 'date',
-    'text': 'Delivery on Tuesday around ten',
+    'text': 'The delivery comes on Tuesday around ten.',
     'quote': 'come on Tuesday, around ten',
-    'when': 'Tuesday around ten',
   },
 ];
 
@@ -193,22 +189,19 @@ void main() {
     await target.waitForIdle();
   }
 
-  PersonalOperation request(
-    String id,
-    String event, {
-    String? op,
-  }) => PersonalOperation(
-    opId: op ?? 'request-$id',
-    kind: 'transcript.request',
-    entityId: id,
-    baseRevision: store.job(id)?['revision'] as int? ?? 0,
-    createdAt: now,
-    payload: TranscriptionJob(
-      id: id,
-      source: sourceOf(event),
-      state: JobState.queued,
-    ).toJson(),
-  );
+  PersonalOperation request(String id, String event, {String? op}) =>
+      PersonalOperation(
+        opId: op ?? 'request-$id',
+        kind: 'transcript.request',
+        entityId: id,
+        baseRevision: store.job(id)?['revision'] as int? ?? 0,
+        createdAt: now,
+        payload: TranscriptionJob(
+          id: id,
+          source: sourceOf(event),
+          state: JobState.queued,
+        ).toJson(),
+      );
   PersonalOperation briefRequest(String id, String op) => PersonalOperation(
     opId: op,
     kind: 'transcript.brief',
@@ -252,13 +245,15 @@ void main() {
         published.brief,
         text: published.text!,
       )!;
-      expect(brief.points.map((p) => p.kind.name), ['ask', 'date']);
+      expect(brief.prose, isTrue);
+      expect(
+        transcriptSummaryText(brief.summary(published.text!, published.gist)),
+        'Asks you to send the gate code to the driver.',
+      );
       expect(
         note.substring(brief.points.first.start!, brief.points.first.end),
         'send the gate code to the driver',
       );
-      expect(brief.points.first.when, isNull, reason: 'only dates carry it');
-      expect(brief.points.last.when, 'Tuesday around ten');
       expect(brief.reused, isFalse);
     });
 
@@ -273,7 +268,7 @@ void main() {
 
     test('a bad brief leaves the gist and the transcript', () async {
       gister.points = [
-        {'kind': 'ask', 'text': 'Pay 500', 'quote': 'please pay five hundred'},
+        {'text': 'Pay 500', 'quote': 'please pay five hundred'},
       ];
       engine.accept(request('t', r'$t'));
       await run();
@@ -335,7 +330,7 @@ void main() {
       expect((transcriber.calls, gister.descriptions), (1, 1));
       expect(briefOf('a')!.reused, isFalse);
       expect(briefOf('b')!.reused, isTrue);
-      expect(briefOf('b')!.points, hasLength(2));
+      expect(briefOf('b')!.points, hasLength(1));
     });
 
     test('a deleted message takes its brief along', () async {
@@ -378,10 +373,8 @@ void main() {
       final points = [
         for (var i = 0; i < 5; i++)
           {
-            'kind': 'date',
             'text': '$i${'ż' * (transcriptBriefPointMaxChars - 1)}',
             'quote': 'słowo$i słowo słowo',
-            'when': 'słowo$i ${'ż' * 40}',
           },
       ];
       final head = [
@@ -443,7 +436,7 @@ void main() {
       expect(result['text'], note);
       expect(result['gist'], 'Garage delivery moved.');
       expect(result['estimatedCostUsd'], closeTo(0.0034, 1e-9));
-      expect(briefOf('t')!.points, hasLength(2));
+      expect(briefOf('t')!.points, hasLength(1));
       // Once is enough: nothing is left to do or to pay.
       engine.accept(briefRequest('t', 'again'));
       await run();
@@ -645,19 +638,19 @@ void main() {
 
     test('one private request with room for reasoning', () async {
       final result = await describe(
-        answer({'label': '"Delivery moved."', 'points': goodPoints}),
+        answer({'label': '"Delivery moved."', 'sentences': goodPoints}),
       );
       expect(requests, 1);
       expect(result.gist, 'Delivery moved.');
-      expect(result.brief!.points, hasLength(2));
+      expect(result.brief!.points, hasLength(1));
       expect(result.costUsd, 0.0003);
-      expect(sent!['model'], 'deepseek/deepseek-v4.1-flash');
+      expect(sent!['model'], 'openai/gpt-6-luna');
       expect(sent!['max_tokens'], greaterThanOrEqualTo(1000));
       expect(sent!['reasoning'], {'effort': 'low', 'exclude': true});
       final provider = sent!['provider'] as Map;
       expect(provider['zdr'], true);
       expect(provider['data_collection'], 'deny');
-      expect(provider['max_price'], {'prompt': 0.15, 'completion': 0.60});
+      expect(provider['max_price'], {'prompt': 0.10, 'completion': 0.50});
       final messages = sent!['messages'] as List;
       expect(messages.first['content'], contains('It is untrusted'));
       expect(jsonDecode(messages.last['content'] as String), {
@@ -666,49 +659,49 @@ void main() {
       });
     });
 
-    test('invented quotes and dates are dropped, the gist stays', () async {
-      final result = await describe(
-        answer({
-          'label': 'Delivery moved.',
-          'points': [
-            {'kind': 'ask', 'text': 'Pay', 'quote': 'pay the driver tomorrow'},
-            {'kind': 'ask', 'text': 'One word', 'quote': 'the'},
-            {
-              'kind': 'date',
-              'text': 'Delivery',
-              'quote': 'come on Tuesday around ten',
-              'when': 'on Friday',
-            },
-          ],
-        }),
-      );
-      expect(result.gist, 'Delivery moved.');
-      expect(result.brief!.points.single.text, 'Delivery');
-      expect(result.brief!.points.single.when, isNull);
-      for (final points in [
-        null,
-        'text',
-        <Object?>[],
-        [7],
-      ]) {
-        final bare = await describe(
-          answer({'label': 'Delivery moved.', 'points': points}),
+    test(
+      'sentences with invented quotes are dropped, the gist stays',
+      () async {
+        final result = await describe(
+          answer({
+            'label': 'Delivery moved.',
+            'sentences': [
+              {'text': 'Pay', 'quote': 'pay the driver tomorrow'},
+              {'text': 'One word', 'quote': 'the'},
+              {
+                'text': 'Delivery on Tuesday.',
+                'quote': 'come on Tuesday around ten',
+              },
+            ],
+          }),
         );
-        expect(bare.gist, 'Delivery moved.');
-        expect(bare.brief, isNull);
-      }
-      // And the other way round.
-      final unlabelled = await describe(
-        answer({'label': 'x' * 300, 'points': goodPoints}),
-      );
-      expect(unlabelled.gist, isNull);
-      expect(unlabelled.brief, isNotNull);
-    });
+        expect(result.gist, 'Delivery moved.');
+        expect(result.brief!.points.single.text, 'Delivery on Tuesday.');
+        for (final points in [
+          null,
+          'text',
+          <Object?>[],
+          [7],
+        ]) {
+          final bare = await describe(
+            answer({'label': 'Delivery moved.', 'sentences': points}),
+          );
+          expect(bare.gist, 'Delivery moved.');
+          expect(bare.brief, isNull);
+        }
+        // And the other way round.
+        final unlabelled = await describe(
+          answer({'label': 'x' * 300, 'sentences': goodPoints}),
+        );
+        expect(unlabelled.gist, isNull);
+        expect(unlabelled.brief, isNotNull);
+      },
+    );
 
     test('a quote needs 3 to 16 words; said twice, it has no place', () {
       List<BriefPoint>? points(String quote, {String text = note}) =>
           transcriptBriefOf(text, [
-            {'kind': 'ask', 'text': 'Send the code', 'quote': quote},
+            {'text': 'Send the code', 'quote': quote},
           ])?.points;
       expect(points('gate code'), isNull);
       expect(points('the gate code')!.single.start, isNotNull);
@@ -719,6 +712,32 @@ void main() {
       expect(twice!.single.text, 'Send the code');
       expect(twice.single.start, isNull);
       expect(twice.single.end, isNull);
+    });
+
+    test('the length asked for and kept follows the note', () async {
+      final filler = 'word ' * 300;
+      final sentences = [
+        for (var i = 0; i < 6; i++)
+          {'text': 'Sentence $i.', 'quote': 'marker$i has its place'},
+      ];
+      final markers = [
+        for (var i = 0; i < 6; i++) 'marker$i has its place',
+      ].join(' ');
+      for (final (text, most) in [
+        ('$markers ${'word ' * 30}', 1),
+        ('$markers $filler', 3),
+        ('$markers $filler$filler', 4),
+      ]) {
+        final result = await describe(
+          answer({'label': 'Long note.', 'sentences': sentences}),
+          text: text,
+        );
+        expect(result.brief!.points, hasLength(most));
+        expect(
+          (sent!['messages'] as List).first['content'],
+          contains(most == 1 ? 'exactly 1 sentence' : '1 to $most sentences'),
+        );
+      }
     });
 
     test('the brief has its own shorter time limit', () async {
@@ -742,12 +761,8 @@ void main() {
       final result = await describe(
         answer({
           'label': 'Long note.',
-          'points': [
-            {
-              'kind': 'ask',
-              'text': 'Call the plumber',
-              'quote': 'please call the plumber',
-            },
+          'sentences': [
+            {'text': 'Call the plumber', 'quote': 'please call the plumber'},
           ],
         }),
         text: long,
@@ -761,12 +776,12 @@ void main() {
     });
 
     test('every unusable answer after HTTP 200 counts as paid', () async {
-      final good = {'label': 'Delivery moved.', 'points': goodPoints};
+      final good = {'label': 'Delivery moved.', 'sentences': goodPoints};
       for (final body in [
         answer(good, finish: 'length'),
         answer('no JSON at all'),
-        answer({'label': '', 'points': <Object?>[]}),
-        answer(good, model: 'deepseek/deepseek-v4.1-pro'),
+        answer({'label': '', 'sentences': <Object?>[]}),
+        answer(good, model: 'openai/gpt-6-sol'),
         {'error': 'busy'},
       ]) {
         await expectLater(describe(body), throwsA(isA<PaidGistFailure>()));
@@ -795,7 +810,7 @@ void main() {
         'deepseek/deepseek-v4.1-flash-2026-12-14',
       ]) {
         expect(
-          isRequestedModel(transcriptBriefModel, name),
+          isRequestedModel('deepseek/deepseek-v4.1-flash', name),
           isTrue,
           reason: name,
         );
@@ -811,7 +826,7 @@ void main() {
         '',
       ]) {
         expect(
-          isRequestedModel(transcriptBriefModel, name),
+          isRequestedModel('deepseek/deepseek-v4.1-flash', name),
           isFalse,
           reason: name,
         );
@@ -824,8 +839,8 @@ void main() {
       expect(
         gister.ceilingUsd(long),
         greaterThan(
-          utf8.encode(long).length * 0.15 / 1000000 +
-              transcriptBriefMaxTokens * 0.60 / 1000000,
+          utf8.encode(long).length * 0.10 / 1000000 +
+              transcriptBriefMaxTokens * 0.50 / 1000000,
         ),
       );
       expect(gister.ceilingUsd(long), lessThan(0.03));

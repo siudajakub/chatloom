@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-/// The brief of a longer transcript: up to five points (asks, dates,
-/// decisions, other facts) shown under its gist, so a voice note can be read
-/// in a few seconds. Written by the worker together with the gist and shown
-/// by the apps; every point names the words of the transcript that prove it.
+/// The brief of a longer transcript: its summary in one to four sentences by
+/// the length of the note ([transcriptSummarySentences]), shown as one
+/// paragraph instead of the text. Written by the worker together with the
+/// much shorter gist and shown by the apps; every sentence names the words of
+/// the transcript that prove it. Records from before 2026-12-26 hold up to
+/// five loose points (asks, dates, decisions, other facts) under the gist.
 library;
 
 import 'dart:convert';
@@ -17,7 +19,7 @@ const transcriptBriefVersion = 1;
 /// Shorter transcripts have no brief: the text itself is short enough.
 const transcriptBriefMinWords = 41;
 const transcriptBriefMaxPoints = 5;
-const transcriptBriefPointMaxChars = 140;
+const transcriptBriefPointMaxChars = 200;
 const transcriptBriefWhenMaxChars = 60;
 
 /// Most JSON-encoded UTF-8 bytes of a whole record. With the text budget
@@ -31,6 +33,23 @@ const transcriptBriefApproximateLead = Duration(seconds: 3);
 /// Whether [text] is long enough for a brief.
 bool transcriptWantsBrief(String text) =>
     transcriptGistWordCount(text) >= transcriptBriefMinWords;
+
+/// Most sentences the summary of [text] may have. At a usual pace of speech:
+/// one up to about 45 seconds, two up to two minutes, three up to four
+/// minutes, then four.
+int transcriptSummarySentences(String text) =>
+    switch (transcriptGistWordCount(text)) {
+      <= 100 => 1,
+      <= 280 => 2,
+      <= 560 => 3,
+      _ => 4,
+    };
+
+/// [sentences] as one paragraph; each ends with a mark.
+String transcriptSummaryText(Iterable<BriefPoint> sentences) =>
+    sentences.map((s) => s.sentence).join(' ');
+
+final _sentenceEnd = RegExp(r'''[.!?…]["'”’»)]*$''');
 
 enum BriefPointKind {
   ask,
@@ -65,6 +84,9 @@ class BriefPoint {
     this.end,
     this.when,
   });
+
+  /// [text] closed like a sentence.
+  String get sentence => _sentenceEnd.hasMatch(text) ? text : '$text.';
 
   Map<String, Object?> encode() => {
     'kind': kind.name,
@@ -110,6 +132,10 @@ class TranscriptBrief {
   /// UTF-16 length of the whole transcript the ranges refer to.
   final int textLength;
 
+  /// The points are the sentences of the whole summary, in reading order;
+  /// false for an older record, whose points add to the gist.
+  final bool prose;
+
   /// Copied from identical media (a forward): it was recorded at another
   /// time, so its relative dates must not become reminders.
   final bool reused;
@@ -121,6 +147,7 @@ class TranscriptBrief {
   TranscriptBrief._(
     List<BriefPoint> points, {
     required this.textLength,
+    required this.prose,
     required this.reused,
     required this.located,
   }) : points = List.unmodifiable(points);
@@ -131,6 +158,7 @@ class TranscriptBrief {
   static TranscriptBrief? of(
     String text,
     Iterable<BriefPoint> points, {
+    bool prose = false,
     bool reused = false,
   }) {
     final kept = <BriefPoint>[];
@@ -151,6 +179,7 @@ class TranscriptBrief {
       final brief = TranscriptBrief._(
         kept,
         textLength: text.length,
+        prose: prose,
         reused: reused,
         located: true,
       );
@@ -194,6 +223,7 @@ class TranscriptBrief {
     return TranscriptBrief._(
       kept,
       textLength: length,
+      prose: value['prose'] == true,
       reused: value['reused'] == true,
       located: located,
     );
@@ -203,14 +233,27 @@ class TranscriptBrief {
   TranscriptBrief asReused() => TranscriptBrief._(
     points,
     textLength: textLength,
+    prose: prose,
     reused: true,
     located: located,
   );
+
+  /// The summary to show for [text], as sentences. An older record is its
+  /// [gist] and then the most important points, cut to the same length.
+  List<BriefPoint> summary(String text, String? gist) {
+    if (prose) return points;
+    final lead = normalizeTranscriptGist(gist);
+    return [
+      if (lead != null) BriefPoint(kind: BriefPointKind.info, text: lead),
+      ...points,
+    ].take(transcriptSummarySentences(text)).toList();
+  }
 
   Map<String, Object?> encode() => {
     'v': transcriptBriefVersion,
     'length': textLength,
     'points': [for (final point in points) point.encode()],
+    if (prose) 'prose': true,
     if (reused) 'reused': true,
   };
 

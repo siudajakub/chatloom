@@ -389,7 +389,11 @@ class WatchMessages {
     final offered = canTranscribe(event);
     final text = job?.text?.trim() ?? '';
     if (job?.state == JobState.done && text.isNotEmpty) {
-      final gist = job!.gist?.trim() ?? '';
+      // The watch has no transcript card: its line is the whole summary.
+      final brief = TranscriptBrief.tryParse(job!.brief, text: job.text!);
+      final gist = brief == null
+          ? job.gist?.trim() ?? ''
+          : transcriptSummaryText(brief.summary(job.text!, job.gist));
       return {
         'state': 'done',
         'text': watchClip(text),
