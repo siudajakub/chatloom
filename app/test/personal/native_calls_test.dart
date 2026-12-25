@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Call buttons and "Open in …" for bridged one-to-one chats. Every person,
 // number and bridge is fictional; the native side is a recorded fake.
+import 'package:chatloom/personal/bridge_contact_search.dart';
 import 'package:chatloom/personal/native_app/native_calls.dart';
 import 'package:chatloom/personal/native_app/native_chat.dart';
 import 'package:chatloom/personal/personal_hub.dart';
@@ -12,13 +13,25 @@ import 'package:material_ui/material_ui.dart';
 import 'package:matrix/matrix.dart';
 
 import '../notion/conversation_test_support.dart';
+import 'bridge_contact_search_test.dart' show FakeProvisioning;
 
 var _rooms = 0;
 
 /// Bridged chats name their own person; none is in `m.direct`.
 class _Client extends ConversationClient {
+  /// Member events on the device that are not in memory.
+  final stored = <String, User>{};
+  @override
+  DatabaseApi get database => _Database(stored);
   @override
   Map<String, List<String>> get directChats => const {};
+}
+
+class _Database extends ConversationDatabase {
+  _Database(this.stored);
+  final Map<String, User> stored;
+  @override
+  Future<User?> getUser(String id, Room room) async => stored[id];
 }
 
 Room _chat(
@@ -110,6 +123,88 @@ void main() {
         '@sh-whatsapp_lid-123456789:beeper.local',
       );
       expect(NativeChat.of(room), isNull);
+    });
+
+    group('load', () {
+      const ghost = '@sh-whatsapp_lid-123456789:beeper.local';
+      late FakeProvisioning bridge;
+      late BridgeDirectory directory;
+      late List<Object?> contacts;
+      setUp(() {
+        contacts = [
+          {
+            'id': 'lid-123456789',
+            'mxid': ghost,
+            'name': 'Anna',
+            'identifiers': ['tel:+48600100200'],
+          },
+        ];
+        bridge = FakeProvisioning(
+          (_, request) => switch (request.path) {
+            '/v3/whoami' => {
+              'bridge_bot': '@sh-whatsappbot:beeper.local',
+              'network': {'displayname': 'WhatsApp', 'network_id': 'whatsapp'},
+              'logins': [
+                {
+                  'id': 'login-1',
+                  'state': {'state_event': 'CONNECTED'},
+                },
+              ],
+            },
+            '/v3/capabilities' => {
+              'resolve_identifier': {'contact_list': true},
+            },
+            _ => {'contacts': contacts},
+          },
+        );
+        directory = BridgeDirectory(BridgeProvisioningApi(bridge));
+      });
+
+      test('takes a hidden number from the bridge contacts, once', () async {
+        final room = _chat(client, 'whatsapp', ghost);
+        expect(await NativeChat.load([room], directory: directory), isTrue);
+        expect(links(room).first, 'whatsapp://send?phone=48600100200');
+        final asked = bridge.requests.length;
+        await NativeChat.load([room], directory: directory);
+        expect(bridge.requests, hasLength(asked));
+      });
+
+      test('never takes the number of someone else', () async {
+        contacts = [
+          {
+            'id': 'lid-1234567890',
+            'mxid': '@sh-whatsapp_lid-1234567890:beeper.local',
+            'name': 'Anna',
+            'identifiers': ['tel:+48600100999'],
+          },
+        ];
+        final room = _chat(client, 'whatsapp', ghost);
+        expect(await NativeChat.load([room], directory: directory), isFalse);
+        expect(NativeChat.of(room), isNull);
+      });
+
+      test('reads an Instagram name from the store', () async {
+        const person = '@sh-instagram_178:beeper.local';
+        final room = _chat(
+          client,
+          'instagram',
+          person,
+          identifiers: ['instagram:anna.fictional'],
+        );
+        final member = room.states[EventTypes.RoomMember]!.remove(person)!;
+        (client as _Client).stored[person] = member.asUser(room);
+        expect(NativeChat.of(room), isNull);
+        expect(await NativeChat.load([room], directory: directory), isTrue);
+        expect(links(room), ['https://ig.me/m/anna.fictional']);
+        expect(bridge.requests, isEmpty);
+      });
+
+      test('the Mac asks for nothing', () async {
+        NativeChat.debugSupported = false;
+        final room = _chat(client, 'whatsapp', ghost);
+        expect(await NativeChat.load([room], directory: directory), isFalse);
+        expect(bridge.requests, isEmpty);
+      });
     });
 
     test('Messenger opens the app, else the website', () {

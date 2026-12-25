@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import 'dart:async';
+
 import 'package:chatloom/personal/native_app/native_chat.dart';
 import 'package:chatloom/ui/notion/notion.dart';
 import 'package:flutter/services.dart';
@@ -84,6 +86,26 @@ class NativeCallButtons extends StatefulWidget {
 class _NativeCallButtonsState extends State<NativeCallButtons> {
   /// One call at a time: a second tap must never start another.
   bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(NativeCallButtons oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final before = {for (final room in oldWidget.rooms) room.id};
+    if (widget.rooms.any((room) => !before.contains(room.id))) {
+      unawaited(_load());
+    }
+  }
+
+  /// Also what "Open in …" of the ⋯ menu next to the buttons needs.
+  Future<void> _load() async {
+    if (await NativeChat.load(widget.rooms) && mounted) setState(() {});
+  }
 
   List<NativeChat> get _chats => [
     for (final chat in NativeChat.all(widget.rooms))
