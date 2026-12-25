@@ -25,6 +25,7 @@ import 'package:chatloom/pages/chat/reply_display.dart';
 import 'package:chatloom/pages/chat/undecryptable_chat_hint.dart';
 import 'package:chatloom/pages/chat/undecryptable_fix_sheet.dart';
 import 'package:chatloom/personal/encryption/undecryptable_messages.dart';
+import 'package:chatloom/personal/native_app/native_calls.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/personal_hub.dart';
 import 'package:chatloom/personal/ui/health_status_widgets.dart';
@@ -178,6 +179,14 @@ class ChatView extends StatelessWidget {
                   ),
                   actions: [
                     if (!controller.room.isArchived && !searching) ...[
+                      if (activeThreadId == null)
+                        NativeCallButtons(
+                          key: ValueKey('calls-${controller.room.id}'),
+                          rooms: [controller.room],
+                          name: InboxProjection(
+                            PersonalClient.of(scheduledSource.client),
+                          ).displayName(scheduledSource),
+                        ),
                       RoomPersonalButton(
                         room: scheduledSource,
                         composer: controller.sendController,

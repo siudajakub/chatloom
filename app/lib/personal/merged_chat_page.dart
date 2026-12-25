@@ -61,6 +61,8 @@ import 'package:chatloom/personal/media/gallery_content.dart';
 import 'package:chatloom/personal/media/media_export_actions.dart';
 import 'package:chatloom/personal/merged_chat_rows.dart';
 import 'package:chatloom/personal/message_bookmarks.dart';
+import 'package:chatloom/personal/native_app/native_calls.dart';
+import 'package:chatloom/personal/native_app/native_chat.dart';
 import 'package:chatloom/personal/network_chat_actions.dart';
 import 'package:chatloom/personal/network_rejections.dart';
 import 'package:chatloom/personal/performance_probe.dart';
@@ -3803,6 +3805,13 @@ class _MergedChatPageState extends State<_MergedChatView>
       );
       return;
     }
+    if (action.startsWith(NativeChat.actionPrefix)) {
+      final sources = InboxProjection.snapshot(personal).activeSourcesOf(group);
+      for (final chat in NativeChat.all(sources)) {
+        if (chat.action == action) return openNativeChat(context, chat);
+      }
+      return;
+    }
     if (action == 'read') {
       await _allRead();
       return;
@@ -4237,15 +4246,23 @@ class _MergedChatPageState extends State<_MergedChatView>
                 ),
           actions: [
             if (!searching)
+              NativeCallButtons(
+                rooms: projection.activeSourcesOf(group),
+                name: displayName,
+              ),
+            if (!searching)
               Builder(
                 builder: (anchor) => NotionMenuButton<String>(
                   label: 'Conversation actions',
                   icon: Icons.more_horiz,
                   alignEnd: true,
                   entries: () {
-                    final canUseAssistant = InboxProjection.snapshot(
+                    final sources = InboxProjection.snapshot(
                       personal,
-                    ).activeSourcesOf(group).any(canUseConversationAssistant);
+                    ).activeSourcesOf(group);
+                    final canUseAssistant = sources.any(
+                      canUseConversationAssistant,
+                    );
                     return conversationQuickActions(
                       merged: true,
                       editing: editEvent != null,
@@ -4263,6 +4280,7 @@ class _MergedChatPageState extends State<_MergedChatView>
                         personal,
                         'person:${group.id}',
                       ),
+                      nativeChats: NativeChat.all(sources),
                     );
                   },
                   onSelected: (action) => _quickAction(action, anchor: anchor),

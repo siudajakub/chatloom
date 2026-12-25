@@ -359,7 +359,15 @@ class NotionDialog extends StatelessWidget {
           ),
           if (message != null) ...[
             const SizedBox(height: NotionSpace.xs),
-            Text(message!, style: typography.calloutMuted),
+            // Scrolls when large text or a low window leaves too little room.
+            if (content == null)
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Text(message!, style: typography.calloutMuted),
+                ),
+              )
+            else
+              Text(message!, style: typography.calloutMuted),
           ],
           if (content != null) ...[
             const SizedBox(height: NotionSpace.md),

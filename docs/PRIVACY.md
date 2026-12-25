@@ -16,6 +16,7 @@ contacted.
 | Your contacts | Only what you send. New installs start in Incognito: read receipts, typing and presence are blocked unless you turn Incognito off; reading a chat manually sends a receipt only for that chat. |
 | Push gateway (Android) | A device key, a short-lived Matrix OpenID proof of your account ID, your FCM token and, per notification, opaque room/event IDs and unread counts (`event_id_only` pushers carry no message content). The main Matrix access token is never sent. |
 | Google Firebase Cloud Messaging (Android) | The FCM token, opaque routing IDs and delivery time; no message text or names. |
+| Phone contacts (Android) | Read only when you tap a WhatsApp call button, after Android asks you: ChatLoom looks up WhatsApp’s own call entry for that number, on the phone. Nothing is stored or sent. |
 | Worker (optional, self-hosted) | A separate Matrix device of your own account. It reads only end-to-end encrypted journal commands from your verified devices, and media you ask it to transcribe, or that automatic transcription selects when both the synced user policy and the operator switch are on. Disappearing messages are never transcribed. It never replies to contacts. |
 | Transcription provider (OpenAI, via the worker) | The audio track of the selected media, stripped of metadata. No text, names or chat IDs. |
 

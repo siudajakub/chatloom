@@ -12,6 +12,8 @@ import 'package:chatloom/personal/conversation_inbox_actions.dart';
 import 'package:chatloom/personal/conversation_mute.dart';
 import 'package:chatloom/personal/inbox_projection.dart';
 import 'package:chatloom/personal/inbox_row_actions.dart';
+import 'package:chatloom/personal/native_app/native_calls.dart';
+import 'package:chatloom/personal/native_app/native_chat.dart';
 import 'package:chatloom/personal/outage/outage_help.dart';
 import 'package:chatloom/personal/personal_client.dart';
 import 'package:chatloom/personal/privacy.dart';
@@ -639,6 +641,7 @@ class RoomPersonalButton extends StatelessWidget {
         canAsk: canUseAssistant,
         inbox: joined ? conversationInboxState(p, entity, [room]) : null,
         mute: joined ? conversationMuteState(context, p, entity) : null,
+        nativeChats: NativeChat.all([room]),
       );
     },
     onSelected: (kind) => run(context, kind),
@@ -650,6 +653,11 @@ class RoomPersonalButton extends StatelessWidget {
     if (!context.mounted ||
         !identical(Matrix.of(context).client, room.client) ||
         isCurrentSource?.call() == false) {
+      return;
+    }
+    if (kind.startsWith(NativeChat.actionPrefix)) {
+      final chat = NativeChat.of(room);
+      if (chat?.action == kind) await openNativeChat(context, chat!);
       return;
     }
     if (kind == 'source.search') {
@@ -821,6 +829,7 @@ class RoomPersonalButton extends StatelessWidget {
 /// Unmute; a timed mute shows its end under Unmute (FX-07). [inbox] adds
 /// Mark as read or unread (whichever applies) and Archive / Unarchive, as in
 /// the inbox row's menu; without it (not a joined chat) neither is offered.
+/// [nativeChats] add "Open in WhatsApp", "Open in Messenger", ….
 List<NotionMenuEntry<String>> conversationQuickActions({
   bool editing = false,
   bool merged = false,
@@ -828,6 +837,7 @@ List<NotionMenuEntry<String>> conversationQuickActions({
   bool canAsk = false,
   ConversationMuteState? mute,
   ConversationInboxState? inbox,
+  List<NativeChat> nativeChats = const [],
 }) => [
   const NotionMenuEntry(
     key: ValueKey('menu-source.search'),
@@ -902,6 +912,17 @@ List<NotionMenuEntry<String>> conversationQuickActions({
       enabled: inbox.canChange,
     ),
   const NotionMenuEntry.divider(),
+  for (final chat in nativeChats)
+    NotionMenuEntry(
+      key: ValueKey('menu-${chat.action}'),
+      value: chat.action,
+      label: 'Open in ${chat.appName}',
+      // Two chats on one network: say which is which.
+      subtitle: nativeChats.where((c) => c.network == chat.network).length > 1
+          ? chat.label
+          : null,
+      icon: Icons.open_in_new,
+    ),
   const NotionMenuEntry(
     key: ValueKey('menu-source.details'),
     value: 'source.details',

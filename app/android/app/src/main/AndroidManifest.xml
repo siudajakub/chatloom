@@ -31,6 +31,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"
         tools:node="remove" />
 
+    <!-- Asked for at the first call button tap: finds WhatsApp's own call
+         entry of the person (calls/NativeCallPlugin.kt). -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <queries>
+        <package android:name="com.whatsapp" />
+    </queries>
+
     <!-- To make app compatible with tablets -->
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false" />

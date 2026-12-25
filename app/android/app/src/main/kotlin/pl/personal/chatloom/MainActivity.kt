@@ -6,6 +6,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import pl.personal.chatloom.calls.NativeCallPlugin
 import pl.personal.chatloom.media.MediaStorePlugin
 import pl.personal.chatloom.outage.OutageWatchJob
 import pl.personal.chatloom.outage.OutageWatchPlugin
@@ -83,6 +84,9 @@ class MainActivity : FlutterFragmentActivity() {
             }
             if (!eng.plugins.has(OutageWatchPlugin::class.java)) {
                 eng.plugins.add(OutageWatchPlugin())
+            }
+            if (!eng.plugins.has(NativeCallPlugin::class.java)) {
+                eng.plugins.add(NativeCallPlugin())
             }
             engine = eng
             return eng
